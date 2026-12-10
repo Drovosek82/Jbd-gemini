@@ -4,6 +4,29 @@
 #include "GLOBAL_STATE.h"
 #include <Preferences.h>
 
+// EEPROM Register Constants (JBD BMS Factory Mode)
+#define REG_DESIGN_CAP   0x10
+#define REG_CYCLE_CAP    0x11
+#define REG_FULL_VOLTAGE 0x12
+#define REG_END_VOLTAGE  0x13
+#define REG_POVP         0x20
+#define REG_PUVP         0x22
+#define REG_COVP         0x24
+#define REG_COVP_REL     0x25
+#define REG_CUVP         0x26
+#define REG_CUVP_REL     0x27
+#define REG_CHGOC        0x28
+#define REG_DSGOC        0x29
+#define REG_BAL_START    0x2A
+#define REG_BAL_WINDOW   0x2B
+#define REG_SHUNT_RES    0x2C
+#define REG_FUNC_CONFIG  0x2D
+#define REG_NTC_CONFIG   0x2E
+#define REG_CELL_CNT     0x2F
+
+// Forward declarations of core functions
+inline bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout = 550);
+
 // BLE Callbacks - No filtering, show all devices
 class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks {
   void onResult(BLEAdvertisedDevice advertisedDevice) {
@@ -37,7 +60,7 @@ class MyClientCallback : public BLEClientCallbacks {
   }
 };
 
-// BLE Notification Callback with proper fragment assembly
+// BLE Notification Callback with robust packet length reassembly
 inline void notifyCallback(BLERemoteCharacteristic* pBLERemoteCharacteristic,
                     uint8_t* pData, size_t length, bool isNotify) {
 
@@ -47,7 +70,7 @@ inline void notifyCallback(BLERemoteCharacteristic* pBLERemoteCharacteristic,
   }
   Serial.println();
 
-  // If buffer is empty and first byte is NOT 0xDD, ignore this fragment (old packet leftovers)
+  // If buffer is empty and first byte is NOT 0xDD, ignore this fragment
   if (bleRxLen == 0 && (length == 0 || pData[0] != 0xDD)) {
     Serial.println("[BLE] Ігноруємо фрагмент без start byte 0xDD");
     return;
@@ -67,35 +90,37 @@ inline void notifyCallback(BLERemoteCharacteristic* pBLERemoteCharacteristic,
 
   Serial.printf("[BLE] Буфер: %d байтів\n", bleRxLen);
 
-  // Check for complete packet: must have minimum length and end byte 0x77
-  if (bleRxLen >= 7 && bleRxBuffer[bleRxLen - 1] == 0x77) {
-    // Verify start byte is 0xDD
-    if (bleRxBuffer[0] == 0xDD) {
-      Serial.print("[BLE] Повний пакет зібрано: ");
-      for (size_t i = 0; i < bleRxLen; i++) {
-        Serial.printf("%02X ", bleRxBuffer[i]);
+  // Check for complete packet based on JBD packet length: bleRxBuffer[3] + 7
+  if (bleRxLen >= 4) {
+    uint8_t expectedLen = bleRxBuffer[3] + 7;
+    if (bleRxLen >= expectedLen) {
+      if (bleRxBuffer[0] == 0xDD && bleRxBuffer[expectedLen - 1] == 0x77) {
+        Serial.print("[BLE] Повний пакет зібрано: ");
+        for (size_t i = 0; i < expectedLen; i++) {
+          Serial.printf("%02X ", bleRxBuffer[i]);
+        }
+        Serial.println();
+
+        // Copy to global response buffer
+        memcpy(bmsResponse, bleRxBuffer, expectedLen);
+        bmsResponseLength = expectedLen;
+        newDataReceived = true;
+
+        // Clear buffer after successful packet assembly
+        bleRxLen = 0;
+        memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
+      } else {
+        Serial.println("[BLE] Невірний заголовок або стоп-байт - скидання");
+        bleRxLen = 0;
+        memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
       }
-      Serial.println();
-
-      // Copy to global response buffer
-      memcpy(bmsResponse, bleRxBuffer, bleRxLen);
-      bmsResponseLength = bleRxLen;
-      newDataReceived = true;
-
-      // Clear buffer after successful packet assembly
-      bleRxLen = 0;
-      memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
-    } else {
-      Serial.println("[BLE] Пакет не починається з 0xDD - скидання");
-      bleRxLen = 0;
-      memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
     }
   }
 }
 
-// JBD Checksum calculation according to protocol documentation
-// Sum bytes from Length field (byte 3) through end of Data payload
-// Start byte (0xDD) and Command byte (0xA5/0x5A) are NOT included
+// JBD Checksum calculation according to protocol specification
+// Sum bytes starting from index 2 (command code cmd), then index 3 (len) and payload bytes.
+// Start byte (0xDD, index 0) and Mode/Status byte (0xA5/0x5A, index 1) are NOT included.
 inline uint16_t jbdChecksum(const uint8_t* data, size_t len) {
   uint16_t sum = 0;
   for (size_t i = 0; i < len; i++) {
@@ -131,8 +156,6 @@ inline String decodeProtectionState(uint16_t protectionStatus) {
 }
 
 // Verify checksum according to JBD protocol documentation
-// Sum bytes from Length field (byte 3) through end of Data payload
-// Start byte (0xDD) and Command byte (0xA5/0x5A) are NOT included
 inline bool verifyChecksum(const uint8_t* data, size_t length) {
   if (length < 6) {
     Serial.println("Занадто коротка відповідь для checksum");
@@ -154,9 +177,8 @@ inline bool verifyChecksum(const uint8_t* data, size_t length) {
 
   uint16_t receivedChecksum = (data[length - 3] << 8) | data[length - 2];
 
-  // Calculate checksum according to protocol: skip bytes 0 (0xDD) and 1 (0xA5/0x5A)
-  // Sum from byte 3 (Length) through end of Data payload (exclude last 3 bytes: checksum + end)
-  uint16_t calculatedChecksum = jbdChecksum(data + 3, length - 6);
+  // Calculate checksum starting from index 2 (cmd), summing length - 5 bytes
+  uint16_t calculatedChecksum = jbdChecksum(data + 2, length - 5);
 
   Serial.printf("[Checksum] Calculated=%04X  Received=%04X\n", calculatedChecksum, receivedChecksum);
 
@@ -171,8 +193,8 @@ inline bool verifyChecksum(const uint8_t* data, size_t length) {
   return result;
 }
 
-// Send BMS command
-inline bool sendBMSCommand(uint8_t* cmd, size_t cmdLen, uint32_t timeout) {
+// Send BMS command with wakeup timeout and retry mechanism (3 attempts, 550ms timeout)
+inline bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout) {
   if (!pClient || !pClient->isConnected() || !pRxCharacteristic) {
     Serial.println("BLE не підключено");
     return false;
@@ -184,79 +206,82 @@ inline bool sendBMSCommand(uint8_t* cmd, size_t cmdLen, uint32_t timeout) {
   }
   Serial.println();
 
-  // Clear buffers before new request
-  newDataReceived = false;
-  bmsResponseLength = 0;
-  memset(bmsResponse, 0, sizeof(bmsResponse));
-  bleRxLen = 0;  // Clear BLE fragment buffer
-  memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
+  const int maxRetries = 3;
+  for (int attempt = 1; attempt <= maxRetries; attempt++) {
+    // Clear buffers before new request
+    newDataReceived = false;
+    bmsResponseLength = 0;
+    memset(bmsResponse, 0, sizeof(bmsResponse));
+    bleRxLen = 0;  
+    memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
 
-  pRxCharacteristic->writeValue(cmd, cmdLen, false);
+    pRxCharacteristic->writeValue((uint8_t*)cmd, cmdLen, false);
 
-  uint32_t startTime = millis();
-  while (!newDataReceived && (millis() - startTime) < timeout) {
-    yield();  // Critical: allow background tasks to run
+    uint32_t startTime = millis();
+    while (!newDataReceived && (millis() - startTime) < timeout) {
+      yield();  
+    }
+
+    if (newDataReceived) {
+      delay(50); // Small delay for stability
+      if (verifyChecksum(bmsResponse, bmsResponseLength)) {
+        Serial.println("Checksum пройдено успішно");
+        return true;
+      } else {
+        Serial.printf("[BMS] Помилка checksum на спробі %d/%d\n", attempt, maxRetries);
+      }
+    } else {
+      Serial.printf("[BMS] Таймаут очікування відповіді (спроба %d/%d)\n", attempt, maxRetries);
+    }
   }
 
-  if (!newDataReceived) {
-    Serial.println("Таймаут очікування відповіді");
-    return false;
-  }
-
-  // Small delay for WiFi stability
-  delay(100);
-
-  // Strict checksum verification - no fallback for bad packets
-  if (!verifyChecksum(bmsResponse, bmsResponseLength)) {
-    Serial.println("Помилка checksum в відповіді - ПАКЕТ ВІДХИЛЕНО");
-    return false;
-  } else {
-    Serial.println("Checksum пройдено успішно");
-  }
-
-  return true;
+  Serial.println("[BMS] Не вдалося отримати відповідь після всіх спроб");
+  return false;
 }
 
-// Parse basic BMS info
+// Parse basic BMS info (Command 0x03)
 inline bool readBasicInfo() {
   uint8_t cmd[] = {0xDD, 0xA5, 0x03, 0x00, 0xFF, 0xFD, 0x77};
 
-  if (!sendBMSCommand(cmd, sizeof(cmd), 350)) {  // Increased timeout to 350ms for BLE fragment assembly
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) {  // 550ms timeout with retry
     return false;
   }
 
-  if (bmsResponseLength < 0x1D) {
-    Serial.println("Неповна відповідь для базової інформації");
+  if (bmsResponseLength < 0x1D || bmsResponse[1] != 0x00) {
+    Serial.println("Неповна відповідь або статус помилки для базової інформації");
     return false;
   }
 
   // Lock mutex to protect BMS data during write
   if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-    // Parse data according to JBD protocol specification
-    // Payload starts at data[4] (after header: 0xDD, 0xA5, command, length)
+    // Parse data according to JBD protocol specification (4-byte header offset)
     bmsData.totalVoltage = ((bmsResponse[4] << 8) | bmsResponse[5]) / 100.0;
     bmsData.current = (int16_t)((bmsResponse[6] << 8) | bmsResponse[7]) / 100.0;
     bmsData.capacityRemaining = ((bmsResponse[8] << 8) | bmsResponse[9]) / 100.0;
     bmsData.capacityTotal = ((bmsResponse[10] << 8) | bmsResponse[11]) / 100.0;
     bmsData.cycleCount = (bmsResponse[12] << 8) | bmsResponse[13];
-    bmsData.productionDate = String("20") + String(bmsResponse[14]) + "/" +
-                            String(bmsResponse[15]) + "/" + String(bmsResponse[16]);
-    bmsData.balanceStatus = (bmsResponse[17] << 8) | bmsResponse[18];
-    bmsData.balanceStatusHigh = (bmsResponse[19] << 8) | bmsResponse[20];
-    bmsData.protectionStatus = (bmsResponse[20] << 8) | bmsResponse[21];  // Fixed: bytes 20-21
-    bmsData.softwareVersion = bmsResponse[22];  // Hardware version
-    bmsData.soc = bmsResponse[23];  // Fixed: RSOC in byte 23
-    bmsData.fetStatus = bmsResponse[24];  // Fixed: FET Status in byte 24
-    bmsData.cellCount = bmsResponse[25];  // Fixed: Cell Count in byte 25
-    bmsData.tempSensorCount = bmsResponse[26];  // Fixed: NTC Count in byte 26
+    
+    // [14..15] — mfgDate (2 bytes, Big-Endian rawDate)
+    uint16_t rawDate = (bmsResponse[14] << 8) | bmsResponse[15];
+    int year = 2000 + (rawDate >> 9);
+    int month = (rawDate >> 5) & 0x0F;
+    int day = rawDate & 0x1F;
+    bmsData.productionDate = String(year) + "/" + String(month) + "/" + String(day);
+
+    bmsData.balanceStatus = (bmsResponse[16] << 8) | bmsResponse[17];
+    bmsData.balanceStatusHigh = (bmsResponse[18] << 8) | bmsResponse[19];
+    bmsData.protectionStatus = (bmsResponse[20] << 8) | bmsResponse[21];
+    bmsData.softwareVersion = bmsResponse[22];
+    bmsData.soc = bmsResponse[23];
+    bmsData.fetStatus = bmsResponse[24];
+    bmsData.cellCount = bmsResponse[25];
+    bmsData.tempSensorCount = bmsResponse[26];
 
     // Parse temperatures (0.1K -> °C: (value - 2731) / 10)
-    // Temperatures start at byte 27
     for (int i = 0; i < bmsData.tempSensorCount && i < 6; i++) {
       uint16_t tempRaw = (bmsResponse[27 + i * 2] << 8) | bmsResponse[27 + i * 2 + 1];
       bmsData.temperatures[i] = (tempRaw - 2731) / 10.0;
     }
-    // Clear unused temperature sensors
     for (int i = bmsData.tempSensorCount; i < 6; i++) {
       bmsData.temperatures[i] = 0;
     }
@@ -279,23 +304,25 @@ inline bool readBasicInfo() {
     return false;
   }
 
-  yield();  // Allow background processing
-
+  yield();
   return true;
 }
 
-// Parse cell voltages
+// Parse cell voltages (Command 0x04)
 inline bool readCellVoltages() {
   uint8_t cmd[] = {0xDD, 0xA5, 0x04, 0x00, 0xFF, 0xFC, 0x77};
 
-  if (!sendBMSCommand(cmd, sizeof(cmd), 350)) {  // Increased timeout for BLE fragment assembly
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) {
     return false;
   }
 
-  // Calculate number of cells from payload length (byte 3)
-  // Each cell takes 2 bytes, so cells = data[3] / 2
+  if (bmsResponse[1] != 0x00) {
+    Serial.println("[BMS] Статус помилки для напруг банок");
+    return false;
+  }
+
   uint8_t cellsInPacket = bmsResponse[3] / 2;
-  size_t expectedLength = 4 + (cellsInPacket * 2) + 2;
+  size_t expectedLength = 4 + (cellsInPacket * 2) + 3; // Fixed: +3 (2 CRC + 1 stop 0x77)
 
   if (bmsResponseLength < expectedLength) {
     Serial.printf("Неповна відповідь для напруг банок: очікується %d, отримано %d\n",
@@ -303,21 +330,15 @@ inline bool readCellVoltages() {
     return false;
   }
 
-  // Lock mutex to protect BMS data during write
   if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-    // Parse cell voltages according to JBD protocol
-    // Cell voltages start at byte 4, each cell is 2 bytes (Big-Endian)
     for (int i = 0; i < cellsInPacket && i < 24; i++) {
       uint16_t voltage = (bmsResponse[4 + i * 2] << 8) | bmsResponse[4 + i * 2 + 1];
       bmsData.cellVoltages[i] = voltage / 1000.0;  // Convert mV to V
     }
 
-    // Update cell count from packet
     bmsData.cellCount = cellsInPacket;
-
     Serial.printf("[BMS] Напруги банок прочитано: %d комірок\n", cellsInPacket);
 
-    // Unlock mutex
     xSemaphoreGive(bmsDataMutex);
   } else {
     Serial.println("[BMS] Помилка захоплення мутексу в readCellVoltages");
@@ -325,26 +346,136 @@ inline bool readCellVoltages() {
   }
 
   yield();
-
   return true;
 }
 
-// MOSFET control
-inline void controlMOSFET(uint8_t state) {
-  uint8_t cmd[] = {0xDD, 0xA5, 0x94, 0x01, state, 0x00, 0x77};
-  uint16_t checksum = jbdChecksum(cmd, 5);
+// MOSFET control (Command 0xE1, write mode 0x5A)
+inline void controlMOSFET(uint8_t mask) {
+  uint8_t cmd[9] = {0xDD, 0x5A, 0xE1, 0x02, 0x00, mask, 0x00, 0x00, 0x77};
+  uint16_t checksum = jbdChecksum(&cmd[2], 4);
   
-  cmd[5] = (checksum >> 8) & 0xFF;
-  cmd[6] = checksum & 0xFF;
+  cmd[6] = (checksum >> 8) & 0xFF;
+  cmd[7] = checksum & 0xFF;
   
-  Serial.printf("[BMS] Керування MOSFET: %02X\n", state);
+  Serial.printf("[BMS] Керування MOSFET маска: %02X\n", mask);
   
-  if (sendBMSCommand(cmd, sizeof(cmd), 1000)) {
-    Serial.println("[BMS] MOSFET команда відправлена успішно");
+  if (sendBMSCommand(cmd, sizeof(cmd), 550)) {
+    if (bmsResponse[1] == 0x00) {
+      Serial.println("[BMS] MOSFET команда відправлена успішно");
+    } else {
+      Serial.printf("[BMS] MOSFET помилка статусу: 0x%02X\n", bmsResponse[1]);
+    }
   } else {
     Serial.println("[BMS] Помилка відправки MOSFET команди");
   }
 }
+
+// ─── EEPROM & Factory Mode Functions ──────────────────────────────
+
+// Enter Factory Mode
+inline bool enterFactoryMode() {
+  uint8_t cmd[9] = {0xDD, 0x5A, 0x00, 0x02, 0x56, 0x78, 0x00, 0x00, 0x77};
+  uint16_t checksum = jbdChecksum(&cmd[2], 4);
+  cmd[6] = (checksum >> 8) & 0xFF;
+  cmd[7] = checksum & 0xFF;
+  Serial.println("[BMS] Вхід у Factory Mode...");
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) return false;
+  if (bmsResponse[1] != 0x00) {
+    Serial.printf("[BMS] Помилка входу в Factory Mode, статус: 0x%02X\n", bmsResponse[1]);
+    return false;
+  }
+  return true;
+}
+
+// Read EEPROM Register (checks status byte bmsResponse[1])
+inline bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue) {
+  uint8_t cmd[7] = {0xDD, 0xA5, regAddr, 0x00, 0x00, 0x00, 0x77};
+  uint16_t checksum = jbdChecksum(&cmd[2], 2);
+  cmd[4] = (checksum >> 8) & 0xFF;
+  cmd[5] = checksum & 0xFF;
+
+  Serial.printf("[BMS] Читання EEPROM рег 0x%02X\n", regAddr);
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) {
+    return false;
+  }
+
+  if (bmsResponseLength < 7 || bmsResponse[1] != 0x00) {
+    Serial.printf("[BMS] Помилка або статус помилки при читанні EEPROM (status=0x%02X)\n", bmsResponseLength >= 2 ? bmsResponse[1] : 0xFF);
+    return false;
+  }
+
+  // Response format: DD <status> <regAddr> 00 02 <VAL_H> <VAL_L> <CRC_H> <CRC_L> 77
+  // Wait, let's check exact index of value for read EEPROM response:
+  // bmsResponse[0] = 0xDD
+  // bmsResponse[1] = status (0x00)
+  // bmsResponse[2] = regAddr
+  // bmsResponse[3] = 0x00 (or length)
+  // bmsResponse[4] = 0x02 (length)
+  // bmsResponse[5] = VAL_H
+  // bmsResponse[6] = VAL_L
+  // Let's verify JBD read EEPROM register response format:
+  // Usually: DD <status> <reg> <len> <val_h> <val_l> <crc_h> <crc_l> 77 -> length field is at byte 3, data starts at byte 4 or 5.
+  // Wait! Let's check our previous readEEPROMReg implementation:
+  // outValue = (bmsResponse[4] << 8) | bmsResponse[5];
+  // Let's make sure it correctly matches JBD protocol response format:
+  // JBD response format for read register:
+  // [0] 0xDD
+  // [1] Status (0x00)
+  // [2] Cmd/RegAddr
+  // [3] Length of data (e.g., 0x02)
+  // [4] Data High
+  // [5] Data Low
+  // [6..7] CRC
+  // [8] 0x77
+  // So Data High is at index 4, Data Low is at index 5! Our previous code `bmsResponse[4]` and `bmsResponse[5]` was already correct!
+  outValue = (bmsResponse[4] << 8) | bmsResponse[5];
+  Serial.printf("[BMS] EEPROM рег 0x%02X = %u (0x%04X)\n", regAddr, outValue, outValue);
+  return true;
+}
+
+// Write EEPROM Register (checks status byte bmsResponse[1])
+inline bool writeEEPROMReg(uint8_t regAddr, uint16_t value) {
+  uint8_t cmd[9] = {0xDD, 0x5A, regAddr, 0x02, (uint8_t)(value >> 8), (uint8_t)(value & 0xFF), 0x00, 0x00, 0x77};
+  uint16_t checksum = jbdChecksum(&cmd[2], 4);
+  cmd[6] = (checksum >> 8) & 0xFF;
+  cmd[7] = checksum & 0xFF;
+
+  Serial.printf("[BMS] Запис EEPROM рег 0x%02X = %u (0x%04X)\n", regAddr, value, value);
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) {
+    return false;
+  }
+
+  if (bmsResponseLength < 6 || bmsResponse[1] != 0x00) {
+    Serial.printf("[BMS] Захист/помилка запису в EEPROM рег 0x%02X (status=0x%02X — можливо BMS заблокована паролем)\n", regAddr, bmsResponseLength >= 2 ? bmsResponse[1] : 0xFF);
+    return false;
+  }
+
+  return true;
+}
+
+// Exit Factory Mode and Save
+inline bool exitFactoryModeSave() {
+  uint8_t cmd[9] = {0xDD, 0x5A, 0x01, 0x02, 0x28, 0x28, 0x00, 0x00, 0x77};
+  uint16_t checksum = jbdChecksum(&cmd[2], 4);
+  cmd[6] = (checksum >> 8) & 0xFF;
+  cmd[7] = checksum & 0xFF;
+  Serial.println("[BMS] Вихід з Factory Mode зі збереженням...");
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) return false;
+  return (bmsResponse[1] == 0x00);
+}
+
+// Exit Factory Mode without Save (Corrected CRC FF FD)
+inline bool exitFactoryModeWithoutSave() {
+  uint8_t cmd[9] = {0xDD, 0x5A, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x77};
+  uint16_t checksum = jbdChecksum(&cmd[2], 4); // Dynamically calculates FF FD
+  cmd[6] = (checksum >> 8) & 0xFF;
+  cmd[7] = checksum & 0xFF;
+  Serial.println("[BMS] Вихід з Factory Mode без збереження...");
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) return false;
+  return (bmsResponse[1] == 0x00);
+}
+
+// ──────────────────────────────────────────────────────────────────
 
 // Initialize BMS
 inline void initBMS() {
@@ -353,9 +484,8 @@ inline void initBMS() {
   BLEDevice::init("BMS-Controller");
   Serial.println("[BMS] BLE initialized");
   
-  // Завантажити BMS MAC з Preferences
   Preferences prefs;
-  prefs.begin("bms_app", true);  // read-only
+  prefs.begin("bms_app", true);
   BMS_MAC = prefs.getString("bms_mac", "");
   BMS_NAME = prefs.getString("name", "");
   prefs.end();
@@ -368,7 +498,6 @@ inline void initBMS() {
 
 // Start BLE scan
 inline void startBLEScan() {
-  // Prohibit scanning if already connected to BMS
   if (bmsConnected) {
     Serial.println("[BLE] Сканування заборонено - вже підключено до BMS");
     return;
@@ -378,7 +507,6 @@ inline void startBLEScan() {
   bmsCount = 0;
   isScanning = true;
 
-  // Pause WiFi to prevent radio conflict
   WiFi.disconnect();
   delay(100);
 
@@ -388,9 +516,8 @@ inline void startBLEScan() {
 
   pBLEScan->setAdvertisedDeviceCallbacks(new MyAdvertisedDeviceCallbacks());
   pBLEScan->setActiveScan(true);
-  pBLEScan->start(3, false); // Reduced to 3 seconds
+  pBLEScan->start(3, false);
 
-  // Non-blocking wait for scan
   static unsigned long scanStartTime = 0;
   scanStartTime = millis();
   while (millis() - scanStartTime < 3000) {
@@ -402,7 +529,6 @@ inline void startBLEScan() {
 
   isScanning = false;
 
-  // Restore WiFi mode
   WiFi.mode(WIFI_AP_STA);
   delay(100);
 }
@@ -455,7 +581,6 @@ inline bool connectToBMS(const String& mac, const String& name) {
   BMS_MAC = mac;
   BMS_NAME = name;
   
-  // Збереження BMS MAC в Preferences
   Preferences prefs;
   prefs.begin("bms_app", false);
   prefs.putString("bms_mac", mac);
@@ -477,23 +602,20 @@ inline void disconnectBMS() {
 
 // Update BMS data
 inline bool updateBMSData() {
-  if (!bmsConnected) {
+  if (!bmsConnected || isEEPROMBusy) {
     return false;
   }
 
   Serial.println("[BMS] Оновлення даних...");
 
-  // Read basic info
   if (!readBasicInfo()) {
     Serial.println("[BMS] Помилка читання базової інформації");
     return false;
   }
 
-  // Delay between commands for BLE/WiFi stability on ESP32-C3
-  delay(100);  // Keep this delay for radio coexistence
+  delay(100);
   yield();
 
-  // Read cell voltages
   if (!readCellVoltages()) {
     Serial.println("[BMS] Помилка читання напруг банок");
     return false;

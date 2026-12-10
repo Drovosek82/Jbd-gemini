@@ -118,7 +118,13 @@ export const CellVoltages: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-          {bms.cells.map((cell) => {
+          {bms.cells.length === 0 ? (
+            <div className="col-span-full py-12 text-center text-slate-400 bg-slate-950/40 border border-slate-800 rounded-xl text-xs space-y-1">
+              <p className="font-semibold text-slate-300">ESP32 або BMS офлайн</p>
+              <p className="text-slate-500">Усі показники осередків дорівнюють 0 В (зв'язок відсутній)</p>
+            </div>
+          ) : (
+            bms.cells.map((cell) => {
             const isMax = cell.id === bms.maxCellIndex;
             const isMin = cell.id === bms.minCellIndex;
 
@@ -198,7 +204,8 @@ export const CellVoltages: React.FC = () => {
                 </div>
               </div>
             );
-          })}
+          })
+        )}
         </div>
       </div>
     </div>

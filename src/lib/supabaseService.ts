@@ -510,6 +510,12 @@ class SupabaseService {
 
   public setActiveDeviceName(deviceName: string) {
     this.saveConfig({ activeDeviceName: deviceName });
+    const found = this.devicesList.find((d) => d.device_name === deviceName);
+    if (found) {
+      this.selectedDeviceRecord = found;
+      bleManager.updateFromSupabaseRecord(found);
+      this.notify();
+    }
   }
 
   public startPullTimer() {
@@ -640,18 +646,19 @@ class SupabaseService {
             ? row.temperatures 
             : (row.temp_avg !== undefined && row.temp_avg !== null ? [Number(row.temp_avg)] : (row.temp1 !== undefined && row.temp1 !== null ? [Number(row.temp1)] : []));
 
+          // Якщо ESP офлайн (> 60 сек без оновлення) - усі дані мають бути 0
           devicesMap.set(dName, {
             id: row.id,
             device_name: dName,
-            total_voltage: voltVal,
-            current: currVal,
-            power: pwrVal,
-            soc: Number(row.soc || 0),
-            temperatures: tempsArr,
-            cell_voltages: Array.isArray(row.cell_voltages) ? row.cell_voltages : [],
-            remaining_capacity: Number(row.remaining_capacity || 0),
-            nominal_capacity: Number(row.nominal_capacity || 0),
-            cycle_count: Number(row.cycle_count || 0),
+            total_voltage: isOnline ? voltVal : 0,
+            current: isOnline ? currVal : 0,
+            power: isOnline ? pwrVal : 0,
+            soc: isOnline ? Number(row.soc || 0) : 0,
+            temperatures: isOnline ? tempsArr : [],
+            cell_voltages: isOnline && Array.isArray(row.cell_voltages) ? row.cell_voltages : [],
+            remaining_capacity: isOnline ? Number(row.remaining_capacity || 0) : 0,
+            nominal_capacity: isOnline ? Number(row.nominal_capacity || 0) : 0,
+            cycle_count: isOnline ? Number(row.cycle_count || 0) : 0,
             created_at: row.created_at || new Date().toISOString(),
             isOnline,
           });

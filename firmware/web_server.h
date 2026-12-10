@@ -199,39 +199,60 @@ inline void handleApiData() {
   doc["client_id"] = clientId;
 
   if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-    doc["device_name"] = bmsConnected ? sanitizeJsonString(BMS_NAME) : "ESP32-BMS";
-    doc["total_voltage"] = bmsData.totalVoltage;
-    doc["current"] = bmsData.current;
-    doc["power"] = bmsData.totalVoltage * bmsData.current;
-    doc["soc"] = bmsData.soc;
-    doc["remaining_capacity"] = bmsData.capacityRemaining;
-    doc["nominal_capacity"] = bmsData.capacityTotal;
-    doc["cycle_count"] = bmsData.cycleCount;
+    if (!bmsConnected) {
+      doc["device_name"] = "ESP32-BMS (Offline)";
+      doc["is_online"] = false;
+      doc["bms_connected"] = false;
+      doc["total_voltage"] = 0.0;
+      doc["current"] = 0.0;
+      doc["power"] = 0.0;
+      doc["soc"] = 0;
+      doc["remaining_capacity"] = 0.0;
+      doc["nominal_capacity"] = 0.0;
+      doc["cycle_count"] = 0;
+      doc.createNestedArray("temperatures");
+      doc.createNestedArray("cell_voltages");
+    } else {
+      doc["device_name"] = sanitizeJsonString(BMS_NAME);
+      doc["is_online"] = true;
+      doc["bms_connected"] = true;
+      doc["total_voltage"] = bmsData.totalVoltage;
+      doc["current"] = bmsData.current;
+      doc["power"] = bmsData.totalVoltage * bmsData.current;
+      doc["soc"] = bmsData.soc;
+      doc["remaining_capacity"] = bmsData.capacityRemaining;
+      doc["nominal_capacity"] = bmsData.capacityTotal;
+      doc["cycle_count"] = bmsData.cycleCount;
 
-    if (bmsConnected && bmsData.tempSensorCount > 0) {
-      JsonArray temps = doc.createNestedArray("temperatures");
-      for (uint8_t i = 0; i < bmsData.tempSensorCount && i < 6; i++) {
-        temps.add(bmsData.temperatures[i]);
+      if (bmsData.tempSensorCount > 0) {
+        JsonArray temps = doc.createNestedArray("temperatures");
+        for (uint8_t i = 0; i < bmsData.tempSensorCount && i < 6; i++) {
+          temps.add(bmsData.temperatures[i]);
+        }
       }
-    }
 
-    if (bmsConnected && bmsData.cellCount > 0) {
-      JsonArray cells = doc.createNestedArray("cell_voltages");
-      for (uint8_t i = 0; i < bmsData.cellCount && i < 24; i++) {
-        cells.add(bmsData.cellVoltages[i]);
+      if (bmsData.cellCount > 0) {
+        JsonArray cells = doc.createNestedArray("cell_voltages");
+        for (uint8_t i = 0; i < bmsData.cellCount && i < 24; i++) {
+          cells.add(bmsData.cellVoltages[i]);
+        }
       }
     }
 
     xSemaphoreGive(bmsDataMutex);
   } else {
-    doc["device_name"] = "ESP32-BMS";
-    doc["total_voltage"] = 0;
-    doc["current"] = 0;
-    doc["power"] = 0;
+    doc["device_name"] = "ESP32-BMS (Offline)";
+    doc["is_online"] = false;
+    doc["bms_connected"] = false;
+    doc["total_voltage"] = 0.0;
+    doc["current"] = 0.0;
+    doc["power"] = 0.0;
     doc["soc"] = 0;
-    doc["remaining_capacity"] = 0;
-    doc["nominal_capacity"] = 0;
+    doc["remaining_capacity"] = 0.0;
+    doc["nominal_capacity"] = 0.0;
     doc["cycle_count"] = 0;
+    doc.createNestedArray("temperatures");
+    doc.createNestedArray("cell_voltages");
   }
 
   String response;
@@ -623,6 +644,228 @@ inline void handleUpdate() {
   }
 }
 
+// RAII Guard for guaranteed cleanup of isEEPROMBusy, mutex, and Factory Mode exit upon error/timeout
+class EEPROMAutoExit {
+  bool saveOnExit;
+  bool active;
+public:
+  EEPROMAutoExit(bool save = false) : saveOnExit(save), active(true) {
+    isEEPROMBusy = true;
+    if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
+  }
+  void commitAndExit(bool save = true) {
+    saveOnExit = save;
+    finish();
+  }
+  void finish() {
+    if (!active) return;
+    active = false;
+    if (bmsConnected) {
+      if (saveOnExit) {
+        exitFactoryModeSave();
+      } else {
+        exitFactoryModeWithoutSave();
+      }
+    }
+    if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
+    isEEPROMBusy = false;
+  }
+  ~EEPROMAutoExit() {
+    finish();
+  }
+};
+
+// ─── handleBMSGetEEPROM — GET /api/bms/eeprom ─────────────
+inline void handleBMSGetEEPROM() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  if (!bmsConnected) {
+    server.send(400, "application/json", "{\"error\":\"BMS not connected\"}");
+    return;
+  }
+
+  EEPROMAutoExit eepromGuard(false);
+
+  if (!enterFactoryMode()) {
+    server.send(500, "application/json", "{\"error\":\"Failed to enter factory mode\"}");
+    return;
+  }
+
+  StaticJsonDocument<1024> doc;
+  uint16_t val = 0;
+
+  auto readRegSafe = [&](uint8_t reg, const char* key) {
+    delay(40);
+    if (readEEPROMReg(reg, val)) {
+      doc[key] = val;
+    } else {
+      doc[key] = 0;
+    }
+  };
+
+  readRegSafe(REG_DESIGN_CAP,   "design_cap");
+  readRegSafe(REG_CYCLE_CAP,    "cycle_cap");
+  readRegSafe(REG_FULL_VOLTAGE, "full_voltage");
+  readRegSafe(REG_END_VOLTAGE,  "end_voltage");
+  readRegSafe(REG_POVP,         "povp");
+  readRegSafe(REG_PUVP,         "puvp");
+  readRegSafe(REG_COVP,         "covp");
+  readRegSafe(REG_COVP_REL,     "covp_rel");
+  readRegSafe(REG_CUVP,         "cuvp");
+  readRegSafe(REG_CUVP_REL,     "cuvp_rel");
+  readRegSafe(REG_CHGOC,        "chgoc");
+  readRegSafe(REG_DSGOC,        "dsgoc");
+  readRegSafe(REG_BAL_START,    "bal_start");
+  readRegSafe(REG_BAL_WINDOW,   "bal_window");
+  readRegSafe(REG_SHUNT_RES,    "shunt_res");
+  readRegSafe(REG_CELL_CNT,     "cell_cnt");
+
+  eepromGuard.commitAndExit(false);
+
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+// ─── handleBMSPostEEPROM — POST /api/bms/eeprom ───────────
+inline void handleBMSPostEEPROM() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+
+  if (server.method() == HTTP_OPTIONS) {
+    server.send(204);
+    return;
+  }
+
+  if (!bmsConnected) {
+    server.send(400, "application/json", "{\"error\":\"BMS not connected\"}");
+    return;
+  }
+
+  if (!server.hasArg("plain")) {
+    server.send(400, "application/json", "{\"error\":\"Missing body\"}");
+    return;
+  }
+
+  StaticJsonDocument<1024> doc;
+  DeserializationError error = deserializeJson(doc, server.arg("plain"));
+  if (error) {
+    server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  // Server-side validation
+  if (doc.containsKey("covp")) {
+    uint16_t covp = doc["covp"];
+    if (covp < 2500 || covp > 4500) {
+      server.send(400, "application/json", "{\"error\":\"COVP must be between 2500 and 4500 mV\"}");
+      return;
+    }
+  }
+  if (doc.containsKey("cuvp")) {
+    uint16_t cuvp = doc["cuvp"];
+    if (cuvp < 2000 || cuvp > 3500) {
+      server.send(400, "application/json", "{\"error\":\"CUVP must be between 2000 and 3500 mV\"}");
+      return;
+    }
+  }
+  if (doc.containsKey("covp") && doc.containsKey("covp_rel")) {
+    if ((uint16_t)doc["covp"] <= (uint16_t)doc["covp_rel"]) {
+      server.send(400, "application/json", "{\"error\":\"COVP must be greater than COVP Release\"}");
+      return;
+    }
+  }
+  if (doc.containsKey("cuvp") && doc.containsKey("cuvp_rel")) {
+    if ((uint16_t)doc["cuvp"] >= (uint16_t)doc["cuvp_rel"]) {
+      server.send(400, "application/json", "{\"error\":\"CUVP must be less than CUVP Release\"}");
+      return;
+    }
+  }
+
+  EEPROMAutoExit eepromGuard(false);
+
+  if (!enterFactoryMode()) {
+    server.send(500, "application/json", "{\"error\":\"Failed to enter factory mode for writing\"}");
+    return;
+  }
+
+  bool writeSuccess = true;
+  auto writeRegSafe = [&](uint8_t reg, const char* key) {
+    if (doc.containsKey(key)) {
+      uint16_t val = doc[key];
+      delay(50);
+      if (!writeEEPROMReg(reg, val)) {
+        writeSuccess = false;
+      }
+    }
+  };
+
+  writeRegSafe(REG_DESIGN_CAP,   "design_cap");
+  writeRegSafe(REG_CYCLE_CAP,    "cycle_cap");
+  writeRegSafe(REG_FULL_VOLTAGE, "full_voltage");
+  writeRegSafe(REG_END_VOLTAGE,  "end_voltage");
+  writeRegSafe(REG_POVP,         "povp");
+  writeRegSafe(REG_PUVP,         "puvp");
+  writeRegSafe(REG_COVP,         "covp");
+  writeRegSafe(REG_COVP_REL,     "covp_rel");
+  writeRegSafe(REG_CUVP,         "cuvp");
+  writeRegSafe(REG_CUVP_REL,     "cuvp_rel");
+  writeRegSafe(REG_CHGOC,        "chgoc");
+  writeRegSafe(REG_DSGOC,        "dsgoc");
+  writeRegSafe(REG_BAL_START,    "bal_start");
+  writeRegSafe(REG_BAL_WINDOW,   "bal_window");
+  writeRegSafe(REG_SHUNT_RES,    "shunt_res");
+  writeRegSafe(REG_CELL_CNT,     "cell_cnt");
+
+  delay(50);
+
+  if (!writeSuccess) {
+    eepromGuard.commitAndExit(false);
+    server.send(500, "application/json", "{\"error\":\"Failed to write one or more EEPROM registers (BMS may be password-locked)\"}");
+    return;
+  }
+
+  eepromGuard.commitAndExit(true);
+  server.send(200, "application/json", "{\"status\":\"ok\"}");
+}
+
+// ─── handleMOSFETPost — POST /api/bms/mosfet ───────────────
+inline void handleMOSFETPost() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+
+  if (server.method() == HTTP_OPTIONS) {
+    server.send(204);
+    return;
+  }
+
+  uint8_t mask = 0;
+  if (server.hasArg("mask")) {
+    mask = server.arg("mask").toInt();
+  } else if (server.hasArg("plain")) {
+    StaticJsonDocument<256> doc;
+    if (!deserializeJson(doc, server.arg("plain")) && doc.containsKey("mask")) {
+      mask = doc["mask"];
+    }
+  }
+
+  if (!bmsConnected) {
+    server.send(400, "application/json", "{\"error\":\"BMS not connected\"}");
+    return;
+  }
+
+  isEEPROMBusy = true;
+  if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
+
+  controlMOSFET(mask);
+
+  if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
+  isEEPROMBusy = false;
+
+  server.send(200, "application/json", "{\"status\":\"ok\",\"mask\":" + String(mask) + "}");
+}
+
 // ─── initWebServer ────────────────────────────────────────
 inline void initWebServer() {
   Serial.println("[Web] initWebServer()");
@@ -631,6 +874,10 @@ inline void initWebServer() {
   server.on("/data",       HTTP_GET,  handleData);
   server.on("/api/data",   HTTP_GET,  handleApiData);
   server.on("/control",    HTTP_GET,  handleControl);
+  server.on("/api/bms/eeprom", HTTP_GET, handleBMSGetEEPROM);
+  server.on("/api/bms/eeprom", HTTP_POST, handleBMSPostEEPROM);
+  server.on("/api/bms/eeprom", HTTP_OPTIONS, handleOptions);
+  server.on("/api/bms/mosfet", HTTP_ANY, handleMOSFETPost);
   server.on("/scan",       HTTP_GET,  handleScan);
   server.on("/wifiscan",   HTTP_GET,  handleWiFiScan);
   server.on("/wificonnect", HTTP_POST, handleWiFiConnect);

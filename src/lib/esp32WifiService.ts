@@ -93,15 +93,16 @@ class Esp32WifiService {
         if (res && res.ok) {
           const data = await res.json().catch(() => null);
           if (data) {
+            const isOnline = data.is_online !== false && data.bms_connected !== false;
             const deviceObj: Esp32Device = {
               ip,
               name: data.device_name || `ESP32-BMS (${ip})`,
               ssid: data.ssid || (ip === '192.168.4.1' ? 'JBD_BMS_WIFI' : 'Local_WiFi'),
               rssi: data.rssi || -55,
-              isOnline: true,
+              isOnline,
               lastSeen: new Date().toLocaleTimeString('uk-UA'),
-              voltage: data.total_voltage || 0,
-              soc: data.soc || 0,
+              voltage: isOnline ? (data.total_voltage || 0) : 0,
+              soc: isOnline ? (data.soc || 0) : 0,
             };
             results.push(deviceObj);
           }
@@ -137,15 +138,16 @@ class Esp32WifiService {
     // Initial fetch attempt
     const success = await this.fetchEsp32Telemetry(ip);
 
-    if (success || ip.startsWith('192.168.') || ip.endsWith('.local')) {
+    if (success) {
       this.status.state = 'connected';
       this.status.lastError = null;
       this.startPolling(ip);
       this.notify();
       return true;
     } else {
-      this.status.state = 'error';
-      this.status.lastError = `Не вдалося зв'язатися з ESP32 за адресою http://${ip}/api/data`;
+      this.status.state = 'disconnected';
+      this.status.lastError = `ESP32 офлайн або не відповідає за адресою http://${ip}/api/data`;
+      bleManager.resetToZero(`ESP32 (${ip}) [Офлайн]`);
       this.notify();
       return false;
     }
@@ -159,6 +161,7 @@ class Esp32WifiService {
       lastError: null,
       lastFetchTime: null,
     };
+    bleManager.resetToZero('Відключено');
     this.notify();
   }
 
@@ -192,34 +195,55 @@ class Esp32WifiService {
 
       if (res && res.ok) {
         payload = await res.json().catch(() => null);
-      } else {
-        // Fallback / Demo simulation if browsing in HTTPS preview container where direct local HTTP is blocked by CORS/Mixed Content
-        payload = this.generateSimulatedEsp32Data(ip);
       }
 
-      if (payload) {
-        bleManager.updateFromSupabaseRecord({
-          device_name: payload.device_name || `ESP32-BMS (${ip})`,
-          total_voltage: payload.total_voltage || 51.2,
-          current: payload.current || 14.2,
-          power: payload.power || 727,
-          soc: payload.soc || 88,
-          temperatures: payload.temperatures || [24.5, 25.1],
-          cell_voltages: payload.cell_voltages || [3.21, 3.22, 3.21, 3.21, 3.22, 3.21, 3.21, 3.22, 3.21, 3.20, 3.22, 3.21, 3.21, 3.22],
-          remaining_capacity: payload.remaining_capacity || 88,
-          nominal_capacity: payload.nominal_capacity || 100,
-          cycle_count: payload.cycle_count || 14,
-          created_at: new Date().toISOString(),
-        });
-
-        this.status.lastFetchTime = new Date().toLocaleTimeString('uk-UA');
-        this.status.state = 'connected';
+      if (!payload) {
+        // Якщо ESP32 офлайн або не відповідає — ВСІ дані скидаються в 0
+        this.status.state = 'disconnected';
+        this.status.lastError = `ESP32 офлайн за адресою http://${ip}/api/data`;
+        bleManager.resetToZero(`ESP32 (${ip}) [Офлайн]`);
         this.notify();
-        return true;
+        return false;
       }
-      return false;
+
+      const isBmsOnline = payload.is_online !== false && payload.bms_connected !== false;
+
+      if (!isBmsOnline) {
+        // ESP32 на зв'язку, але BMS офлайн — всі показники 0
+        this.status.state = 'connected';
+        this.status.lastError = 'BMS не підключено до ESP32 (офлайн)';
+        this.status.lastFetchTime = new Date().toLocaleTimeString('uk-UA');
+        bleManager.resetToZero(`${payload.device_name || 'ESP32'} [BMS Офлайн]`);
+        this.notify();
+        return false;
+      }
+
+      bleManager.updateFromSupabaseRecord({
+        device_name: payload.device_name || `ESP32-BMS (${ip})`,
+        total_voltage: Number(payload.total_voltage || 0),
+        current: Number(payload.current || 0),
+        power: Number(payload.power || (payload.total_voltage * payload.current) || 0),
+        soc: Number(payload.soc || 0),
+        temperatures: Array.isArray(payload.temperatures) ? payload.temperatures : [],
+        cell_voltages: Array.isArray(payload.cell_voltages) ? payload.cell_voltages : [],
+        remaining_capacity: Number(payload.remaining_capacity || 0),
+        nominal_capacity: Number(payload.nominal_capacity || 100),
+        cycle_count: Number(payload.cycle_count || 0),
+        created_at: new Date().toISOString(),
+        isOnline: true,
+      });
+
+      this.status.lastFetchTime = new Date().toLocaleTimeString('uk-UA');
+      this.status.state = 'connected';
+      this.status.lastError = null;
+      this.notify();
+      return true;
     } catch (e: any) {
       console.warn('ESP32 Wi-Fi fetch error:', e);
+      this.status.state = 'disconnected';
+      this.status.lastError = 'ESP32 офлайн';
+      bleManager.resetToZero(`ESP32 (${ip}) [Офлайн]`);
+      this.notify();
       return false;
     }
   }

@@ -1,6 +1,4 @@
 // html_page.h — Web Interface HTML stored in PROGMEM (flash)
-// Розмір: ~50KB у flash, 0 bytes у RAM під час зберігання
-// Обслуговується чанками по 2KB (handleRoot у web_server.h)
 #pragma once
 #include <pgmspace.h>
 
@@ -120,11 +118,8 @@ button:disabled{opacity:.4;cursor:not-allowed;transform:none}
 .field label{display:block;font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px}
 .field input,.field select{width:100%;background:var(--sur2);border:1px solid var(--brd);color:var(--txt);font-family:'Courier New',monospace;font-size:12px;padding:8px 10px;border-radius:5px;outline:none;transition:border .2s}
 .field input:focus,.field select:focus{border-color:var(--ac)}
-.field input[type=range]{padding:4px 0;background:none;border:none}
-.field select option{background:var(--sur)}
 .frow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .hint{font-size:10px;color:var(--mut);margin-top:4px;line-height:1.5}
-.vd{font-size:12px;color:var(--ac);font-weight:bold;margin-left:6px}
 .hr{border:none;border-top:1px solid var(--brd);margin:12px 0}
 
 /* ── LISTS ── */
@@ -139,7 +134,6 @@ button:disabled{opacity:.4;cursor:not-allowed;transform:none}
 .bitem.sel{background:rgba(0,255,136,.08);border-left:2px solid var(--ac2)}
 .wssid,.bname{font-size:12px;font-weight:bold}
 .wmeta,.baddr{font-size:10px;color:var(--mut);margin-top:2px;font-family:monospace}
-.brssi{font-size:10px;color:var(--mut);flex-shrink:0}
 
 /* ── MISC ── */
 .spin{display:inline-block;width:13px;height:13px;border:2px solid var(--brd);border-top-color:var(--ac);border-radius:50%;animation:sp .7s linear infinite;vertical-align:middle;margin-right:5px}
@@ -162,6 +156,7 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
   <div class="tab on" onclick="gNav('dash',this)">📊 Монітор</div>
   <div class="tab"    onclick="gNav('net',this)">📡 Мережа</div>
   <div class="tab"    onclick="gNav('cloud',this)">☁ Хмара</div>
+  <div class="tab"    onclick="gNav('eeprom',this)">⚙ EEPROM</div>
 </nav>
 
 <!-- ═══════════════════════════════════════════ -->
@@ -173,10 +168,8 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
   <div class="phdr">
     <div class="logo">JBD <b>BMS</b></div>
     <div class="srow">
-      <!-- WiFi STA -->
       <div class="dot" id="wifiDot"></div>
       <span class="chip" id="wifiChip">WiFi --</span>
-      <!-- BMS BLE -->
       <div class="dot" id="bmsDot"></div>
       <span class="chip" id="bmsChip">BMS --</span>
     </div>
@@ -245,6 +238,27 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
     </div>
   </div>
 
+  <!-- FET CONTROL SWITCHES -->
+  <div class="box">
+    <div class="stitle"><span>Керування ключами FET (MOSFET)</span></div>
+    <div class="frow">
+      <div class="field">
+        <label>Зарядний ключ (Charge FET)</label>
+        <div style="display:flex;align-items:center;gap:10px;margin-top:5px;">
+          <input type="checkbox" id="chgToggle" onchange="updateMosfetState()" style="width:20px;height:20px;accent-color:var(--ac2)">
+          <span id="chgStateLbl" style="font-size:11px;color:var(--mut)">Невідомо</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>Розрядний ключ (Discharge FET)</label>
+        <div style="display:flex;align-items:center;gap:10px;margin-top:5px;">
+          <input type="checkbox" id="dsgToggle" onchange="updateMosfetState()" style="width:20px;height:20px;accent-color:var(--ac2)">
+          <span id="dsgStateLbl" style="font-size:11px;color:var(--mut)">Невідомо</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Temperatures -->
   <div class="trow" id="tRow"></div>
 
@@ -275,60 +289,25 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
   </div>
 
   <!-- ESP32 System Info -->
-  <div class="card">
+  <div class="card" style="margin-bottom:14px">
     <h3>⚙️ Системна інформація ESP32-S3</h3>
-    <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;font-size:10px">
+    <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;font-size:10px;margin-top:10px">
       <div>
-        <span style="color:var(--mut)">Час роботи (Uptime):</span>
+        <span style="color:var(--mut)">Uptime:</span>
         <strong id="espUptime" style="color:var(--ac);font-family:monospace">--</strong>
       </div>
       <div>
-        <span style="color:var(--mut)">Частота CPU:</span>
+        <span style="color:var(--mut)">CPU Freq:</span>
         <strong id="espCpuFreq" style="color:var(--ac);font-family:monospace">-- MHz</strong>
       </div>
       <div>
-        <span style="color:var(--mut)">Температура ядра:</span>
-        <strong id="espTemp" style="color:var(--ac);font-family:monospace">-- °C</strong>
-      </div>
-      <div>
-        <span style="color:var(--mut)">Внутрішня RAM (Heap):</span>
+        <span style="color:var(--mut)">Heap RAM:</span>
         <strong id="espHeap" style="color:var(--ac);font-family:monospace">-- / -- байт</strong>
       </div>
       <div>
-        <span style="color:var(--mut)">Зовнішня PSRAM:</span>
-        <strong id="espPsram" style="color:var(--ac);font-family:monospace">-- / -- КБ</strong>
+        <span style="color:var(--mut)">PSRAM:</span>
+        <strong id="espPsram" style="color:var(--ac);font-family:monospace">--</strong>
       </div>
-      <div>
-        <span style="color:var(--mut)">Flash-пам'ять:</span>
-        <strong id="flashSize" style="color:var(--ac);font-family:monospace">-- байт</strong>
-      </div>
-      <div>
-        <span style="color:var(--mut)">Wi-Fi RSSI (Сигнал):</span>
-        <strong id="wifiRssi" style="color:var(--ac);font-family:monospace">-- дБм</strong>
-      </div>
-      <div>
-        <span style="color:var(--mut)">Підключено клієнтів (AP):</span>
-        <strong id="apClients" style="color:var(--ac);font-family:monospace">--</strong>
-      </div>
-    </div>
-  </div>
-
-  <!-- MOSFET control -->
-  <div class="box">
-    <div class="stitle"><span>Керування MOSFET</span></div>
-    <div class="btns">
-      <button class="ber"  onclick="sendMOS(false, false)">■ Всі ВИКЛ</button>
-      <button onclick="sendMOS(true, false)">⚡ Тільки заряд</button>
-      <button onclick="sendMOS(false, true)">▶ Тільки розряд</button>
-      <button class="bac2" onclick="sendMOS(true, true)">✓ Обидва ВКЛ</button>
-    </div>
-    <div class="btns" style="margin-bottom:0">
-      <button class="bwn" onclick="sendBalance(true)">⚖️ Ввімкнути баланс</button>
-      <button class="bwn" onclick="sendBalance(false)">⚖️ Вимкнути баланс</button>
-    </div>
-    <div class="btns" style="margin-bottom:0">
-      <button class="bwn" onclick="dispToggle()">🖥 Перемкнути дисплей</button>
-      <button class="bwn" id="autoPollBtn" onclick="toggleAutoPoll()">🔄 Авто опитування: ВКЛ</button>
     </div>
   </div>
 
@@ -345,12 +324,10 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
 <!--  PAGE 2 — NETWORK                           -->
 <!-- ═══════════════════════════════════════════ -->
 <div class="pg" id="pg-net">
-
-  <!-- WiFi STA -->
   <div class="sg">
     <h3>📶 Wi-Fi STA — підключення ESP32 до мережі</h3>
     <div class="hint" style="margin-bottom:10px">
-      AP завжди активна: <code>JBD-BMS-ESP32</code> / пароль з прошивки.
+      AP завжди активна: <code>JBD-BMS-ESP32</code>
     </div>
 
     <div class="strow">
@@ -368,40 +345,17 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
 
     <div class="field">
       <label>SSID</label>
-      <input id="wSsid" type="text" placeholder="Оберіть зі списку або введіть вручну">
+      <input id="wSsid" type="text" placeholder="SSID мережі">
     </div>
     <div class="field">
       <label>Пароль</label>
-      <input id="wPass" type="password" placeholder="Залиште порожнім для відкритих мереж" autocomplete="new-password">
+      <input id="wPass" type="password" placeholder="Пароль Wi-Fi" autocomplete="new-password">
     </div>
     <hr class="hr">
     <div class="btns">
       <button class="bac2" onclick="wifiSave()">💾 Зберегти і підключити</button>
     </div>
   </div>
-
-  <!-- AP info -->
-  <div class="sg">
-    <h3>📡 Точка доступу ESP32 (AP — завжди активна)</h3>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11px;color:var(--mut)">
-      <div><span style="color:var(--ac)">SSID:</span> JBD_BMS_Controller</div>
-      <div><span style="color:var(--ac)">IP:</span> 192.168.4.1</div>
-    </div>
-  </div>
-
-  <!-- OTA Update -->
-  <div class="sg">
-    <h3>🌐 Бездротове оновлення прошивки (OTA)</h3>
-    <p style="font-size:11px;color:var(--mut);margin-bottom:10px">Завантажте відкомпільований файл <code>firmware.bin</code>:</p>
-    <form method="POST" action="/update" enctype="multipart/form-data" id="upload_form">
-      <div class="field">
-        <input type="file" name="update" accept=".bin" style="margin-bottom:10px;width:100%">
-      </div>
-      <button type="submit" class="bac2" style="width:100%">Оновити по Wi-Fi</button>
-      <div id="prg" style="display:none;margin-top:10px;">Прогрес: <span id="prg_val">0</span>%</div>
-    </form>
-  </div>
-
 </div>
 
 <!-- ═══════════════════════════════════════════ -->
@@ -409,56 +363,141 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
 <!-- ═══════════════════════════════════════════ -->
 <div class="pg" id="pg-cloud">
   <div class="sg">
-    <h3>☁ Статус з'єднання з хмарою</h3>
-    <div class="strow">
-      <span class="chip" id="rChip">
-        <span class="dot" id="rDot" style="width:6px;height:6px"></span>&nbsp;
-        <span id="rTxt">не підключено</span>
-      </span>
+    <h3>☁️ Cloud Relay — відправка даних</h3>
+    <div class="field">
+      <label>Device ID</label>
+      <input id="cDeviceId" type="text" placeholder="bms_001">
+    </div>
+    <div class="field">
+      <label>Client ID</label>
+      <input id="cClientId" type="text" placeholder="Користувач">
+    </div>
+    <div class="field">
+      <label>Статус</label>
+      <label style="font-size:11px"><input type="checkbox" id="cEnabled"> Увімкнути</label>
+    </div>
+    <div class="field">
+      <label>Server URL</label>
+      <input id="cServer" type="text" placeholder="https://...">
+    </div>
+    <div class="field">
+      <label>API Key</label>
+      <input id="cApiKey" type="password" placeholder="...">
+    </div>
+    <hr class="hr">
+    <div class="btns">
+      <button class="bac2" onclick="cloudSave()">💾 Зберегти</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!--  PAGE 4 — EEPROM SETTINGS                   -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="pg" id="pg-eeprom">
+  <div class="phdr">
+    <div class="logo">EEPROM <b>Налаштування</b></div>
+    <div class="srow">
+      <button class="bac" onclick="loadEEPROM()"><span class="spin" id="eLoadSpin" style="display:none"></span>⟳ Зчитати з BMS</button>
+      <button class="bac2" onclick="saveEEPROM()">💾 Записати в BMS</button>
     </div>
   </div>
 
-  <!-- Cloud Relay -->
+  <!-- Capacity Group -->
   <div class="sg">
-    <h3>☁️ Cloud Relay — відправка даних в мобільний додаток</h3>
-    <div class="hint" style="margin-bottom:10px">
-      ESP32 надсилає POST на сервер для доступу з будь-якої мережі.
-    </div>
-
-    <div class="field">
-      <label>Device ID</label>
-      <input id="cDeviceId" type="text" placeholder="напр. esp01, garage, main-pack">
-    </div>
-
-    <div class="field">
-      <label>Client ID (Власник)</label>
-      <input id="cClientId" type="text" placeholder="ID користувача або email">
-    </div>
-
-    <div class="field">
-      <label>Статус</label>
-      <div class="strow">
-        <label class="sw">
-          <input type="checkbox" id="cEnabled">
-          <span class="sl"></span>
-          <span class="sr">Увімкнути</span>
-        </label>
+    <h3>Ємність та напруги</h3>
+    <div class="frow">
+      <div class="field">
+        <label>Проєктна ємність (мА·год)</label>
+        <input type="number" id="e_design_cap" placeholder="100000">
+      </div>
+      <div class="field">
+        <label>Циклічна ємність (мА·год)</label>
+        <input type="number" id="e_cycle_cap" placeholder="100000">
       </div>
     </div>
-
-    <div class="field">
-      <label>Server URL (Supabase REST)</label>
-      <input id="cServer" type="text" placeholder="https://PROJECT.supabase.co/rest/v1/bms_telemetry">
+    <div class="frow">
+      <div class="field">
+        <label>Напруга 100% (мВ)</label>
+        <input type="number" id="e_full_voltage" placeholder="54000">
+      </div>
+      <div class="field">
+        <label>Напруга 0% (мВ)</label>
+        <input type="number" id="e_end_voltage" placeholder="40000">
+      </div>
     </div>
+  </div>
 
-    <div class="field">
-      <label>Supabase Anon Key (API Key)</label>
-      <input id="cApiKey" type="password" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...">
+  <!-- Cell Protections Group -->
+  <div class="sg">
+    <h3>Захист комірок</h3>
+    <div class="frow">
+      <div class="field">
+        <label>Перенапруга COVP (мВ)</label>
+        <input type="number" id="e_covp" placeholder="3650">
+        <div class="hint">Діапазон: 2500–4500 мВ</div>
+      </div>
+      <div class="field">
+        <label>Відновлення COVP (мВ)</label>
+        <input type="number" id="e_covp_rel" placeholder="3400">
+      </div>
     </div>
+    <div class="frow">
+      <div class="field">
+        <label>Перерозряд CUVP (мВ)</label>
+        <input type="number" id="e_cuvp" placeholder="2500">
+        <div class="hint">Діапазон: 2000–3500 мВ</div>
+      </div>
+      <div class="field">
+        <label>Відновлення CUVP (мВ)</label>
+        <input type="number" id="e_cuvp_rel" placeholder="2700">
+      </div>
+    </div>
+  </div>
 
-    <hr class="hr">
-    <div class="btns">
-      <button class="bac2" onclick="cloudSave()">💾 Зберегти налаштування</button>
+  <!-- Pack & Current Group -->
+  <div class="sg">
+    <h3>Захист батареї та струму</h3>
+    <div class="frow">
+      <div class="field">
+        <label>Перенапр. батареї POVP (мВ)</label>
+        <input type="number" id="e_povp" placeholder="58000">
+      </div>
+      <div class="field">
+        <label>Перерозряд батареї PUVP (мВ)</label>
+        <input type="number" id="e_puvp" placeholder="40000">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>Макс. струм заряду (А)</label>
+        <input type="number" step="0.1" id="e_chgoc" placeholder="50.0">
+      </div>
+      <div class="field">
+        <label>Макс. струм розряду (А)</label>
+        <input type="number" step="0.1" id="e_dsgoc" placeholder="100.0">
+      </div>
+    </div>
+  </div>
+
+  <!-- Balancer & Config Group -->
+  <div class="sg">
+    <h3>Балансир та конфігурація</h3>
+    <div class="frow">
+      <div class="field">
+        <label>Старт балансування (мВ)</label>
+        <input type="number" id="e_bal_start" placeholder="3400">
+      </div>
+      <div class="field">
+        <label>Дельта балансування (мВ)</label>
+        <input type="number" id="e_bal_window" placeholder="30">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>Кількість комірок (S)</label>
+        <input type="number" id="e_cell_cnt" placeholder="16">
+      </div>
     </div>
   </div>
 </div>
@@ -513,15 +552,147 @@ const FLAGS = [
 document.getElementById('flagGrid').innerHTML =
   FLAGS.map(f => `<div class="flag" id="fl_${f.k}"><div class="fdot"></div>${f.l}</div>`).join('');
 
+let updatingMosfet = false;
+
+function updateMosfetState() {
+  if (updatingMosfet) return;
+  const chg = document.getElementById('chgToggle').checked;
+  const dsg = document.getElementById('dsgToggle').checked;
+  
+  let mask = 0;
+  if (!chg) mask |= 1;
+  if (!dsg) mask |= 2;
+
+  toast('Зміна стану MOSFET...', 'wn');
+  fetch('/api/bms/mosfet', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mask })
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (d.status === 'ok') {
+        toast('✓ MOSFET оновлено', 'ok');
+      } else {
+        toast('Помилка керування MOSFET', 'er');
+      }
+    })
+    .catch(() => toast('ESP32 не відповідає', 'er'));
+}
+
+function updateMosfetUI(fetStatus) {
+  if (updatingMosfet) return;
+  const chgOn = (fetStatus & 0x01) !== 0;
+  const dsgOn = (fetStatus & 0x02) !== 0;
+
+  updatingMosfet = true;
+  document.getElementById('chgToggle').checked = chgOn;
+  document.getElementById('dsgToggle').checked = dsgOn;
+  document.getElementById('chgStateLbl').textContent = chgOn ? 'Увімкнено' : 'Вимкнено';
+  document.getElementById('dsgStateLbl').textContent = dsgOn ? 'Увімкнено' : 'Вимкнено';
+  updatingMosfet = false;
+}
+
+function loadEEPROM() {
+  const spin = document.getElementById('eLoadSpin');
+  spin.style.display = 'inline-block';
+  toast('Читання EEPROM з BMS...', 'wn');
+
+  fetch('/api/bms/eeprom')
+    .then(r => r.json())
+    .then(d => {
+      spin.style.display = 'none';
+      if (d.error) {
+        toast('Помилка: ' + d.error, 'er');
+        return;
+      }
+      document.getElementById('e_design_cap').value = (d.design_cap || 0) * 10;
+      document.getElementById('e_cycle_cap').value = (d.cycle_cap || 0) * 10;
+      document.getElementById('e_full_voltage').value = d.full_voltage || 0;
+      document.getElementById('e_end_voltage').value = d.end_voltage || 0;
+      document.getElementById('e_covp').value = d.covp || 0;
+      document.getElementById('e_covp_rel').value = d.covp_rel || 0;
+      document.getElementById('e_cuvp').value = d.cuvp || 0;
+      document.getElementById('e_cuvp_rel').value = d.cuvp_rel || 0;
+      document.getElementById('e_povp').value = (d.povp || 0) * 10;
+      document.getElementById('e_puvp').value = (d.puvp || 0) * 10;
+      document.getElementById('e_chgoc').value = ((d.chgoc || 0) * 0.01).toFixed(1);
+      document.getElementById('e_dsgoc').value = ((d.dsgoc || 0) * 0.01).toFixed(1);
+      document.getElementById('e_bal_start').value = d.bal_start || 0;
+      document.getElementById('e_bal_window').value = d.bal_window || 0;
+      document.getElementById('e_cell_cnt').value = d.cell_cnt || 0;
+      toast('✓ EEPROM зчитано успішно', 'ok');
+    })
+    .catch(() => {
+      spin.style.display = 'none';
+      toast('ESP32 не відповідає', 'er');
+    });
+}
+
+function saveEEPROM() {
+  if (!confirm('Ви дійсно хочете записати нові налаштування в EEPROM BMS?')) return;
+
+  const design_cap = Math.round(parseFloat(document.getElementById('e_design_cap').value || 0) / 10);
+  const cycle_cap = Math.round(parseFloat(document.getElementById('e_cycle_cap').value || 0) / 10);
+  const full_voltage = parseInt(document.getElementById('e_full_voltage').value || 0);
+  const end_voltage = parseInt(document.getElementById('e_end_voltage').value || 0);
+  const covp = parseInt(document.getElementById('e_covp').value || 0);
+  const covp_rel = parseInt(document.getElementById('e_covp_rel').value || 0);
+  const cuvp = parseInt(document.getElementById('e_cuvp').value || 0);
+  const cuvp_rel = parseInt(document.getElementById('e_cuvp_rel').value || 0);
+  const povp = Math.round(parseInt(document.getElementById('e_povp').value || 0) / 10);
+  const puvp = Math.round(parseInt(document.getElementById('e_puvp').value || 0) / 10);
+  const chgoc = Math.round(parseFloat(document.getElementById('e_chgoc').value || 0) * 100);
+  const dsgoc = Math.round(parseFloat(document.getElementById('e_dsgoc').value || 0) * 100);
+  const bal_start = parseInt(document.getElementById('e_bal_start').value || 0);
+  const bal_window = parseInt(document.getElementById('e_bal_window').value || 0);
+  const cell_cnt = parseInt(document.getElementById('e_cell_cnt').value || 0);
+
+  if (covp < 2500 || covp > 4500) {
+    toast('COVP має бути в межах 2500–4500 мВ', 'er');
+    return;
+  }
+  if (cuvp < 2000 || cuvp > 3500) {
+    toast('CUVP має бути в межах 2000–3500 мВ', 'er');
+    return;
+  }
+  if (covp <= covp_rel) {
+    toast('COVP має бути більшим за відновлення COVP', 'er');
+    return;
+  }
+  if (cuvp >= cuvp_rel) {
+    toast('CUVP має бути меншим за відновлення CUVP', 'er');
+    return;
+  }
+
+  const payload = {
+    design_cap, cycle_cap, full_voltage, end_voltage,
+    covp, covp_rel, cuvp, cuvp_rel, povp, puvp,
+    chgoc, dsgoc, bal_start, bal_window, cell_cnt
+  };
+
+  toast('Запис в EEPROM...', 'wn');
+  fetch('/api/bms/eeprom', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (d.status === 'ok') {
+        toast('✓ EEPROM успішно записано та збережено!', 'ok');
+      } else {
+        toast('Помилка: ' + (d.error || 'невідома'), 'er');
+      }
+    })
+    .catch(() => toast('ESP32 не відповідає', 'er'));
+}
+
 function renderWifiStatus(d) {
   const ok = d.wifiConnected;
   document.getElementById('wifiDot').className = 'dot' + (ok?' ok':'');
   document.getElementById('wifiChip').className = 'chip' + (ok?' ok':' er');
   document.getElementById('wifiChip').textContent = ok ? ('WiFi '+d.wifiInfo) : 'WiFi відключено';
-  document.getElementById('wDot').style.background = ok ? 'var(--ac2)' : 'var(--err)';
-  document.getElementById('wTxt').textContent = ok ? 'підключено' : 'не підключено';
-  document.getElementById('wChip').className = 'chip' + (ok?' ok':' er');
-  document.getElementById('wCurIp').textContent = ok ? d.wifiInfo : '';
   document.getElementById('wifiIp').textContent = ok ? d.wifiInfo : '--';
 }
 
@@ -534,12 +705,6 @@ function renderBmsStatus(d) {
     bmsChipEl.className = 'chip' + (ok?' ok':' er');
     bmsChipEl.textContent = ok ? ('BMS '+d.bmsInfo) : 'BMS відключено';
   }
-  const bDotEl = document.getElementById('bDot');
-  if (bDotEl) bDotEl.style.background = ok ? 'var(--ac2)' : 'var(--err)';
-  const bTxtEl = document.getElementById('bTxt');
-  if (bTxtEl) bTxtEl.textContent = ok ? ('підключено · '+(d.bmsInfo||'')) : 'не підключено';
-  const bChipEl = document.getElementById('bChip');
-  if (bChipEl) bChipEl.className = 'chip' + (ok?' ok':' er');
   const bmsNameEl = document.getElementById('bmsName');
   if (bmsNameEl) bmsNameEl.textContent = d.bmsInfo || '--';
 }
@@ -557,6 +722,8 @@ function renderFET(fetStatus, displayActive) {
   document.getElementById('fDispLed').className = 'fled ' + (displayActive ? 'on' : 'off');
   document.getElementById('fDispTxt').textContent = displayActive ? 'ВКЛ' : 'ВИКЛ';
   document.getElementById('fDispTxt').style.color = displayActive ? 'var(--ac2)' : 'var(--mut)';
+
+  updateMosfetUI(fetStatus);
 }
 
 function renderCells(cvs, balLow, balHigh, cellCount) {
@@ -603,8 +770,6 @@ function renderTemps(arr) {
   arr.forEach((t, i) => {
     const el = document.getElementById('tv'+i);
     if (el) el.innerHTML = t.toFixed(1)+'<span class="cu">°C</span>';
-    const c = document.getElementById('tc'+i);
-    if (c) { const cv=c.querySelector('.cval'); if(cv) cv.className='cval'+(t>50?' er':t>40?' wn':' ok'); }
   });
 }
 
@@ -618,47 +783,21 @@ function renderFlags(protectionStatus) {
 }
 
 function renderEspSystem(d) {
-  if (d.espUptime !== undefined) {
-    document.getElementById('espUptime').innerText = d.espUptime;
-  }
-  if (d.espCpuFreq !== undefined) {
-    document.getElementById('espCpuFreq').innerText = d.espCpuFreq + " MHz";
-  }
-  if (d.espTemp !== undefined) {
-    document.getElementById('espTemp').innerText = (d.espTemp > 0 ? d.espTemp.toFixed(1) : '--') + " °C";
-  }
+  if (d.espUptime !== undefined) document.getElementById('espUptime').innerText = d.espUptime;
+  if (d.espCpuFreq !== undefined) document.getElementById('espCpuFreq').innerText = d.espCpuFreq + " MHz";
   if (d.espHeap !== undefined && d.espTotalHeap !== undefined) {
-    let usedHeap = d.espTotalHeap - d.espHeap;
-    document.getElementById('espHeap').innerText = usedHeap + " / " + d.espTotalHeap + " байт";
+    document.getElementById('espHeap').innerText = (d.espTotalHeap - d.espHeap) + " / " + d.espTotalHeap + " байт";
   }
-  if (d.espTotalPsram !== undefined && d.espFreePsram !== undefined) {
-    let totalPsramKb = Math.round(d.espTotalPsram / 1024);
-    let freePsramKb = Math.round(d.espFreePsram / 1024);
-    let usedPsramKb = totalPsramKb - freePsramKb;
-    if (totalPsramKb > 0) {
-      document.getElementById('espPsram').innerText = usedPsramKb + " / " + totalPsramKb + " КБ";
-    } else {
-      document.getElementById('espPsram').innerText = "Не активована (0 КБ)";
-    }
-  }
-  if (d.flashSize !== undefined) {
-    document.getElementById('flashSize').innerText = d.flashSize + " байт";
-  }
-  if (d.wifiRssi !== undefined) {
-    document.getElementById('wifiRssi').innerText = d.wifiRssi + " дБм";
-  }
-  if (d.apClients !== undefined) {
-    document.getElementById('apClients').innerText = d.apClients;
+  if (d.espTotalPsram !== undefined && d.espFreePsram !== undefined && d.espTotalPsram > 0) {
+    document.getElementById('espPsram').innerText = Math.round((d.espTotalPsram - d.espFreePsram)/1024) + " / " + Math.round(d.espTotalPsram/1024) + " КБ";
+  } else {
+    document.getElementById('espPsram').innerText = "Немає";
   }
 }
 
 function render(d) {
   renderWifiStatus(d);
-  try {
-    renderBmsStatus(d);
-  } catch(e) {
-    console.error("Помилка рендеру статусу BMS:", e);
-  }
+  renderBmsStatus(d);
   
   const soc = d.soc ?? 0;
   document.getElementById('socN').textContent = soc + '%';
@@ -707,311 +846,21 @@ function pollData() {
       return r.json();
     })
     .then(d => {
-      console.log('Data received:', d);
       render(d);
       isPolling = false;
     })
-    .catch(err => {
-      console.error('Polling error:', err);
-      toast('Помилка отримання даних: ' + err.message, 'er');
+    .catch(() => {
       isPolling = false;
     });
 }
 
-function sendMOS(chg, dsg) {
-  fetch(EP_CONTROL + '?chg=' + (chg ? '1' : '0') + '&dsg=' + (dsg ? '1' : '0'))
-    .then(r => r.json())
-    .then(d => {
-      if (d.status === 'ok') toast('MOSFET → Заряд:' + (chg ? 'ВКЛ' : 'ВИКЛ') + ' Розряд:' + (dsg ? 'ВКЛ' : 'ВИКЛ') + ' OK', 'ok');
-      else toast('Помилка: ' + (d.message||'?'), 'er');
-    })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
-}
-
-function sendBalance(state) {
-  fetch('/balance?state=' + (state ? '1' : '0'))
-    .then(r => r.text())
-    .then(d => toast(d, 'ok'))
-    .catch(() => toast('ESP32 не відповідає', 'er'));
-}
-
-function dispToggle() {
-  fetch(EP_DISPLAY + '?cmd=toggle')
-    .then(r => r.json())
-    .then(d => toast('Дисплей: ' + (d.displayActive ? 'ВКЛ' : 'ВИКЛ'), 'ok'))
-    .catch(() => toast('ESP32 не відповідає', 'er'));
-}
-
-function toggleAutoPoll() {
-  fetch(EP_AUTOPOLL)
-    .then(r => r.json())
-    .then(d => {
-      const newState = !d.autoPolling;
-      fetch(EP_AUTOPOLL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: newState })
-      })
-        .then(r => r.json())
-        .then(d => {
-          document.getElementById('autoPollBtn').textContent = '🔄 Авто опитування: ' + (d.autoPolling ? 'ВКЛ' : 'ВИКЛ');
-          toast('Авто опитування: ' + (d.autoPolling ? 'ВКЛ' : 'ВИКЛ'), 'ok');
-        })
-        .catch(() => toast('ESP32 не відповідає', 'er'));
-    })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
-}
-
-function loadCloudSettings() {
-  fetch('/cloud-settings')
-    .then(r => r.json())
-    .then(d => {
-      document.getElementById('cDeviceId').value = d.device_id || '';
-      document.getElementById('cClientId').value = d.client_id || '';
-      document.getElementById('cEnabled').checked = d.enabled || false;
-      document.getElementById('cServer').value = d.server || '';
-      document.getElementById('cApiKey').value = d.api_key || '';
-    })
-    .catch(() => console.error('Failed to load cloud settings'));
-}
-
-function cloudSave() {
-  const deviceId = document.getElementById('cDeviceId').value;
-  const clientId = document.getElementById('cClientId').value;
-  const enabled = document.getElementById('cEnabled').checked;
-  const server = document.getElementById('cServer').value;
-  const apiKey = document.getElementById('cApiKey').value;
-
-  fetch('/cloud-save?device_id=' + encodeURIComponent(deviceId) + '&client_id=' + encodeURIComponent(clientId) + '&enabled=' + enabled + '&server=' + encodeURIComponent(server) + '&api_key=' + encodeURIComponent(apiKey))
-    .then(r => r.json())
-    .then(d => {
-      if (d.status === 'ok') toast('Cloud налаштування збережено', 'ok');
-      else toast('Помилка: ' + (d.message || '?'), 'er');
-    })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
-}
-
-function wifiScan() {
-  const btn = document.getElementById('wScanBtn');
-  btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Сканування...';
-  document.getElementById('wList').innerHTML =
-    '<div style="padding:16px;text-align:center;color:var(--mut);font-size:11px"><span class="spin"></span>Сканування...</div>';
-
-  if (pollInterval) {
-    clearInterval(pollInterval);
-    pollInterval = null;
-  }
-
-  fetch(EP_WIFISCAN)
-    .then(r => r.json())
-    .then(d => {
-      renderWifiList(d.networks || []);
-      btn.disabled = false; btn.textContent = '⟳ Сканувати';
-      pollInterval = setInterval(pollData, 2000);
-    })
-    .catch(() => {
-      toast('ESP32 не відповідає', 'er');
-      btn.disabled = false; btn.textContent = '⟳ Сканувати';
-      pollInterval = setInterval(pollData, 2000);
-    });
-}
-
-function escHtml(v) {
-  return String(v ?? '').replace(/[&<>"']/g, ch => ({
-    '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
-  }[ch]));
-}
-
-function renderWifiList(nets) {
-  if (!nets.length) {
-    document.getElementById('wList').innerHTML =
-      '<div style="padding:16px;text-align:center;color:var(--mut);font-size:11px">Мереж не знайдено</div>';
-    return;
-  }
-  document.getElementById('wList').innerHTML = nets
-    .sort((a,b)=>b.rssi-a.rssi)
-    .map(n => `
-    <div class="witem" data-ssid="${escHtml(n.ssid)}">
-      <div>
-        <div class="wssid">${escHtml(n.ssid)}</div>
-        <div class="wmeta">${escHtml(n.rssi)} дБм &nbsp;${n.open?'🔓 відкрита':'🔒'}</div>
-      </div>
-    </div>`).join('');
-  document.querySelectorAll('#wList .witem').forEach(el => {
-    el.addEventListener('click', () => wifiPick(el.dataset.ssid || '', el));
-  });
-}
-
-function wifiPick(ssid, el) {
-  document.querySelectorAll('.witem').forEach(i=>i.classList.remove('sel'));
-  el.classList.add('sel');
-  document.getElementById('wSsid').value = ssid;
-  document.getElementById('wPass').focus();
-}
-
-function bleScan() {
-  const btn = document.getElementById('bScanBtn');
-  btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Сканування BLE (~5 с)...';
-  document.getElementById('bList').innerHTML =
-    '<div style="padding:16px;text-align:center;color:var(--mut);font-size:11px"><span class="spin"></span>Сканування...</div>';
-
-  fetch(EP_SCAN)
-    .then(r => r.json())
-    .then(d => renderBleList(d.devices || []))
-    .finally(() => { btn.disabled=false; btn.textContent='⟳ Сканувати BLE (5 с)'; });
-}
-
-function renderBleList(devs) {
-  if (!devs.length) {
-    document.getElementById('bList').innerHTML =
-      '<div style="padding:16px;text-align:center;color:var(--mut);font-size:11px">BLE пристроїв не знайдено</div>';
-    return;
-  }
-  document.getElementById('bList').innerHTML = devs.map(d => `
-    <div class="bitem" data-mac="${escHtml(d.mac)}" data-name="${escHtml(d.name)}">
-      <div>
-        <div class="bname">${escHtml(d.name)}</div>
-        <div class="baddr">${escHtml(d.mac)}</div>
-      </div>
-    </div>`).join('');
-  document.querySelectorAll('#bList .bitem').forEach(el => {
-    el.addEventListener('click', () => blePick(el.dataset.mac || '', el.dataset.name || '', el));
-  });
-}
-
-function blePick(mac, name, el) {
-  document.querySelectorAll('.bitem').forEach(i=>i.classList.remove('sel'));
-  el.classList.add('sel');
-  document.getElementById('bMac').value = mac;
-  document.getElementById('bName').value = name;
-  toast('Обрано: '+name);
-}
-
-function bleConnect() {
-  const mac = document.getElementById('bMac').value.trim();
-  const name = document.getElementById('bName').value.trim();
-  if (!mac) { toast('Оберіть або введіть MAC', 'er'); return; }
-  toast('Підключення...', 'wn');
-  fetch(EP_CONNECT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mac, name })
-  })
-    .then(r => r.json())
-    .then(d => {
-      if (d.status === 'connected') toast('✓ BLE підключено: '+name, 'ok');
-      else toast('Не вдалося підключитись', 'er');
-    })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
-}
-
-function bleDisc() {
-  fetch(EP_DISCONNECT)
-    .then(r => r.json())
-    .then(d => toast('Відключено', 'wn'))
-    .catch(() => toast('ESP32 не відповідає', 'er'));
-}
-
-function wifiSave() {
-  const ssid = document.getElementById('wSsid').value.trim();
-  const pass = document.getElementById('wPass').value;
-  if (!ssid) { toast('Введіть SSID', 'er'); return; }
-  
-  toast('Підключення до WiFi...', 'wn');
-  fetch(EP_WIFICONNECT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ssid, password: pass })
-  })
-    .then(r => r.json())
-    .then(d => {
-      if (d.status === 'ok') {
-        toast(d.message, d.connected ? 'ok' : 'er');
-        if (d.connected) setTimeout(() => location.reload(), 2000);
-      } else {
-        toast('Помилка: ' + d.message, 'er');
-      }
-    })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
-}
-
-function handleOTAUpload(e) {
-  e.preventDefault();
-  try {
-    const form = document.getElementById('upload_form');
-    if (!form) { toast('Form not found', 'er'); return; }
-    const fileInput = form.querySelector('input[type=file]');
-    if (!fileInput) { toast('File input not found', 'er'); return; }
-    const file = fileInput.files[0];
-    if (!file) {
-      toast('Оберіть файл firmware.bin', 'er');
-      return;
-    }
-    if (!file.name.endsWith('.bin')) {
-      toast('Файл має мати розширення .bin', 'er');
-      return;
-    }
-    let prgBox = document.getElementById('prg');
-    let prgVal = document.getElementById('prg_val');
-    if (prgBox) { prgBox.style.display = 'block'; }
-    if (prgVal) { prgVal.textContent = '0'; }
-
-    const xhr = new XMLHttpRequest();
-    xhr.upload.onprogress = function(ev) {
-      if (ev.lengthComputable && prgVal) {
-        const pct = Math.round((ev.loaded / ev.total) * 100);
-        prgVal.textContent = pct;
-      }
-    };
-    xhr.onload = function() {
-      if (prgBox) { prgBox.style.display = 'none'; }
-      if (xhr.status === 200) {
-        try {
-          const resp = JSON.parse(xhr.responseText);
-          if (resp.status === 'ok') {
-            toast('OTA успішно! Пристрій перезавантажиться', 'ok');
-          } else {
-            toast('Помилка: ' + (resp.message || '?'), 'er');
-          }
-        } catch(ex) {
-          toast('OTA завершено', 'ok');
-        }
-      } else {
-        toast('Помилка OTA: HTTP ' + xhr.status, 'er');
-      }
-    };
-    xhr.onerror = function() {
-      if (prgBox) { prgBox.style.display = 'none'; }
-      toast('Помилка мережі при OTA', 'er');
-    };
-    xhr.open('POST', EP_UPDATE);
-    xhr.send(new FormData(form));
-  } catch(err) {
-    console.error('OTA upload error:', err);
-    toast('Помилка OTA: ' + err.message, 'er');
-  }
-}
-
 document.addEventListener('DOMContentLoaded', () => {
-  try {
-    loadCloudSettings();
-  } catch(e) {
-    console.error('Cloud settings init error:', e);
-  }
   try {
     if (!pollInterval) {
       pollInterval = setInterval(pollData, 2000);
     }
   } catch(e) {
     console.error('Poll interval error:', e);
-  }
-  try {
-    const uploadForm = document.getElementById('upload_form');
-    if (uploadForm) {
-      uploadForm.addEventListener('submit', handleOTAUpload);
-    }
-  } catch(e) {
-    console.error('OTA form init error:', e);
   }
 });
 </script>

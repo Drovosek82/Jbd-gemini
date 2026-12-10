@@ -55,7 +55,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({ onSelectBms }) =
   const isFleetCharging = totalCurrentA > 0.5;
   const isFleetDischarging = totalCurrentA < -0.5;
 
-  const avgSoc = totalCount > 0 ? Math.round(devices.reduce((sum, d) => sum + (d.soc || 0), 0) / totalCount) : 0;
+  const avgSoc = onlineCount > 0 ? Math.round(onlineDevices.reduce((sum, d) => sum + (d.soc || 0), 0) / onlineCount) : 0;
 
   const totalRemainingAh = devices.reduce((sum, d) => sum + (d.remaining_capacity || 0), 0);
   const totalNominalAh = devices.reduce((sum, d) => sum + (d.nominal_capacity || 0), 0);

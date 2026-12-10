@@ -100,14 +100,25 @@ inline bool shouldRestart = false;
 // API Client State (inline definitions)
 inline bool apiSaved = false;
 
+// EEPROM Busy Flag for background poll suspension
+inline bool isEEPROMBusy = false;
+
 // Function Declarations
-void controlMOSFET(uint8_t state);
+void controlMOSFET(uint8_t mask);
 bool readBasicInfo();
 bool readCellVoltages();
-bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout = 1000);
+bool enterFactoryMode();
+bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue);
+bool writeEEPROMReg(uint8_t regAddr, uint16_t value);
+bool exitFactoryModeSave();
+bool exitFactoryModeWithoutSave();
+bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout = 550);
 bool verifyChecksum(const uint8_t* data, size_t length);
 uint16_t jbdChecksum(const uint8_t* data, size_t length);
 String decodeProtectionState(uint16_t protectionStatus);
+void handleBMSGetEEPROM();
+void handleBMSPostEEPROM();
+void handleMOSFETPost();
 
 // WiFi Manager Functions (dual-mode)
 bool startSTAConnection();

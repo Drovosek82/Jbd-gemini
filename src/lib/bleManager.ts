@@ -635,6 +635,15 @@ export class BmsBleManager {
     this.notify();
   }
 
+  public resetToZero(name: string = 'Офлайн') {
+    this.bmsData = {
+      ...createEmptyBmsData(),
+      hardwareName: name,
+      lastUpdated: new Date(),
+    };
+    this.notify();
+  }
+
   public updateFromSupabaseRecord(rec: {
     device_name: string;
     total_voltage: number;
@@ -647,9 +656,21 @@ export class BmsBleManager {
     nominal_capacity: number;
     cycle_count: number;
     created_at: string;
+    isOnline?: boolean;
   }) {
     // If real Web Bluetooth hardware is connected, do not overwrite live BLE telemetry
     if (this.connectionState === 'connected' && !this.isSimulationMode) {
+      return;
+    }
+
+    // Якщо пристрій офлайн - усі показники мають бути 0
+    if (rec.isOnline === false) {
+      this.bmsData = {
+        ...createEmptyBmsData(),
+        hardwareName: `${rec.device_name || 'ESP32-BMS'} (Офлайн)`,
+        lastUpdated: new Date(rec.created_at || Date.now()),
+      };
+      this.notify();
       return;
     }
 
