@@ -690,11 +690,11 @@ inline void handleBMSGetEEPROM() {
     return;
   }
 
-  StaticJsonDocument<1024> doc;
+  StaticJsonDocument<3072> doc;
   uint16_t val = 0;
 
   auto readRegSafe = [&](uint8_t reg, const char* key) {
-    delay(40);
+    delay(35);
     if (readEEPROMReg(reg, val)) {
       doc[key] = val;
     } else {
@@ -702,22 +702,114 @@ inline void handleBMSGetEEPROM() {
     }
   };
 
-  readRegSafe(REG_DESIGN_CAP,   "design_cap");
-  readRegSafe(REG_CYCLE_CAP,    "cycle_cap");
-  readRegSafe(REG_FULL_VOLTAGE, "full_voltage");
-  readRegSafe(REG_END_VOLTAGE,  "end_voltage");
-  readRegSafe(REG_POVP,         "povp");
-  readRegSafe(REG_PUVP,         "puvp");
-  readRegSafe(REG_COVP,         "covp");
-  readRegSafe(REG_COVP_REL,     "covp_rel");
-  readRegSafe(REG_CUVP,         "cuvp");
-  readRegSafe(REG_CUVP_REL,     "cuvp_rel");
-  readRegSafe(REG_CHGOC,        "chgoc");
-  readRegSafe(REG_DSGOC,        "dsgoc");
-  readRegSafe(REG_BAL_START,    "bal_start");
-  readRegSafe(REG_BAL_WINDOW,   "bal_window");
-  readRegSafe(REG_SHUNT_RES,    "shunt_res");
-  readRegSafe(REG_CELL_CNT,     "cell_cnt");
+  // 1. Capacity & full 11-point SoC curve
+  readRegSafe(REG_DESIGN_CAP,      "design_cap");
+  readRegSafe(REG_CYCLE_CAP,       "cycle_cap");
+  readRegSafe(REG_FULL_VOLTAGE,    "full_voltage");
+  readRegSafe(REG_END_OF_VOLTAGE,  "end_of_voltage");
+  readRegSafe(REG_DSG_RATE,        "dsg_rate");
+  readRegSafe(REG_CAP_80,          "cap_80");
+  readRegSafe(REG_CAP_60,          "cap_60");
+  readRegSafe(REG_CAP_40,          "cap_40");
+  readRegSafe(REG_CAP_20,          "cap_20");
+  readRegSafe(REG_CAP_90,          "cap_90");
+  readRegSafe(REG_CAP_70,          "cap_70");
+  readRegSafe(REG_CAP_50,          "cap_50");
+  readRegSafe(REG_CAP_30,          "cap_30");
+  readRegSafe(REG_CAP_10,          "cap_10");
+  readRegSafe(REG_CAP_100,         "cap_100");
+
+  // 2. Factory data & counters
+  readRegSafe(REG_MFG_DATE,        "mfg_date");
+  readRegSafe(REG_SERIAL_NUM,      "serial_num");
+  readRegSafe(REG_CYCLE_CNT,       "cycle_cnt");
+
+  // 3. Read 11 error counters from 0xAA (returns 22 bytes = 11 U16 values Big-Endian)
+  {
+    uint8_t cmd[7] = {0xDD, 0xA5, REG_ERROR_CNTS, 0x00, 0x00, 0x00, 0x77};
+    uint16_t checksum = jbdChecksum(&cmd[2], 2);
+    cmd[4] = (checksum >> 8) & 0xFF;
+    cmd[5] = checksum & 0xFF;
+
+    delay(40);
+    if (sendBMSCommand(cmd, sizeof(cmd), 550) && bmsResponseLength >= 27 && bmsResponse[2] == 0x00) {
+      JsonObject errs = doc.createNestedArray("error_counts");
+      // 11 counters: sc, chgoc, dsgoc, covp, cuvp, chgot, chgut, dsgot, dsgut, povp, puvp
+      const char* errKeys[11] = {
+        "sc_err_cnt", "chgoc_err_cnt", "dsgoc_err_cnt", "covp_err_cnt", "cuvp_err_cnt",
+        "chgot_err_cnt", "chgut_err_cnt", "dsgot_err_cnt", "dsgut_err_cnt", "povp_err_cnt", "puvp_err_cnt"
+      };
+      JsonObject errObj = doc.createNestedObject("error_counts_obj");
+      for (int i = 0; i < 11; i++) {
+        uint16_t cnt = (bmsResponse[4 + i * 2] << 8) | bmsResponse[4 + i * 2 + 1];
+        errObj[errKeys[i]] = cnt;
+      }
+    }
+  }
+
+  // 4. Temperatures (stored in 0.1 K -> convert to °C for JSON)
+  auto readTempReg = [&](uint8_t reg, const char* key) {
+    delay(35);
+    if (readEEPROMReg(reg, val)) {
+      doc[key] = round(((val - 2731) / 10.0) * 10.0) / 10.0;
+    } else {
+      doc[key] = 0;
+    }
+  };
+  readTempReg(REG_CHGOT,           "chgot");
+  readTempReg(REG_CHGOT_REL,       "chgot_rel");
+  readTempReg(REG_CHGUT,           "chgut");
+  readTempReg(REG_CHGUT_REL,       "chgut_rel");
+  readTempReg(REG_DSGOT,           "dsgot");
+  readTempReg(REG_DSGOT_REL,       "dsgot_rel");
+  readTempReg(REG_DSGUT,           "dsgut");
+  readTempReg(REG_DSGUT_REL,       "dsgut_rel");
+
+  // 5. Pack & Cell Voltages & 2nd HW level
+  readRegSafe(REG_POVP,            "povp");
+  readRegSafe(REG_POVP_REL,        "povp_rel");
+  readRegSafe(REG_PUVP,            "puvp");
+  readRegSafe(REG_PUVP_REL,        "puvp_rel");
+  readRegSafe(REG_COVP,            "covp");
+  readRegSafe(REG_COVP_REL,        "covp_rel");
+  readRegSafe(REG_CUVP,            "cuvp");
+  readRegSafe(REG_CUVP_REL,        "cuvp_rel");
+  readRegSafe(REG_COVP_HIGH,       "covp_high");
+  readRegSafe(REG_CUVP_HIGH,       "cuvp_high");
+  readRegSafe(REG_SC_DSGOC2,       "sc_dsgoc2");
+  readRegSafe(REG_CXVP_HIGH_DELAY_SC_REL, "cxvp_high_delay_sc_rel");
+
+  // 6. Current limits & Shunt
+  readRegSafe(REG_CHGOC,           "chgoc");
+  readRegSafe(REG_DSGOC,           "dsgoc");
+  readRegSafe(REG_SHUNT_RES,       "shunt_res");
+
+  // 7. Balancer, Config & Cell count
+  readRegSafe(REG_BAL_START,       "bal_start");
+  readRegSafe(REG_BAL_WINDOW,      "bal_window");
+  readRegSafe(REG_FUNC_CONFIG,     "func_config");
+  readRegSafe(REG_NTC_CONFIG,      "ntc_config");
+  readRegSafe(REG_CELL_CNT,        "cell_cnt");
+  readRegSafe(REG_FET_CTRL,        "fet_ctrl");
+  readRegSafe(REG_LED_TIMER,       "led_timer");
+
+  // 8. Unpack Delays (0x3A to 0x3F)
+  auto readDelaysReg = [&](uint8_t reg, const char* keyHi, const char* keyLo) {
+    delay(35);
+    if (readEEPROMReg(reg, val)) {
+      doc[keyHi] = (val >> 8) & 0xFF;
+      doc[keyLo] = val & 0xFF;
+    } else {
+      doc[keyHi] = 0;
+      doc[keyLo] = 0;
+    }
+  };
+  readDelaysReg(REG_CHG_T_DELAYS,  "chgot_delay",  "chgut_delay");
+  readDelaysReg(REG_DSG_T_DELAYS,  "dsgot_delay",  "dsgut_delay");
+  readDelaysReg(REG_PACK_V_DELAYS, "povp_delay",   "puvp_delay");
+  readDelaysReg(REG_CELL_V_DELAYS, "covp_delay",   "cuvp_delay");
+  readDelaysReg(REG_CHGOC_DELAYS,  "chgoc_delay",  "chgoc_rel");
+  readDelaysReg(REG_DSGOC_DELAYS,  "dsgoc_delay",  "dsgoc_rel");
 
   eepromGuard.commitAndExit(false);
 
@@ -747,7 +839,7 @@ inline void handleBMSPostEEPROM() {
     return;
   }
 
-  StaticJsonDocument<1024> doc;
+  StaticJsonDocument<3072> doc;
   DeserializationError error = deserializeJson(doc, server.arg("plain"));
   if (error) {
     server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
@@ -769,15 +861,10 @@ inline void handleBMSPostEEPROM() {
       return;
     }
   }
-  if (doc.containsKey("covp") && doc.containsKey("covp_rel")) {
-    if ((uint16_t)doc["covp"] <= (uint16_t)doc["covp_rel"]) {
-      server.send(400, "application/json", "{\"error\":\"COVP must be greater than COVP Release\"}");
-      return;
-    }
-  }
-  if (doc.containsKey("cuvp") && doc.containsKey("cuvp_rel")) {
-    if ((uint16_t)doc["cuvp"] >= (uint16_t)doc["cuvp_rel"]) {
-      server.send(400, "application/json", "{\"error\":\"CUVP must be less than CUVP Release\"}");
+  if (doc.containsKey("cell_cnt")) {
+    uint8_t cell_cnt = doc["cell_cnt"];
+    if (cell_cnt < 3 || cell_cnt > 32) {
+      server.send(400, "application/json", "{\"error\":\"Cell count must be between 3 and 32\"}");
       return;
     }
   }
@@ -793,29 +880,108 @@ inline void handleBMSPostEEPROM() {
   auto writeRegSafe = [&](uint8_t reg, const char* key) {
     if (doc.containsKey(key)) {
       uint16_t val = doc[key];
-      delay(50);
+      delay(40);
       if (!writeEEPROMReg(reg, val)) {
         writeSuccess = false;
       }
     }
   };
 
-  writeRegSafe(REG_DESIGN_CAP,   "design_cap");
-  writeRegSafe(REG_CYCLE_CAP,    "cycle_cap");
-  writeRegSafe(REG_FULL_VOLTAGE, "full_voltage");
-  writeRegSafe(REG_END_VOLTAGE,  "end_voltage");
-  writeRegSafe(REG_POVP,         "povp");
-  writeRegSafe(REG_PUVP,         "puvp");
-  writeRegSafe(REG_COVP,         "covp");
-  writeRegSafe(REG_COVP_REL,     "covp_rel");
-  writeRegSafe(REG_CUVP,         "cuvp");
-  writeRegSafe(REG_CUVP_REL,     "cuvp_rel");
-  writeRegSafe(REG_CHGOC,        "chgoc");
-  writeRegSafe(REG_DSGOC,        "dsgoc");
-  writeRegSafe(REG_BAL_START,    "bal_start");
-  writeRegSafe(REG_BAL_WINDOW,   "bal_window");
-  writeRegSafe(REG_SHUNT_RES,    "shunt_res");
-  writeRegSafe(REG_CELL_CNT,     "cell_cnt");
+  // Helper for writing temperature (°C -> 0.1 K)
+  auto writeTempReg = [&](uint8_t reg, const char* key) {
+    if (doc.containsKey(key)) {
+      float celsius = doc[key];
+      uint16_t rawK = (uint16_t)round(celsius * 10.0 + 2731.0);
+      delay(40);
+      if (!writeEEPROMReg(reg, rawK)) {
+        writeSuccess = false;
+      }
+    }
+  };
+
+  // Helper for packed delay registers
+  auto writeDelaysReg = [&](uint8_t reg, const char* keyHi, const char* keyLo) {
+    if (doc.containsKey(keyHi) || doc.containsKey(keyLo)) {
+      uint16_t currentVal = 0;
+      delay(35);
+      readEEPROMReg(reg, currentVal); // read existing packed value
+      uint8_t hi = (currentVal >> 8) & 0xFF;
+      uint8_t lo = currentVal & 0xFF;
+      if (doc.containsKey(keyHi)) hi = doc[keyHi];
+      if (doc.containsKey(keyLo)) lo = doc[keyLo];
+      uint16_t packed = (hi << 8) | lo;
+      delay(40);
+      if (!writeEEPROMReg(reg, packed)) {
+        writeSuccess = false;
+      }
+    }
+  };
+
+  // 1. Capacity & full SoC curve
+  writeRegSafe(REG_DESIGN_CAP,      "design_cap");
+  writeRegSafe(REG_CYCLE_CAP,       "cycle_cap");
+  writeRegSafe(REG_FULL_VOLTAGE,    "full_voltage");
+  writeRegSafe(REG_END_OF_VOLTAGE,  "end_of_voltage");
+  writeRegSafe(REG_DSG_RATE,        "dsg_rate");
+  writeRegSafe(REG_CAP_80,          "cap_80");
+  writeRegSafe(REG_CAP_60,          "cap_60");
+  writeRegSafe(REG_CAP_40,          "cap_40");
+  writeRegSafe(REG_CAP_20,          "cap_20");
+  writeRegSafe(REG_CAP_90,          "cap_90");
+  writeRegSafe(REG_CAP_70,          "cap_70");
+  writeRegSafe(REG_CAP_50,          "cap_50");
+  writeRegSafe(REG_CAP_30,          "cap_30");
+  writeRegSafe(REG_CAP_10,          "cap_10");
+  writeRegSafe(REG_CAP_100,         "cap_100");
+
+  // 2. Counters
+  writeRegSafe(REG_CYCLE_CNT,       "cycle_cnt");
+
+  // 3. Temperatures
+  writeTempReg(REG_CHGOT,           "chgot");
+  writeTempReg(REG_CHGOT_REL,       "chgot_rel");
+  writeTempReg(REG_CHGUT,           "chgut");
+  writeTempReg(REG_CHGUT_REL,       "chgut_rel");
+  writeTempReg(REG_DSGOT,           "dsgot");
+  writeTempReg(REG_DSGOT_REL,       "dsgot_rel");
+  writeTempReg(REG_DSGUT,           "dsgut");
+  writeTempReg(REG_DSGUT_REL,       "dsgut_rel");
+
+  // 4. Voltages & 2nd HW level
+  writeRegSafe(REG_POVP,            "povp");
+  writeRegSafe(REG_POVP_REL,        "povp_rel");
+  writeRegSafe(REG_PUVP,            "puvp");
+  writeRegSafe(REG_PUVP_REL,        "puvp_rel");
+  writeRegSafe(REG_COVP,            "covp");
+  writeRegSafe(REG_COVP_REL,        "covp_rel");
+  writeRegSafe(REG_CUVP,            "cuvp");
+  writeRegSafe(REG_CUVP_REL,        "cuvp_rel");
+  writeRegSafe(REG_COVP_HIGH,       "covp_high");
+  writeRegSafe(REG_CUVP_HIGH,       "cuvp_high");
+  writeRegSafe(REG_SC_DSGOC2,       "sc_dsgoc2");
+  writeRegSafe(REG_CXVP_HIGH_DELAY_SC_REL, "cxvp_high_delay_sc_rel");
+
+  // 5. Currents & Shunt
+  writeRegSafe(REG_CHGOC,           "chgoc");
+  writeRegSafe(REG_DSGOC,           "dsgoc");
+  writeRegSafe(REG_SHUNT_RES,       "shunt_res");
+
+  // 6. Balancer, Config & Cell count
+  writeRegSafe(REG_BAL_START,       "bal_start");
+  writeRegSafe(REG_BAL_WINDOW,      "bal_window");
+  writeRegSafe(REG_FUNC_CONFIG,     "func_config");
+  writeRegSafe(REG_NTC_CONFIG,      "ntc_config");
+  writeRegSafe(REG_CELL_CNT,        "cell_cnt");
+  writeRegSafe(REG_FET_CTRL,        "fet_ctrl");
+  writeRegSafe(REG_LED_TIMER,       "led_timer");
+
+  // 7. Packed Delays
+  writeDelaysReg(REG_CHG_T_DELAYS,  "chgot_delay",  "chgut_delay");
+  writeDelaysReg(REG_DSG_T_DELAYS,  "dsgot_delay",  "dsgut_delay");
+  writeDelaysReg(REG_PACK_V_DELAYS, "povp_delay",   "puvp_delay");
+  writeDelaysReg(REG_CELL_V_DELAYS, "covp_delay",   "cuvp_delay");
+  writeDelaysReg(REG_CHGOC_DELAYS,  "chgoc_delay",  "chgoc_rel");
+  writeDelaysReg(REG_DSGOC_DELAYS,  "dsgoc_delay",  "dsgoc_rel");
 
   delay(50);
 

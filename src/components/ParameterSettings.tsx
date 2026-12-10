@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { BmsParameters, BatteryChemistry } from '../types/bms';
-import { Settings, Save, RefreshCw, Upload, Download, Key, CheckCircle, ShieldAlert, Lock, Unlock } from 'lucide-react';
-import { buildWriteRequest, bytesToHex } from '../lib/jbdProtocol';
+import { Settings, Save, RefreshCw, Upload, Download, Key, CheckCircle, ShieldAlert } from 'lucide-react';
 
 export const ParameterSettings: React.FC = () => {
   const [, setTick] = useState(0);
@@ -12,7 +11,6 @@ export const ParameterSettings: React.FC = () => {
   const [pinError, setPinError] = useState('');
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  const [factoryModeActive, setFactoryModeActive] = useState(false);
 
   useEffect(() => {
     return bleManager.subscribe(() => {
@@ -44,34 +42,6 @@ export const ParameterSettings: React.FC = () => {
     }
   };
 
-  const handleEnterFactoryMode = async () => {
-    try {
-      // DD 5A 00 02 56 78 FE 28 77
-      const req = buildWriteRequest(0x00, [0x56, 0x78]);
-      bleManager.addLog('tx', bytesToHex(req), 'Вхід у Factory Mode (Регістр 0x00)');
-      await bleManager.sendCommand(0x56, 'Вхід у Factory Mode');
-      setFactoryModeActive(true);
-      setSaveSuccessMsg('Успішно надіслано запит входу у Factory Mode!');
-      setTimeout(() => setSaveSuccessMsg(''), 3000);
-    } catch (e: any) {
-      alert('Помилка входу у Factory Mode: ' + e.message);
-    }
-  };
-
-  const handleExitFactoryModeSave = async () => {
-    try {
-      // DD 5A 01 02 28 28 FF AD 77
-      const req = buildWriteRequest(0x01, [0x28, 0x28]);
-      bleManager.addLog('tx', bytesToHex(req), 'Вихід + Збереження EEPROM (Регістр 0x01)');
-      await bleManager.sendCommand(0x56, 'Вихід з Factory Mode зі збереженням');
-      setFactoryModeActive(false);
-      setSaveSuccessMsg('Збережено в EEPROM та здійснено вихід з Factory Mode!');
-      setTimeout(() => setSaveSuccessMsg(''), 3000);
-    } catch (e: any) {
-      alert('Помилка виходу: ' + e.message);
-    }
-  };
-
   const handleSaveClick = () => {
     setPinInput('');
     setPinError('');
@@ -86,9 +56,7 @@ export const ParameterSettings: React.FC = () => {
 
     try {
       setIsSaving(true);
-      await handleEnterFactoryMode();
       await bleManager.saveParameters(params);
-      await handleExitFactoryModeSave();
 
       setShowPinModal(false);
       setSaveSuccessMsg('Параметри успішно записані в EEPROM BMS та збережені!');
@@ -129,16 +97,16 @@ export const ParameterSettings: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Top Banner & Presets & Factory Mode Bar */}
+      {/* Top Banner & Presets & Actions Bar */}
       <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between pb-4 border-b border-slate-800 gap-4">
           <div>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <Settings className="w-5 h-5 text-cyan-400" />
-              <span>Налаштування EEPROM & Factory Mode (JBD BMS)</span>
+              <span>Налаштування EEPROM (JBD BMS)</span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Повна карта регістрів: вхід у Factory Mode, захисти осередків/пакета, ємності та збереження
+              Карта регістрів: захисти осередків/пакета, ємності та автоматичне збереження через Factory Mode
             </p>
           </div>
 
@@ -149,18 +117,6 @@ export const ParameterSettings: React.FC = () => {
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Зчитати з BMS</span>
-            </button>
-
-            <button
-              onClick={factoryModeActive ? handleExitFactoryModeSave : handleEnterFactoryMode}
-              className={`px-3 py-2 rounded-xl text-xs font-semibold border flex items-center space-x-1.5 ${
-                factoryModeActive
-                  ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-600/30'
-                  : 'bg-amber-600/20 text-amber-300 border-amber-500/40 hover:bg-amber-600/30'
-              }`}
-            >
-              {factoryModeActive ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-              <span>{factoryModeActive ? 'Factory Mode Активний (Зберегти й Вийти)' : 'Вхід у Factory Mode (0x56)'}</span>
             </button>
 
             <label className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center space-x-1.5 cursor-pointer">
@@ -413,7 +369,7 @@ export const ParameterSettings: React.FC = () => {
               4. Параметри Балансування (Balance)
             </h4>
             <span className="text-[10px] font-mono text-slate-500 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-              Регістри 0x2D, 0xE2
+              Регістри 0x2A, 0x2B
             </span>
           </div>
 
@@ -446,6 +402,72 @@ export const ParameterSettings: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* Section 5: Temperature Protections */}
+        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+            <h4 className="text-sm font-bold text-cyan-400 uppercase tracking-wider">
+              5. Температурні Захисти (Temperatures)
+            </h4>
+            <span className="text-[10px] font-mono text-slate-500 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
+              Регістри 0x14 – 0x17
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Перегрів заряду (CHG OTP)</label>
+              <div className="relative">
+                <input
+                  type="number"
+                  value={params.chargeHighTemp}
+                  onChange={(e) => handleChange('chargeHighTemp', parseFloat(e.target.value))}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white font-mono focus:border-cyan-500 focus:outline-none"
+                />
+                <span className="absolute right-3 top-2.5 text-xs text-slate-500">°C</span>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Низька т. заряду (CHG UTP)</label>
+              <div className="relative">
+                <input
+                  type="number"
+                  value={params.chargeLowTemp}
+                  onChange={(e) => handleChange('chargeLowTemp', parseFloat(e.target.value))}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white font-mono focus:border-cyan-500 focus:outline-none"
+                />
+                <span className="absolute right-3 top-2.5 text-xs text-slate-500">°C</span>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Перегрів розряду (DSG OTP)</label>
+              <div className="relative">
+                <input
+                  type="number"
+                  value={params.dischargeHighTemp}
+                  onChange={(e) => handleChange('dischargeHighTemp', parseFloat(e.target.value))}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white font-mono focus:border-cyan-500 focus:outline-none"
+                />
+                <span className="absolute right-3 top-2.5 text-xs text-slate-500">°C</span>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Низька т. розряду (DSG UTP)</label>
+              <div className="relative">
+                <input
+                  type="number"
+                  value={params.dischargeLowTemp}
+                  onChange={(e) => handleChange('dischargeLowTemp', parseFloat(e.target.value))}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white font-mono focus:border-cyan-500 focus:outline-none"
+                />
+                <span className="absolute right-3 top-2.5 text-xs text-slate-500">°C</span>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* PIN Confirmation Modal */}
@@ -458,7 +480,7 @@ export const ParameterSettings: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-300">
-              Процедура виконає автоматичний вхід у Factory Mode (<code className="text-cyan-400">DD 5A 00 02 56 78...</code>), запис регістрів та вихід із збереженням (<code className="text-cyan-400">DD 5A 01 02 28 28...</code>).
+              Процедура виконає автоматичний вхід у Factory Mode, запис регістрів та збереження в EEPROM BMS.
             </p>
 
             <div>
