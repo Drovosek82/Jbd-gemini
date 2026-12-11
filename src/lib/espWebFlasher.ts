@@ -25,6 +25,7 @@ export interface FlashBinaryOptions {
   baudrate?: 921600 | 460800 | 115200;
   eraseAll?: boolean;
   fileName?: string;
+  port?: SerialPort;
 }
 
 export function isWebSerialSupported(): boolean {
@@ -107,119 +108,6 @@ class EspWebFlasherService {
   }
 
   /**
-   * Fetch prebuilt merged .bin firmware directly from GitHub Releases (Drovosek82/Jbd-gemini, tag firmware-latest)
-   */
-  public async loadGitHubReleaseBinary(): Promise<{ name: string; data: Uint8Array }> {
-    const releasePageUrl = 'https://github.com/Drovosek82/Jbd-gemini/releases/tag/firmware-latest';
-    const releaseApiUrl =
-      'https://api.github.com/repos/Drovosek82/Jbd-gemini/releases/tags/firmware-latest';
-    const targetAssetName = 'jbd_bms_esp32s3.merged.bin';
-
-    const makeCorsOrReleaseError = (message: string, directUrl?: string) => {
-      const err = new Error(message) as Error & { releaseUrl?: string; directUrl?: string };
-      err.releaseUrl = releasePageUrl;
-      if (directUrl) err.directUrl = directUrl;
-      return err;
-    };
-
-    this.appendLog('[GitHub] Пошук готової прошивки у релізі Drovosek82/Jbd-gemini (firmware-latest)...');
-
-    let metaRes: Response;
-    try {
-      metaRes = await fetch(releaseApiUrl, {
-        headers: { Accept: 'application/vnd.github+json' },
-        cache: 'no-store',
-      });
-    } catch {
-      throw makeCorsOrReleaseError(
-        'Не вдалося звернутися до GitHub API (перевірте інтернет або завантажте .bin вручну зі сторінки релізу).'
-      );
-    }
-
-    if (!metaRes.ok) {
-      throw makeCorsOrReleaseError(
-        metaRes.status === 404
-          ? 'Реліз firmware-latest ще не створений у GitHub Releases. Запустіть workflow збірки або завантажте файл зі сторінки релізу.'
-          : `Помилка GitHub API (HTTP ${metaRes.status}). Ви можете завантажити .bin напряму зі сторінки релізу.`
-      );
-    }
-
-    const release = await metaRes.json();
-    const assets: Array<{ name?: string; browser_download_url?: string; url?: string; size?: number }> =
-      Array.isArray(release?.assets) ? release.assets : [];
-    const asset = assets.find((a) => a?.name === targetAssetName);
-
-    if (!asset || !asset.browser_download_url) {
-      throw makeCorsOrReleaseError(
-        `Файл ${targetAssetName} не знайдено у релізі firmware-latest. Завантажте прошивку зі сторінки релізу.`
-      );
-    }
-
-    const downloadUrl = asset.browser_download_url;
-    this.appendLog(
-      `[GitHub] Знайдено ${targetAssetName}${asset.size ? ` (${(asset.size / 1024).toFixed(1)} KB)` : ''}, завантаження...`
-    );
-
-    let binRes: Response | null = null;
-    try {
-      binRes = await fetch(downloadUrl, { cache: 'no-store' });
-    } catch {
-      // GitHub release downloads redirect to objects.githubusercontent.com which may block browser CORS;
-      // try the GitHub API asset endpoint as a secondary attempt before showing the 1-click fallback link.
-      if (asset.url) {
-        try {
-          binRes = await fetch(asset.url, {
-            headers: { Accept: 'application/octet-stream' },
-            cache: 'no-store',
-          });
-        } catch {
-          binRes = null;
-        }
-      }
-    }
-
-    if (!binRes) {
-      throw makeCorsOrReleaseError(
-        'Браузер заблокував пряме завантаження файлу з GitHub через політику CORS. Натисніть посилання нижче, щоб завантажити jbd_bms_esp32s3.merged.bin в 1 клік, і виберіть його кнопкою «Завантажити .bin з диска».',
-        downloadUrl
-      );
-    }
-
-    if (!binRes.ok) {
-      throw makeCorsOrReleaseError(
-        `Не вдалося завантажити ${targetAssetName} (HTTP ${binRes.status}). Завантажте файл зі сторінки релізу в 1 клік.`,
-        downloadUrl
-      );
-    }
-
-    const contentType = binRes.headers.get('content-type') || '';
-    const buf = await binRes.arrayBuffer();
-    const data = new Uint8Array(buf);
-
-    const headerAscii = String.fromCharCode(...data.slice(0, Math.min(15, data.length))).toLowerCase();
-    if (
-      contentType.includes('text/html') ||
-      headerAscii.startsWith('<!doctype') ||
-      headerAscii.startsWith('<html')
-    ) {
-      throw makeCorsOrReleaseError(
-        `Отримано HTML замість бінарного файлу ${targetAssetName}. Завантажте файл напряму зі сторінки релізу.`,
-        downloadUrl
-      );
-    }
-
-    if (data.length < 1024) {
-      throw makeCorsOrReleaseError(
-        `Файл ${targetAssetName} пошкоджений або занадто малий (${data.length} байт).`,
-        downloadUrl
-      );
-    }
-
-    this.appendLog(`[GitHub] ✅ Завантажено ${targetAssetName} (${(data.length / 1024).toFixed(1)} KB)`);
-    return { name: targetAssetName, data };
-  }
-
-  /**
    * Direct raw GitHub URLs for the committed merged binary (supports CORS without redirects)
    */
   private readonly githubRawCandidates = [
@@ -244,7 +132,6 @@ class EspWebFlasherService {
           cache: 'no-store',
         });
 
-        // Some proxies reject HEAD with 405; verify via 1-byte Range GET if needed
         if (res.status === 405) {
           res = await fetch(checkUrl, {
             method: 'GET',
@@ -274,8 +161,7 @@ class EspWebFlasherService {
       available: false,
       url: null,
       sizeBytes: null,
-      error:
-        'Файл jbd_bms_esp32s3.merged.bin ще не знайдено на GitHub (очікується завершення GitHub Actions або завантажте .bin вручну).',
+      error: 'Файл прошивки jbd_bms_esp32s3.merged.bin наразі недоступний на GitHub.',
     };
   }
 
@@ -285,17 +171,6 @@ class EspWebFlasherService {
   public async loadGitHubRawBinary(
     preferredUrl?: string | null
   ): Promise<{ name: string; data: Uint8Array; url: string }> {
-    const releasePageUrl = 'https://github.com/Drovosek82/Jbd-gemini/releases/tag/firmware-latest';
-    const releaseDirectUrl =
-      'https://github.com/Drovosek82/Jbd-gemini/releases/download/firmware-latest/jbd_bms_esp32s3.merged.bin';
-
-    const makeError = (message: string) => {
-      const err = new Error(message) as Error & { releaseUrl?: string; directUrl?: string };
-      err.releaseUrl = releasePageUrl;
-      err.directUrl = releaseDirectUrl;
-      return err;
-    };
-
     const candidates = preferredUrl
       ? [preferredUrl, ...this.githubRawCandidates.filter((u) => u !== preferredUrl)]
       : this.githubRawCandidates;
@@ -303,13 +178,11 @@ class EspWebFlasherService {
     let lastStatus: number | null = null;
     for (const baseUrl of candidates) {
       const fetchUrl = `${baseUrl}?t=${Date.now()}`;
-      this.appendLog(`[GitHub] Завантаження jbd_bms_esp32s3.merged.bin з ${baseUrl}...`);
+      this.appendLog(`[GitHub] Завантаження jbd_bms_esp32s3.merged.bin...`);
       try {
         const res = await fetch(fetchUrl, { cache: 'no-store' });
         lastStatus = res.status;
-        if (res.status !== 200) {
-          continue;
-        }
+        if (res.status !== 200) continue;
 
         const contentType = res.headers.get('content-type') || '';
         const buf = await res.arrayBuffer();
@@ -326,80 +199,44 @@ class EspWebFlasherService {
         }
 
         const name = 'jbd_bms_esp32s3.merged.bin';
-        this.appendLog(`[GitHub] ✅ Завантажено ${name} (${(data.length / 1024).toFixed(1)} KB)`);
+        this.appendLog(`[GitHub] Завантажено ${name} (${(data.length / 1024).toFixed(1)} KB)`);
         return { name, data, url: baseUrl };
       } catch {
         // try next candidate
       }
     }
 
-    throw makeError(
+    throw new Error(
       lastStatus
-        ? `Не вдалося завантажити jbd_bms_esp32s3.merged.bin з GitHub (HTTP ${lastStatus}). Скористайтеся GitHub Releases або виберіть .bin файл з диска.`
-        : 'Не вдалося завантажити jbd_bms_esp32s3.merged.bin з GitHub. Перевірте інтернет або виберіть .bin файл з диска.'
+        ? `Не вдалося завантажити прошивку з GitHub (HTTP ${lastStatus}). Перевірте інтернет або виберіть .bin файл у «Додатково».`
+        : 'Не вдалося завантажити прошивку з GitHub. Перевірте інтернет або виберіть .bin файл у «Додатково».'
     );
   }
 
   /**
-   * Fetch prebuilt merged .bin firmware locally from public/firmware/ (same-origin, no CORS).
-   * Falls back with GitHub Releases links if the binary hasn't been generated yet.
+   * Request a USB Serial port immediately within a user click gesture.
+   * Returns null if the user dismissed the browser port picker.
    */
-  public async loadRepoBinary(
-    url: string = '/firmware/jbd_bms_esp32s3.merged.bin'
-  ): Promise<{ name: string; data: Uint8Array }> {
-    const releasePageUrl = 'https://github.com/Drovosek82/Jbd-gemini/releases/tag/firmware-latest';
-    const releaseDirectUrl =
-      'https://github.com/Drovosek82/Jbd-gemini/releases/download/firmware-latest/jbd_bms_esp32s3.merged.bin';
+  public async requestSerialPort(): Promise<SerialPort | null> {
+    if (!isWebSerialSupported()) {
+      throw new Error('Потрібен Google Chrome або Microsoft Edge на комп’ютері.');
+    }
 
-    const makeNotReadyError = (message: string) => {
-      const err = new Error(message) as Error & { releaseUrl?: string; directUrl?: string };
-      err.releaseUrl = releasePageUrl;
-      err.directUrl = releaseDirectUrl;
-      return err;
-    };
-
-    this.appendLog(`[Repo] Завантаження локального образу ${url}...`);
-
-    let res: Response;
     try {
-      res = await fetch(url, { cache: 'no-store' });
-    } catch {
-      throw makeNotReadyError(
-        `Не вдалося завантажити ${url}. Перевірте з’єднання або завантажте готовий образ із GitHub Releases.`
-      );
+      return await navigator.serial.requestPort({
+        filters: [
+          { usbVendorId: 0x303a }, // Espressif native USB / JTAG (ESP32-S3 / C3)
+          { usbVendorId: 0x10c4 }, // Silicon Labs CP210x
+          { usbVendorId: 0x1a86 }, // WCH CH340 / CH9102
+          { usbVendorId: 0x0403 }, // FTDI
+        ],
+      });
+    } catch (err: any) {
+      if (err?.name === 'NotFoundError') {
+        return null;
+      }
+      return await navigator.serial.requestPort();
     }
-
-    if (!res.ok) {
-      throw makeNotReadyError(
-        `Локальний файл прошивки (${url}) ще не згенеровано в репозиторії (HTTP ${res.status}). Запустіть GitHub Actions або завантажте .bin із GitHub Releases нижче.`
-      );
-    }
-
-    const contentType = res.headers.get('content-type') || '';
-    const buf = await res.arrayBuffer();
-    const data = new Uint8Array(buf);
-
-    // Guard against Vite SPA fallback returning index.html
-    const headerAscii = String.fromCharCode(...data.slice(0, Math.min(15, data.length))).toLowerCase();
-    if (
-      contentType.includes('text/html') ||
-      headerAscii.startsWith('<!doctype') ||
-      headerAscii.startsWith('<html')
-    ) {
-      throw makeNotReadyError(
-        `Файл ${url} ще не згенеровано у public/firmware/. Дочекайтеся завершення GitHub Actions або завантажте .bin із GitHub Releases нижче.`
-      );
-    }
-
-    if (data.length < 1024) {
-      throw makeNotReadyError(
-        `Файл ${url} пошкоджений або занадто малий (${data.length} байт). Завантажте образ із GitHub Releases нижче.`
-      );
-    }
-
-    const name = url.split('/').pop() || 'jbd_bms_esp32s3.merged.bin';
-    this.appendLog(`[Repo] ✅ Завантажено ${name} (${(data.length / 1024).toFixed(1)} KB)`);
-    return { name, data };
   }
 
   /**
@@ -411,9 +248,7 @@ class EspWebFlasherService {
     }
 
     if (!isWebSerialSupported()) {
-      throw new Error(
-        'Ваш браузер не підтримує Web Serial API. Використовуйте Chrome, Edge або Opera на ПК.'
-      );
+      throw new Error('Потрібен Google Chrome або Microsoft Edge на комп’ютері.');
     }
 
     const {
@@ -422,10 +257,10 @@ class EspWebFlasherService {
       baudrate = 921600,
       eraseAll = false,
       fileName = 'firmware.bin',
+      port: providedPort,
     } = options;
 
     this.isBusy = true;
-    this.logs = [];
     this.state = {
       status: 'connecting',
       percent: 0,
@@ -437,7 +272,7 @@ class EspWebFlasherService {
     };
     this.notify();
 
-    let port: SerialPort | null = null;
+    let port: SerialPort | null = providedPort || null;
     let transport: Transport | null = null;
 
     const terminal: IEspLoaderTerminal = {
@@ -454,24 +289,15 @@ class EspWebFlasherService {
     };
 
     try {
-      this.appendLog(
-        `[WebSerial] Запит USB-порту (швидкість: ${baudrate} baud, адреса: 0x${address.toString(16).toUpperCase()})...`
-      );
-
-      port = await navigator.serial.requestPort({
-        filters: [
-          { usbVendorId: 0x303a }, // Espressif native USB / JTAG (ESP32-S3 / C3)
-          { usbVendorId: 0x10c4 }, // Silicon Labs CP210x
-          { usbVendorId: 0x1a86 }, // WCH CH340 / CH9102
-          { usbVendorId: 0x0403 }, // FTDI
-        ],
-      }).catch(async (err) => {
-        // Fallback without filters if user cancels or uses uncommon USB-UART bridge
-        if (err?.name === 'NotFoundError') {
-          throw new Error('Вибір USB-порту скасовано користувачем.');
+      if (!port) {
+        this.appendLog(
+          `[WebSerial] Запит USB-порту (швидкість: ${baudrate} baud, адреса: 0x${address.toString(16).toUpperCase()})...`
+        );
+        port = await this.requestSerialPort();
+        if (!port) {
+          throw new Error('Вибір USB-порту скасовано.');
         }
-        return await navigator.serial.requestPort();
-      });
+      }
 
       transport = new Transport(port, false);
 
