@@ -18,6 +18,7 @@ import {
   RefreshCw,
   HardDrive,
   Info,
+  ExternalLink,
 } from 'lucide-react';
 import { FIRMWARE_FILES } from '../lib/firmwareData';
 import { espWebFlasher, isWebSerialSupported } from '../lib/espWebFlasher';
@@ -39,6 +40,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const [eraseAll, setEraseAll] = useState<boolean>(false);
   const [isLoadingRepoBin, setIsLoadingRepoBin] = useState<boolean>(false);
   const [binLoadError, setBinLoadError] = useState<string | null>(null);
+  const [binLoadReleaseUrl, setBinLoadReleaseUrl] = useState<string | null>(null);
+  const [binLoadDirectUrl, setBinLoadDirectUrl] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const terminalEndRef = useRef<HTMLDivElement | null>(null);
@@ -78,13 +81,19 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const handleLoadRepoBin = async () => {
     setIsLoadingRepoBin(true);
     setBinLoadError(null);
+    setBinLoadReleaseUrl(null);
+    setBinLoadDirectUrl(null);
     try {
-      const result = await espWebFlasher.loadRepoBinary('/firmware/jbd_bms_esp32s3.bin');
+      const result = await espWebFlasher.loadGitHubReleaseBinary();
       setSelectedBinName(result.name);
       setSelectedBinData(result.data);
-      setFlashAddress(0x0); // Repo file is merged full image (0x0000)
+      setFlashAddress(0x0); // Merged full image (0x0000)
     } catch (e: any) {
-      setBinLoadError(e.message || 'Помилка завантаження .bin файлу з репозиторію');
+      setBinLoadError(e?.message || 'Помилка завантаження .bin файлу з GitHub Releases');
+      setBinLoadReleaseUrl(
+        e?.releaseUrl || 'https://github.com/Drovosek82/Jbd-gemini/releases/tag/firmware-latest'
+      );
+      setBinLoadDirectUrl(e?.directUrl || null);
     } finally {
       setIsLoadingRepoBin(false);
     }
@@ -94,6 +103,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     setBinLoadError(null);
+    setBinLoadReleaseUrl(null);
+    setBinLoadDirectUrl(null);
     try {
       const buf = await file.arrayBuffer();
       const data = new Uint8Array(buf);
@@ -304,7 +315,33 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
               {binLoadError && (
                 <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl p-3 text-xs text-rose-300 flex items-start space-x-2">
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                  <span>{binLoadError}</span>
+                  <div className="space-y-2 flex-1 min-w-0">
+                    <span className="block leading-relaxed">{binLoadError}</span>
+                    {binLoadReleaseUrl && (
+                      <div className="flex flex-wrap gap-2">
+                        {binLoadDirectUrl && (
+                          <a
+                            href={binLoadDirectUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/40 font-bold transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Завантажити jbd_bms_esp32s3.merged.bin (1 клік)</span>
+                          </a>
+                        )}
+                        <a
+                          href={binLoadReleaseUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-600 font-semibold transition-colors"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Сторінка релізу GitHub (firmware-latest)</span>
+                        </a>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

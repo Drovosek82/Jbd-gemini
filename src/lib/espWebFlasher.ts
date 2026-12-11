@@ -107,6 +107,119 @@ class EspWebFlasherService {
   }
 
   /**
+   * Fetch prebuilt merged .bin firmware directly from GitHub Releases (Drovosek82/Jbd-gemini, tag firmware-latest)
+   */
+  public async loadGitHubReleaseBinary(): Promise<{ name: string; data: Uint8Array }> {
+    const releasePageUrl = 'https://github.com/Drovosek82/Jbd-gemini/releases/tag/firmware-latest';
+    const releaseApiUrl =
+      'https://api.github.com/repos/Drovosek82/Jbd-gemini/releases/tags/firmware-latest';
+    const targetAssetName = 'jbd_bms_esp32s3.merged.bin';
+
+    const makeCorsOrReleaseError = (message: string, directUrl?: string) => {
+      const err = new Error(message) as Error & { releaseUrl?: string; directUrl?: string };
+      err.releaseUrl = releasePageUrl;
+      if (directUrl) err.directUrl = directUrl;
+      return err;
+    };
+
+    this.appendLog('[GitHub] Пошук готової прошивки у релізі Drovosek82/Jbd-gemini (firmware-latest)...');
+
+    let metaRes: Response;
+    try {
+      metaRes = await fetch(releaseApiUrl, {
+        headers: { Accept: 'application/vnd.github+json' },
+        cache: 'no-store',
+      });
+    } catch {
+      throw makeCorsOrReleaseError(
+        'Не вдалося звернутися до GitHub API (перевірте інтернет або завантажте .bin вручну зі сторінки релізу).'
+      );
+    }
+
+    if (!metaRes.ok) {
+      throw makeCorsOrReleaseError(
+        metaRes.status === 404
+          ? 'Реліз firmware-latest ще не створений у GitHub Releases. Запустіть workflow збірки або завантажте файл зі сторінки релізу.'
+          : `Помилка GitHub API (HTTP ${metaRes.status}). Ви можете завантажити .bin напряму зі сторінки релізу.`
+      );
+    }
+
+    const release = await metaRes.json();
+    const assets: Array<{ name?: string; browser_download_url?: string; url?: string; size?: number }> =
+      Array.isArray(release?.assets) ? release.assets : [];
+    const asset = assets.find((a) => a?.name === targetAssetName);
+
+    if (!asset || !asset.browser_download_url) {
+      throw makeCorsOrReleaseError(
+        `Файл ${targetAssetName} не знайдено у релізі firmware-latest. Завантажте прошивку зі сторінки релізу.`
+      );
+    }
+
+    const downloadUrl = asset.browser_download_url;
+    this.appendLog(
+      `[GitHub] Знайдено ${targetAssetName}${asset.size ? ` (${(asset.size / 1024).toFixed(1)} KB)` : ''}, завантаження...`
+    );
+
+    let binRes: Response | null = null;
+    try {
+      binRes = await fetch(downloadUrl, { cache: 'no-store' });
+    } catch {
+      // GitHub release downloads redirect to objects.githubusercontent.com which may block browser CORS;
+      // try the GitHub API asset endpoint as a secondary attempt before showing the 1-click fallback link.
+      if (asset.url) {
+        try {
+          binRes = await fetch(asset.url, {
+            headers: { Accept: 'application/octet-stream' },
+            cache: 'no-store',
+          });
+        } catch {
+          binRes = null;
+        }
+      }
+    }
+
+    if (!binRes) {
+      throw makeCorsOrReleaseError(
+        'Браузер заблокував пряме завантаження файлу з GitHub через політику CORS. Натисніть посилання нижче, щоб завантажити jbd_bms_esp32s3.merged.bin в 1 клік, і виберіть його кнопкою «Завантажити .bin з диска».',
+        downloadUrl
+      );
+    }
+
+    if (!binRes.ok) {
+      throw makeCorsOrReleaseError(
+        `Не вдалося завантажити ${targetAssetName} (HTTP ${binRes.status}). Завантажте файл зі сторінки релізу в 1 клік.`,
+        downloadUrl
+      );
+    }
+
+    const contentType = binRes.headers.get('content-type') || '';
+    const buf = await binRes.arrayBuffer();
+    const data = new Uint8Array(buf);
+
+    const headerAscii = String.fromCharCode(...data.slice(0, Math.min(15, data.length))).toLowerCase();
+    if (
+      contentType.includes('text/html') ||
+      headerAscii.startsWith('<!doctype') ||
+      headerAscii.startsWith('<html')
+    ) {
+      throw makeCorsOrReleaseError(
+        `Отримано HTML замість бінарного файлу ${targetAssetName}. Завантажте файл напряму зі сторінки релізу.`,
+        downloadUrl
+      );
+    }
+
+    if (data.length < 1024) {
+      throw makeCorsOrReleaseError(
+        `Файл ${targetAssetName} пошкоджений або занадто малий (${data.length} байт).`,
+        downloadUrl
+      );
+    }
+
+    this.appendLog(`[GitHub] ✅ Завантажено ${targetAssetName} (${(data.length / 1024).toFixed(1)} KB)`);
+    return { name: targetAssetName, data };
+  }
+
+  /**
    * Fetch prebuilt .bin firmware from repository's public/firmware/ directory
    */
   public async loadRepoBinary(
