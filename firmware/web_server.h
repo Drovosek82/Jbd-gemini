@@ -14,7 +14,7 @@
 inline void sendCorsHeaders() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type, X-Hub-Secret, Authorization");
 }
 
 // ─── handleRoot — serve web interface from PROGMEM ────────
@@ -583,6 +583,7 @@ inline void handleSystem() {
 inline void handleSave() {
   markWebActivity();
   sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
   server.send(200, "text/plain", "OK");
 }
 
@@ -595,47 +596,103 @@ inline void handleOptions() {
 inline void handleNotFound() {
   markWebActivity();
   sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) {
+    server.send(204);
+    return;
+  }
   server.send(404, "text/plain", "Not Found");
 }
 
 // ─── OTA Firmware Update ──────────────────────────────────
-inline void handleUpdate() {
-  markWebActivity();
-  sendCorsHeaders();
-  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+inline bool otaInProgress = false;
+inline bool otaUploadOk = false;
+inline String otaErrorMsg = "";
+inline size_t otaFullSize = 0;
 
+inline void handleUpdateUpload() {
+  markWebActivity();
   HTTPUpload& upload = server.upload();
-  static size_t full_file_size = 0;
 
   switch (upload.status) {
     case UPLOAD_FILE_START:
-      full_file_size = server.header("Content-Length").toInt();
+      otaInProgress = false;
+      otaUploadOk = false;
+      otaErrorMsg = "";
+      otaFullSize = server.header("Content-Length").toInt();
+      Serial.printf("[OTA] Start: %s (Content-Length=%u)\n",
+                    upload.filename.c_str(), (unsigned)otaFullSize);
       otaUpdateStart();
       if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
-        Update.end();
-        server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"Not enough space\"}");
-      }
-      break;
-    case UPLOAD_FILE_WRITE:
-      if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-        Update.end();
-        server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"Write error\"}");
-        return;
-      }
-      if (full_file_size > 0) otaUpdateProgress((upload.totalSize * 100) / full_file_size);
-      break;
-    case UPLOAD_FILE_END:
-      if (Update.end(true)) {
-        otaUpdateComplete();
-        server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"Updated. Rebooting...\"}");
-        delay(1000);
-        ESP.restart();
+        otaErrorMsg = Update.errorString();
+        Update.abort();
+        Serial.printf("[OTA] Begin failed: %s\n", otaErrorMsg.c_str());
       } else {
-        Update.end();
-        server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"Update failed\"}");
+        otaInProgress = true;
       }
+      break;
+
+    case UPLOAD_FILE_WRITE:
+      if (!otaInProgress) break;
+      if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+        otaErrorMsg = Update.errorString();
+        Update.abort();
+        otaInProgress = false;
+        Serial.printf("[OTA] Write failed: %s\n", otaErrorMsg.c_str());
+        break;
+      }
+      if (otaFullSize > 0) {
+        size_t pctVal = (upload.totalSize * 100) / otaFullSize;
+        if (pctVal > 100) pctVal = 100;
+        otaUpdateProgress((int)pctVal);
+      }
+      break;
+
+    case UPLOAD_FILE_END:
+      if (!otaInProgress) break;
+      if (Update.end(true)) {
+        otaUploadOk = true;
+        otaUpdateProgress(100);
+        otaUpdateComplete();
+        Serial.printf("[OTA] End OK (%u bytes)\n", (unsigned)upload.totalSize);
+      } else {
+        otaErrorMsg = Update.errorString();
+        Update.abort();
+        Serial.printf("[OTA] End failed: %s\n", otaErrorMsg.c_str());
+      }
+      otaInProgress = false;
+      break;
+
+    case UPLOAD_FILE_ABORTED:
+      if (otaInProgress) {
+        Update.abort();
+        otaInProgress = false;
+      }
+      otaUploadOk = false;
+      if (otaErrorMsg.length() == 0) otaErrorMsg = "Upload aborted";
+      Serial.println("[OTA] Upload aborted");
       break;
   }
+}
+
+inline void handleUpdateResponse() {
+  markWebActivity();
+  sendCorsHeaders();
+
+  if (otaUploadOk && !Update.hasError()) {
+    otaUploadOk = false;
+    otaErrorMsg = "";
+    server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"Updated. Rebooting...\"}");
+    delay(500);
+    ESP.restart();
+    return;
+  }
+
+  String msg = otaErrorMsg.length() > 0 ? sanitizeJsonString(otaErrorMsg) : String("Update failed");
+  msg.replace("\"", "'");
+  otaUploadOk = false;
+  otaInProgress = false;
+  otaErrorMsg = "";
+  server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"" + msg + "\"}");
 }
 
 // ─── EEPROM JSON <-> 54-Register Array Helpers ────────────
@@ -1028,16 +1085,48 @@ inline void handleMOSFETPost() {
   markWebActivity();
   sendCorsHeaders();
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+  if (server.method() != HTTP_POST) {
+    server.send(405, "application/json", "{\"error\":\"Method Not Allowed, use POST\"}");
+    return;
+  }
 
-  uint8_t mask = 0;
+  bool hasMask = false;
+  int parsedMask = -1;
+
   if (server.hasArg("mask")) {
-    mask = server.arg("mask").toInt();
+    String maskStr = server.arg("mask");
+    maskStr.trim();
+    bool allDigits = maskStr.length() > 0;
+    for (size_t i = 0; i < maskStr.length(); i++) {
+      char c = maskStr.charAt(i);
+      if (c < '0' || c > '9') {
+        allDigits = false;
+        break;
+      }
+    }
+    if (allDigits) {
+      parsedMask = maskStr.toInt();
+      hasMask = true;
+    }
   } else if (server.hasArg("plain")) {
     StaticJsonDocument<256> doc;
-    if (!deserializeJson(doc, server.arg("plain")) && doc.containsKey("mask")) {
-      mask = doc["mask"];
+    DeserializationError err = deserializeJson(doc, server.arg("plain"));
+    if (err) {
+      server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+      return;
+    }
+    if (doc.containsKey("mask") && doc["mask"].is<int>()) {
+      parsedMask = doc["mask"].as<int>();
+      hasMask = true;
     }
   }
+
+  if (!hasMask || parsedMask < 0 || parsedMask > 3) {
+    server.send(400, "application/json", "{\"error\":\"Missing or invalid mask (must be 0-3)\"}");
+    return;
+  }
+
+  uint8_t mask = (uint8_t)parsedMask;
 
   if (deviceRole == ROLE_WIFI_HUB) {
     int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
@@ -1068,28 +1157,49 @@ inline void handleMOSFETPost() {
 // ─── initWebServer ────────────────────────────────────────
 inline void initWebServer() {
   server.on("/",                HTTP_GET,     handleRoot);
+  server.on("/",                HTTP_OPTIONS, handleOptions);
   server.on("/data",            HTTP_GET,     handleData);
+  server.on("/data",            HTTP_OPTIONS, handleOptions);
   server.on("/api/nodes",       HTTP_GET,     handleApiNodes);
+  server.on("/api/nodes",       HTTP_OPTIONS, handleOptions);
   server.on("/api/history",     HTTP_GET,     handleApiHistory);
-  server.on("/api/tunnel",      HTTP_ANY,     handleApiTunnel);
+  server.on("/api/history",     HTTP_OPTIONS, handleOptions);
+  server.on("/api/tunnel",      HTTP_GET,     handleApiTunnel);
+  server.on("/api/tunnel",      HTTP_POST,    handleApiTunnel);
+  server.on("/api/tunnel",      HTTP_OPTIONS, handleOptions);
   server.on("/control",         HTTP_GET,     handleControl);
+  server.on("/control",         HTTP_OPTIONS, handleOptions);
   server.on("/api/bms/eeprom",  HTTP_GET,     handleBMSGetEEPROM);
   server.on("/api/bms/eeprom",  HTTP_POST,    handleBMSPostEEPROM);
   server.on("/api/bms/eeprom",  HTTP_OPTIONS, handleOptions);
-  server.on("/api/bms/mosfet",  HTTP_ANY,     handleMOSFETPost);
+  server.on("/api/bms/mosfet",  HTTP_POST,    handleMOSFETPost);
+  server.on("/api/bms/mosfet",  HTTP_OPTIONS, handleOptions);
   server.on("/scan",            HTTP_GET,     handleScan);
+  server.on("/scan",            HTTP_OPTIONS, handleOptions);
   server.on("/wifiscan",        HTTP_GET,     handleWiFiScan);
+  server.on("/wifiscan",        HTTP_OPTIONS, handleOptions);
   server.on("/wificonnect",     HTTP_POST,    handleWiFiConnect);
+  server.on("/wificonnect",     HTTP_OPTIONS, handleOptions);
   server.on("/save_wifi",       HTTP_POST,    handleSaveWiFi);
+  server.on("/save_wifi",       HTTP_OPTIONS, handleOptions);
   server.on("/connect",         HTTP_POST,    handleConnect);
+  server.on("/connect",         HTTP_OPTIONS, handleOptions);
   server.on("/disconnect",      HTTP_GET,     handleDisconnect);
+  server.on("/disconnect",      HTTP_OPTIONS, handleOptions);
   server.on("/reset-bms",       HTTP_GET,     handleResetBMS);
+  server.on("/reset-bms",       HTTP_OPTIONS, handleOptions);
   server.on("/display",         HTTP_GET,     handleDisplayWeb);
+  server.on("/display",         HTTP_OPTIONS, handleOptions);
   server.on("/balance",         HTTP_GET,     handleBalance);
-  server.on("/autopoll",        HTTP_ANY,     handleAutoPoll);
+  server.on("/balance",         HTTP_OPTIONS, handleOptions);
+  server.on("/autopoll",        HTTP_GET,     handleAutoPoll);
+  server.on("/autopoll",        HTTP_POST,    handleAutoPoll);
+  server.on("/autopoll",        HTTP_OPTIONS, handleOptions);
   server.on("/system",          HTTP_GET,     handleSystem);
+  server.on("/system",          HTTP_OPTIONS, handleOptions);
   server.on("/save",            HTTP_ANY,     handleSave);
-  server.on("/update",          HTTP_POST,    handleUpdate);
+  server.on("/update",          HTTP_POST,    handleUpdateResponse, handleUpdateUpload);
+  server.on("/update",          HTTP_OPTIONS, handleOptions);
   server.onNotFound(handleNotFound);
 
   const char* headerkeys[] = {"Content-Length"};

@@ -48,7 +48,7 @@ jobs:
           rm -rf ~/Arduino/libraries/ESPTunnel
           git clone --depth 1 https://github.com/bahr1k/esp-arduino-tunnel.git ~/Arduino/libraries/ESPTunnel
 
-      - name: Prepare & Compile Firmware (ESP32-S3 Super Mini — PSRAM=opi, FlashSize=4M, huge_app, CDCOnBoot=cdc)
+      - name: Prepare & Compile Firmware (ESP32-S3 Super Mini — PSRAM=enabled, FlashSize=4M, huge_app, CDCOnBoot=cdc)
         run: |
           mkdir -p build_output
           cp firmware/main.cpp firmware/firmware.ino
@@ -62,7 +62,7 @@ jobs:
           trap cleanup EXIT
 
           arduino-cli compile \
-            --fqbn esp32:esp32:esp32s3:PSRAM=opi,FlashSize=4M,PartitionScheme=huge_app,CDCOnBoot=cdc \
+            --fqbn esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=4M,PartitionScheme=huge_app,CDCOnBoot=cdc \
             --output-dir build_output \
             firmware
 
@@ -112,7 +112,7 @@ jobs:
           tag_name: firmware-latest
           name: JBD BMS ESP32-S3 Firmware (Latest)
           body: |
-            Автоматична збірка прошивки для **ESP32-S3 Super Mini (FH4R2)** з опціями `PSRAM=opi,FlashSize=4M,PartitionScheme=huge_app,CDCOnBoot=cdc`:
+            Автоматична збірка прошивки для **ESP32-S3 Super Mini (FH4R2)** з опціями `PSRAM=enabled,FlashSize=4M,PartitionScheme=huge_app,CDCOnBoot=cdc`:
             - `jbd_bms_esp32s3.merged.bin` — повний образ (записувати за адресою `0x0000` через Web Serial у вкладці «Прошивка ESP32»).
             - `jbd_bms_esp32s3.app.bin` — лише додаток (адреса `0x10000`).
           files: |
