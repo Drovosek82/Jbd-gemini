@@ -400,12 +400,35 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
     <div class="srow">
       <button class="bac" onclick="loadEEPROM()"><span class="spin" id="eLoadSpin" style="display:none"></span>⟳ Зчитати з BMS</button>
       <button class="bac2" onclick="saveEEPROM()">💾 Записати в BMS</button>
+      <button onclick="exportEEPROMJson()">⬇ Експорт JSON</button>
+      <button onclick="importEEPROMJson()">⬆ Імпорт JSON</button>
+      <input type="file" id="eImportFile" accept=".json,application/json" style="display:none" onchange="handleImportFile(event)">
     </div>
   </div>
 
-  <!-- Error Counters Section (0xAA) -->
+  <!-- Error Counters Section (0xAA) & Factory Info (0x15–0x17) -->
   <div class="sg">
-    <h3>Журнал аварій BMS (Лічильники спрацювань з 0xAA)</h3>
+    <h3>Журнал аварій BMS (0xAA) та заводські дані (0x15–0x17)</h3>
+    <div class="frow" style="margin-bottom:10px">
+      <div class="field">
+        <label>Дата виробництва (0x15)</label>
+        <input type="text" id="e_mfg_date_str" readonly placeholder="--" style="opacity:.8">
+      </div>
+      <div class="field">
+        <label>Серійний номер (0x16)</label>
+        <input type="number" id="e_serial_num" readonly placeholder="0" style="opacity:.8">
+      </div>
+    </div>
+    <div class="frow" style="margin-bottom:10px">
+      <div class="field">
+        <label>Лічильник циклів (0x17)</label>
+        <input type="number" id="e_cycle_cnt" placeholder="0">
+      </div>
+      <div class="field">
+        <label>Швидкість саморозряду (0x14, ×0.1%)</label>
+        <input type="number" id="e_dsg_rate" placeholder="2">
+      </div>
+    </div>
     <div class="hint" style="margin-bottom:10px">Кількість спрацювань захистів за весь час експлуатації батареї:</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;font-size:11px" id="errorCountersGrid">
       <div style="color:var(--mut)">Дані не зчитано</div>
@@ -417,22 +440,22 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
     <h3>Ємність та 11-точкова крива SoC (100% → 0%)</h3>
     <div class="frow">
       <div class="field">
-        <label>Проєктна ємність (мА·год)</label>
-        <input type="number" id="e_design_cap" placeholder="100000">
+        <label>Проєктна ємність (0x10, ×10 мА·год)</label>
+        <input type="number" id="e_design_cap" placeholder="10000">
       </div>
       <div class="field">
-        <label>Циклічна ємність (мА·год)</label>
-        <input type="number" id="e_cycle_cap" placeholder="100000">
+        <label>Циклічна ємність (0x11, ×10 мА·год)</label>
+        <input type="number" id="e_cycle_cap" placeholder="10000">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>Напруга 100% (мВ)</label>
-        <input type="number" id="e_full_voltage" placeholder="54000">
+        <label>Напруга 100% (0x12, мВ/кліт.)</label>
+        <input type="number" id="e_full_voltage" placeholder="3600">
       </div>
       <div class="field">
-        <label>Напруга 0% (end_of_voltage, мВ)</label>
-        <input type="number" id="e_end_voltage" placeholder="40000">
+        <label>Напруга 0% (0x13 end_of_voltage, мВ)</label>
+        <input type="number" id="e_end_voltage" placeholder="2800">
       </div>
     </div>
     <div style="font-size:10px;color:var(--mut);margin:8px 0 4px">Точки напруги кривої SoC (мВ):</div>
@@ -452,98 +475,250 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
 
   <!-- Cell Protections -->
   <div class="sg">
-    <h3>Захист комірок та апаратний 2-й рівень</h3>
+    <h3>Захист комірок та апаратний 2-й рівень (0x24–0x27, 0x36–0x39, 0x3D)</h3>
     <div class="frow">
       <div class="field">
-        <label>COVP — Перенапруга комірки (мВ)</label>
+        <label>COVP — Перенапруга комірки (0x24, мВ)</label>
         <input type="number" id="e_covp" placeholder="3650">
         <div class="hint">Діапазон: 2500–4500 мВ</div>
       </div>
       <div class="field">
-        <label>COVP Rel — Відновлення (мВ)</label>
+        <label>COVP Rel — Відновлення (0x25, мВ)</label>
         <input type="number" id="e_covp_rel" placeholder="3400">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>CUVP — Перерозряд комірки (мВ)</label>
+        <label>CUVP — Перерозряд комірки (0x26, мВ)</label>
         <input type="number" id="e_cuvp" placeholder="2500">
         <div class="hint">Діапазон: 2000–3500 мВ</div>
       </div>
       <div class="field">
-        <label>CUVP Rel — Відновлення (мВ)</label>
+        <label>CUVP Rel — Відновлення (0x27, мВ)</label>
         <input type="number" id="e_cuvp_rel" placeholder="2700">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>COVP High (0x36) — Апаратний 2-й рівень OV</label>
+        <label>Затримка COVP (0x3D hi, сек)</label>
+        <input type="number" id="e_covp_delay" placeholder="2">
+      </div>
+      <div class="field">
+        <label>Затримка CUVP (0x3D lo, сек)</label>
+        <input type="number" id="e_cuvp_delay" placeholder="2">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>COVP High (0x36) — 2-й рівень OV (мВ)</label>
         <input type="number" id="e_covp_high" placeholder="3900">
       </div>
       <div class="field">
-        <label>CUVP High (0x37) — Апаратний 2-й рівень UV</label>
+        <label>CUVP High (0x37) — 2-й рівень UV (мВ)</label>
         <input type="number" id="e_cuvp_high" placeholder="2200">
       </div>
+    </div>
+    <div class="field">
+      <label>Затримки 2-го рівня OV/UV та SC Rel (0x39, raw U16)</label>
+      <input type="number" id="e_cxvp_high_delay_sc_rel" placeholder="0">
     </div>
   </div>
 
   <!-- Pack & Current Group -->
   <div class="sg">
-    <h3>Захист батареї, струму та КЗ</h3>
+    <h3>Захист батареї, струму та КЗ (0x20–0x23, 0x28–0x2A, 0x38, 0x3C, 0x3E–0x3F)</h3>
     <div class="frow">
       <div class="field">
-        <label>POVP — Перенапр. батареї (×10 мВ)</label>
+        <label>POVP — Перенапр. батареї (0x20, ×10 мВ)</label>
         <input type="number" id="e_povp" placeholder="5800">
       </div>
       <div class="field">
-        <label>PUVP — Перерозряд батареї (×10 мВ)</label>
-        <input type="number" id="e_puvp" placeholder="4000">
+        <label>POVP Rel — Відновл. пакету (0x21, ×10 мВ)</label>
+        <input type="number" id="e_povp_rel" placeholder="5600">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>CHGOC — Струм заряду (×10 мА)</label>
+        <label>PUVP — Перерозряд батареї (0x22, ×10 мВ)</label>
+        <input type="number" id="e_puvp" placeholder="4000">
+      </div>
+      <div class="field">
+        <label>PUVP Rel — Відновл. пакету (0x23, ×10 мВ)</label>
+        <input type="number" id="e_puvp_rel" placeholder="4300">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>Затримка POVP (0x3C hi, сек)</label>
+        <input type="number" id="e_povp_delay" placeholder="2">
+      </div>
+      <div class="field">
+        <label>Затримка PUVP (0x3C lo, сек)</label>
+        <input type="number" id="e_puvp_delay" placeholder="2">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>CHGOC — Струм заряду (0x28, ×10 мА)</label>
         <input type="number" id="e_chgoc" placeholder="5000">
       </div>
       <div class="field">
-        <label>DSGOC — Струм розряду (×10 мА)</label>
+        <label>DSGOC — Струм розряду (0x29, ×10 мА)</label>
         <input type="number" id="e_dsgoc" placeholder="10000">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>SC & DSGOC2 (0x38) — Захист КЗ</label>
+        <label>Затримка CHGOC (0x3E hi, сек)</label>
+        <input type="number" id="e_chgoc_delay" placeholder="5">
+      </div>
+      <div class="field">
+        <label>Відновл. CHGOC (0x3E lo, сек)</label>
+        <input type="number" id="e_chgoc_rel" placeholder="30">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>Затримка DSGOC (0x3F hi, сек)</label>
+        <input type="number" id="e_dsgoc_delay" placeholder="5">
+      </div>
+      <div class="field">
+        <label>Відновл. DSGOC (0x3F lo, сек)</label>
+        <input type="number" id="e_dsgoc_rel" placeholder="30">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>SC &amp; DSGOC2 (0x38) — Апаратне КЗ</label>
         <input type="number" id="e_sc_dsgoc2" placeholder="0">
       </div>
       <div class="field">
-        <label>Опір шунта Shunt Res (×0.1 мОм)</label>
+        <label>Опір шунта Shunt Res (0x2A, ×0.1 мОм)</label>
         <input type="number" id="e_shunt_res" placeholder="10">
+      </div>
+    </div>
+  </div>
+
+  <!-- Temperature Protections Group -->
+  <div class="sg">
+    <h3>Температурні захисти (0x18–0x1F, 0x3A–0x3B)</h3>
+    <div class="frow">
+      <div class="field">
+        <label>CHGOT — Перегрів заряду (0x18, °C)</label>
+        <input type="number" step="0.1" id="e_chgot" placeholder="60">
+      </div>
+      <div class="field">
+        <label>CHGOT Rel — Відновлення (0x19, °C)</label>
+        <input type="number" step="0.1" id="e_chgot_rel" placeholder="50">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>CHGUT — Переохол. заряду (0x1A, °C)</label>
+        <input type="number" step="0.1" id="e_chgut" placeholder="0">
+      </div>
+      <div class="field">
+        <label>CHGUT Rel — Відновлення (0x1B, °C)</label>
+        <input type="number" step="0.1" id="e_chgut_rel" placeholder="5">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>Затримка CHGOT (0x3A hi, сек)</label>
+        <input type="number" id="e_chgot_delay" placeholder="2">
+      </div>
+      <div class="field">
+        <label>Затримка CHGUT (0x3A lo, сек)</label>
+        <input type="number" id="e_chgut_delay" placeholder="2">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>DSGOT — Перегрів розряду (0x1C, °C)</label>
+        <input type="number" step="0.1" id="e_dsgot" placeholder="70">
+      </div>
+      <div class="field">
+        <label>DSGOT Rel — Відновлення (0x1D, °C)</label>
+        <input type="number" step="0.1" id="e_dsgot_rel" placeholder="60">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>DSGUT — Переохол. розряду (0x1E, °C)</label>
+        <input type="number" step="0.1" id="e_dsgut" placeholder="-20">
+      </div>
+      <div class="field">
+        <label>DSGUT Rel — Відновлення (0x1F, °C)</label>
+        <input type="number" step="0.1" id="e_dsgut_rel" placeholder="-15">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>Затримка DSGOT (0x3B hi, сек)</label>
+        <input type="number" id="e_dsgot_delay" placeholder="2">
+      </div>
+      <div class="field">
+        <label>Затримка DSGUT (0x3B lo, сек)</label>
+        <input type="number" id="e_dsgut_delay" placeholder="2">
       </div>
     </div>
   </div>
 
   <!-- Balancer & Config Group -->
   <div class="sg">
-    <h3>Балансир та конфігурація</h3>
+    <h3>Балансир, бітові маски та конфігурація (0x2B–0x31)</h3>
     <div class="frow">
       <div class="field">
-        <label>Старт балансування (мВ)</label>
+        <label>Старт балансування (0x2B, мВ)</label>
         <input type="number" id="e_bal_start" placeholder="3400">
       </div>
       <div class="field">
-        <label>Дельта балансування (мВ)</label>
+        <label>Дельта балансування (0x2C, мВ)</label>
         <input type="number" id="e_bal_window" placeholder="30">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>Кількість комірок Cell Count (S)</label>
+        <label>Кількість комірок Cell Count (0x2F, S)</label>
         <input type="number" id="e_cell_cnt" placeholder="16">
       </div>
       <div class="field">
-        <label>Таймер LED (сек)</label>
-        <input type="number" id="e_led_timer" placeholder="60">
+        <label>Керування FET (0x30 fet_ctrl)</label>
+        <input type="number" id="e_fet_ctrl" placeholder="0">
       </div>
+    </div>
+    <div class="field">
+      <label>Таймер LED (0x31, сек)</label>
+      <input type="number" id="e_led_timer" placeholder="60">
+    </div>
+
+    <hr class="hr">
+    <div class="stitle">
+      <span>Функціональна конфігурація (0x2D func_config)</span>
+      <span class="chip" id="e_func_hex">0x0000</span>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:12px;font-size:11px">
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_0" onchange="updateMaskChips()"> switch (bit0 вимикач)</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_1" onchange="updateMaskChips()"> scrl (bit1 екран/підсв.)</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_2" onchange="updateMaskChips()"> balance_en (bit2 балансир)</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_3" onchange="updateMaskChips()"> chg_balance_en (bit3 при заряді)</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_4" onchange="updateMaskChips()"> led_en (bit4 LED)</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_5" onchange="updateMaskChips()"> led_num (bit5 числовий LED)</label>
+    </div>
+
+    <div class="stitle">
+      <span>Увімкнені датчики NTC (0x2E ntc_config)</span>
+      <span class="chip" id="e_ntc_hex">0x0000</span>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(95px,1fr));gap:8px;font-size:11px">
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ntc_0" onchange="updateMaskChips()"> NTC1</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ntc_1" onchange="updateMaskChips()"> NTC2</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ntc_2" onchange="updateMaskChips()"> NTC3</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ntc_3" onchange="updateMaskChips()"> NTC4</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ntc_4" onchange="updateMaskChips()"> NTC5</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ntc_5" onchange="updateMaskChips()"> NTC6</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ntc_6" onchange="updateMaskChips()"> NTC7</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ntc_7" onchange="updateMaskChips()"> NTC8</label>
     </div>
   </div>
 </div>
@@ -639,6 +814,224 @@ function updateMosfetUI(fetStatus) {
   updatingMosfet = false;
 }
 
+let lastEepromData = null;
+
+function formatJbdDate(raw) {
+  const v = Number(raw) || 0;
+  if (!v) return '0x0000';
+  const y = ((v >> 9) & 0x7F) + 2000;
+  const m = String((v >> 5) & 0x0F).padStart(2, '0');
+  const d = String(v & 0x1F).padStart(2, '0');
+  return `${y}-${m}-${d} (${v})`;
+}
+
+function getFuncConfigMask() {
+  let mask = (lastEepromData && typeof lastEepromData.func_config === 'number')
+    ? (lastEepromData.func_config & ~0x3F) : 0;
+  for (let i = 0; i < 6; i++) {
+    const cb = document.getElementById('fc_' + i);
+    if (cb && cb.checked) mask |= (1 << i);
+  }
+  return mask;
+}
+
+function getNtcConfigMask() {
+  let mask = (lastEepromData && typeof lastEepromData.ntc_config === 'number')
+    ? (lastEepromData.ntc_config & ~0xFF) : 0;
+  for (let i = 0; i < 8; i++) {
+    const cb = document.getElementById('ntc_' + i);
+    if (cb && cb.checked) mask |= (1 << i);
+  }
+  return mask;
+}
+
+function updateMaskChips() {
+  const fc = getFuncConfigMask();
+  const nc = getNtcConfigMask();
+  const fh = document.getElementById('e_func_hex');
+  const nh = document.getElementById('e_ntc_hex');
+  if (fh) fh.textContent = '0x' + fc.toString(16).toUpperCase().padStart(4, '0');
+  if (nh) nh.textContent = '0x' + nc.toString(16).toUpperCase().padStart(4, '0');
+}
+
+function applyEEPROMToUI(d) {
+  lastEepromData = d || {};
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.value = (v !== undefined && v !== null) ? v : 0;
+  };
+
+  setVal('e_serial_num', d.serial_num);
+  setVal('e_cycle_cnt', d.cycle_cnt);
+  const mfgEl = document.getElementById('e_mfg_date_str');
+  if (mfgEl) mfgEl.value = formatJbdDate(d.mfg_date);
+
+  setVal('e_design_cap', d.design_cap);
+  setVal('e_cycle_cap', d.cycle_cap);
+  setVal('e_full_voltage', d.full_voltage);
+  setVal('e_end_voltage', d.end_of_voltage);
+  setVal('e_dsg_rate', d.dsg_rate);
+  setVal('e_cap_100', d.cap_100);
+  setVal('e_cap_90', d.cap_90);
+  setVal('e_cap_80', d.cap_80);
+  setVal('e_cap_70', d.cap_70);
+  setVal('e_cap_60', d.cap_60);
+  setVal('e_cap_50', d.cap_50);
+  setVal('e_cap_40', d.cap_40);
+  setVal('e_cap_30', d.cap_30);
+  setVal('e_cap_20', d.cap_20);
+  setVal('e_cap_10', d.cap_10);
+
+  setVal('e_covp', d.covp);
+  setVal('e_covp_rel', d.covp_rel);
+  setVal('e_cuvp', d.cuvp);
+  setVal('e_cuvp_rel', d.cuvp_rel);
+  setVal('e_covp_delay', d.covp_delay);
+  setVal('e_cuvp_delay', d.cuvp_delay);
+  setVal('e_covp_high', d.covp_high);
+  setVal('e_cuvp_high', d.cuvp_high);
+  setVal('e_cxvp_high_delay_sc_rel', d.cxvp_high_delay_sc_rel);
+
+  setVal('e_povp', d.povp);
+  setVal('e_povp_rel', d.povp_rel);
+  setVal('e_puvp', d.puvp);
+  setVal('e_puvp_rel', d.puvp_rel);
+  setVal('e_povp_delay', d.povp_delay);
+  setVal('e_puvp_delay', d.puvp_delay);
+  setVal('e_chgoc', d.chgoc);
+  setVal('e_dsgoc', d.dsgoc);
+  setVal('e_chgoc_delay', d.chgoc_delay);
+  setVal('e_chgoc_rel', d.chgoc_rel);
+  setVal('e_dsgoc_delay', d.dsgoc_delay);
+  setVal('e_dsgoc_rel', d.dsgoc_rel);
+  setVal('e_sc_dsgoc2', d.sc_dsgoc2);
+  setVal('e_shunt_res', d.shunt_res);
+
+  setVal('e_chgot', d.chgot);
+  setVal('e_chgot_rel', d.chgot_rel);
+  setVal('e_chgut', d.chgut);
+  setVal('e_chgut_rel', d.chgut_rel);
+  setVal('e_chgot_delay', d.chgot_delay);
+  setVal('e_chgut_delay', d.chgut_delay);
+  setVal('e_dsgot', d.dsgot);
+  setVal('e_dsgot_rel', d.dsgot_rel);
+  setVal('e_dsgut', d.dsgut);
+  setVal('e_dsgut_rel', d.dsgut_rel);
+  setVal('e_dsgot_delay', d.dsgot_delay);
+  setVal('e_dsgut_delay', d.dsgut_delay);
+
+  setVal('e_bal_start', d.bal_start);
+  setVal('e_bal_window', d.bal_window);
+  setVal('e_cell_cnt', d.cell_cnt);
+  setVal('e_fet_ctrl', d.fet_ctrl);
+  setVal('e_led_timer', d.led_timer);
+
+  const fc = d.func_config || 0;
+  for (let i = 0; i < 6; i++) {
+    const cb = document.getElementById('fc_' + i);
+    if (cb) cb.checked = ((fc >> i) & 1) !== 0;
+  }
+  const nc = d.ntc_config || 0;
+  for (let i = 0; i < 8; i++) {
+    const cb = document.getElementById('ntc_' + i);
+    if (cb) cb.checked = ((nc >> i) & 1) !== 0;
+  }
+  updateMaskChips();
+
+  if (d.error_counts_obj) {
+    const eo = d.error_counts_obj;
+    const errMap = [
+      {k:'sc_err_cnt', l:'Коротке замикання (SC)'},
+      {k:'chgoc_err_cnt', l:'Переван. заряду (ChgOC)'},
+      {k:'dsgoc_err_cnt', l:'Переван. розряду (DsgOC)'},
+      {k:'covp_err_cnt', l:'Перенапруга комірки (COVP)'},
+      {k:'cuvp_err_cnt', l:'Недонапруга комірки (CUVP)'},
+      {k:'chgot_err_cnt', l:'Перегрів заряду (ChgOT)'},
+      {k:'chgut_err_cnt', l:'Переохол. заряду (ChgUT)'},
+      {k:'dsgot_err_cnt', l:'Перегрів розряду (DsgOT)'},
+      {k:'dsgut_err_cnt', l:'Переохол. розряду (DsgUT)'},
+      {k:'povp_err_cnt', l:'Перенапруга батареї (POVP)'},
+      {k:'puvp_err_cnt', l:'Недонапруга батареї (PUVP)'}
+    ];
+    document.getElementById('errorCountersGrid').innerHTML = errMap.map(e => `
+      <div style="background:var(--sur2);padding:6px 10px;border-radius:6px;border:1px solid var(--brd)">
+        <div style="color:var(--mut);font-size:9px">${e.l}</div>
+        <div style="font-size:14px;font-weight:bold;color:var(--ac)">${eo[e.k] ?? 0} <span style="font-size:10px;color:var(--mut)">раз(ів)</span></div>
+      </div>`).join('');
+  }
+}
+
+function collectEEPROMPayload() {
+  const numI = (id) => parseInt(document.getElementById(id)?.value || '0', 10) || 0;
+  const numF = (id) => parseFloat(document.getElementById(id)?.value || '0') || 0;
+  return {
+    design_cap: numI('e_design_cap'),
+    cycle_cap: numI('e_cycle_cap'),
+    full_voltage: numI('e_full_voltage'),
+    end_of_voltage: numI('e_end_voltage'),
+    dsg_rate: numI('e_dsg_rate'),
+    cap_100: numI('e_cap_100'),
+    cap_90: numI('e_cap_90'),
+    cap_80: numI('e_cap_80'),
+    cap_70: numI('e_cap_70'),
+    cap_60: numI('e_cap_60'),
+    cap_50: numI('e_cap_50'),
+    cap_40: numI('e_cap_40'),
+    cap_30: numI('e_cap_30'),
+    cap_20: numI('e_cap_20'),
+    cap_10: numI('e_cap_10'),
+
+    cycle_cnt: numI('e_cycle_cnt'),
+
+    chgot: numF('e_chgot'),
+    chgot_rel: numF('e_chgot_rel'),
+    chgut: numF('e_chgut'),
+    chgut_rel: numF('e_chgut_rel'),
+    chgot_delay: numI('e_chgot_delay'),
+    chgut_delay: numI('e_chgut_delay'),
+    dsgot: numF('e_dsgot'),
+    dsgot_rel: numF('e_dsgot_rel'),
+    dsgut: numF('e_dsgut'),
+    dsgut_rel: numF('e_dsgut_rel'),
+    dsgot_delay: numI('e_dsgot_delay'),
+    dsgut_delay: numI('e_dsgut_delay'),
+
+    povp: numI('e_povp'),
+    povp_rel: numI('e_povp_rel'),
+    puvp: numI('e_puvp'),
+    puvp_rel: numI('e_puvp_rel'),
+    povp_delay: numI('e_povp_delay'),
+    puvp_delay: numI('e_puvp_delay'),
+
+    covp: numI('e_covp'),
+    covp_rel: numI('e_covp_rel'),
+    cuvp: numI('e_cuvp'),
+    cuvp_rel: numI('e_cuvp_rel'),
+    covp_delay: numI('e_covp_delay'),
+    cuvp_delay: numI('e_cuvp_delay'),
+    covp_high: numI('e_covp_high'),
+    cuvp_high: numI('e_cuvp_high'),
+    cxvp_high_delay_sc_rel: numI('e_cxvp_high_delay_sc_rel'),
+
+    chgoc: numI('e_chgoc'),
+    dsgoc: numI('e_dsgoc'),
+    chgoc_delay: numI('e_chgoc_delay'),
+    chgoc_rel: numI('e_chgoc_rel'),
+    dsgoc_delay: numI('e_dsgoc_delay'),
+    dsgoc_rel: numI('e_dsgoc_rel'),
+    sc_dsgoc2: numI('e_sc_dsgoc2'),
+    shunt_res: numI('e_shunt_res'),
+
+    bal_start: numI('e_bal_start'),
+    bal_window: numI('e_bal_window'),
+    func_config: getFuncConfigMask(),
+    ntc_config: getNtcConfigMask(),
+    cell_cnt: numI('e_cell_cnt'),
+    fet_ctrl: numI('e_fet_ctrl'),
+    led_timer: numI('e_led_timer')
+  };
+}
+
 function loadEEPROM() {
   const spin = document.getElementById('eLoadSpin');
   spin.style.display = 'inline-block';
@@ -652,63 +1045,7 @@ function loadEEPROM() {
         toast('Помилка: ' + d.error, 'er');
         return;
       }
-      document.getElementById('e_design_cap').value = d.design_cap || 0;
-      document.getElementById('e_cycle_cap').value = d.cycle_cap || 0;
-      document.getElementById('e_full_voltage').value = d.full_voltage || 0;
-      document.getElementById('e_end_voltage').value = d.end_of_voltage || 0;
-      document.getElementById('e_cap_100').value = d.cap_100 || 0;
-      document.getElementById('e_cap_90').value = d.cap_90 || 0;
-      document.getElementById('e_cap_80').value = d.cap_80 || 0;
-      document.getElementById('e_cap_70').value = d.cap_70 || 0;
-      document.getElementById('e_cap_60').value = d.cap_60 || 0;
-      document.getElementById('e_cap_50').value = d.cap_50 || 0;
-      document.getElementById('e_cap_40').value = d.cap_40 || 0;
-      document.getElementById('e_cap_30').value = d.cap_30 || 0;
-      document.getElementById('e_cap_20').value = d.cap_20 || 0;
-      document.getElementById('e_cap_10').value = d.cap_10 || 0;
-
-      document.getElementById('e_covp').value = d.covp || 0;
-      document.getElementById('e_covp_rel').value = d.covp_rel || 0;
-      document.getElementById('e_cuvp').value = d.cuvp || 0;
-      document.getElementById('e_cuvp_rel').value = d.cuvp_rel || 0;
-      document.getElementById('e_covp_high').value = d.covp_high || 0;
-      document.getElementById('e_cuvp_high').value = d.cuvp_high || 0;
-
-      document.getElementById('e_povp').value = d.povp || 0;
-      document.getElementById('e_puvp').value = d.puvp || 0;
-      document.getElementById('e_chgoc').value = d.chgoc || 0;
-      document.getElementById('e_dsgoc').value = d.dsgoc || 0;
-      document.getElementById('e_sc_dsgoc2').value = d.sc_dsgoc2 || 0;
-      document.getElementById('e_shunt_res').value = d.shunt_res || 0;
-
-      document.getElementById('e_bal_start').value = d.bal_start || 0;
-      document.getElementById('e_bal_window').value = d.bal_window || 0;
-      document.getElementById('e_cell_cnt').value = d.cell_cnt || 0;
-      document.getElementById('e_led_timer').value = d.led_timer || 0;
-
-      // Render error counters
-      if (d.error_counts_obj) {
-        const eo = d.error_counts_obj;
-        const errMap = [
-          {k:'sc_err_cnt', l:'Коротке замикання (SC)'},
-          {k:'chgoc_err_cnt', l:'Переван. заряду (ChgOC)'},
-          {k:'dsgoc_err_cnt', l:'Переван. розряду (DsgOC)'},
-          {k:'covp_err_cnt', l:'Перенапряг комірки (COVP)'},
-          {k:'cuvp_err_cnt', l:'Недонапряг комірки (CUVP)'},
-          {k:'chgot_err_cnt', l:'Перегрів заряду (ChgOT)'},
-          {k:'chgut_err_cnt', l:'Переохол. заряду (ChgUT)'},
-          {k:'dsgot_err_cnt', l:'Перегрів розряду (DsgOT)'},
-          {k:'dsgut_err_cnt', l:'Переохол. розряду (DsgUT)'},
-          {k:'povp_err_cnt', l:'Перенапряг батареї (POVP)'},
-          {k:'puvp_err_cnt', l:'Недонапряг батареї (PUVP)'}
-        ];
-        document.getElementById('errorCountersGrid').innerHTML = errMap.map(e => `
-          <div style="background:var(--sur2);padding:6px 10px;border-radius:6px;border:1px solid var(--brd)">
-            <div style="color:var(--mut);font-size:9px">${e.l}</div>
-            <div style="font-size:14px;font-weight:bold;color:var(--ac)">${eo[e.k] ?? 0} <span style="font-size:10px;color:var(--mut)">раз(ів)</span></div>
-          </div>`).join('');
-      }
-
+      applyEEPROMToUI(d);
       toast('✓ EEPROM зчитано успішно', 'ok');
     })
     .catch(() => {
@@ -718,43 +1055,7 @@ function loadEEPROM() {
 }
 
 function saveEEPROM() {
-  if (!confirm('Ви дійсно хочете записати нові налаштування в EEPROM BMS?')) return;
-
-  const payload = {
-    design_cap: parseInt(document.getElementById('e_design_cap').value || 0),
-    cycle_cap: parseInt(document.getElementById('e_cycle_cap').value || 0),
-    full_voltage: parseInt(document.getElementById('e_full_voltage').value || 0),
-    end_of_voltage: parseInt(document.getElementById('e_end_voltage').value || 0),
-    cap_100: parseInt(document.getElementById('e_cap_100').value || 0),
-    cap_90: parseInt(document.getElementById('e_cap_90').value || 0),
-    cap_80: parseInt(document.getElementById('e_cap_80').value || 0),
-    cap_70: parseInt(document.getElementById('e_cap_70').value || 0),
-    cap_60: parseInt(document.getElementById('e_cap_60').value || 0),
-    cap_50: parseInt(document.getElementById('e_cap_50').value || 0),
-    cap_40: parseInt(document.getElementById('e_cap_40').value || 0),
-    cap_30: parseInt(document.getElementById('e_cap_30').value || 0),
-    cap_20: parseInt(document.getElementById('e_cap_20').value || 0),
-    cap_10: parseInt(document.getElementById('e_cap_10').value || 0),
-
-    covp: parseInt(document.getElementById('e_covp').value || 0),
-    covp_rel: parseInt(document.getElementById('e_covp_rel').value || 0),
-    cuvp: parseInt(document.getElementById('e_cuvp').value || 0),
-    cuvp_rel: parseInt(document.getElementById('e_cuvp_rel').value || 0),
-    covp_high: parseInt(document.getElementById('e_covp_high').value || 0),
-    cuvp_high: parseInt(document.getElementById('e_cuvp_high').value || 0),
-
-    povp: parseInt(document.getElementById('e_povp').value || 0),
-    puvp: parseInt(document.getElementById('e_puvp').value || 0),
-    chgoc: parseInt(document.getElementById('e_chgoc').value || 0),
-    dsgoc: parseInt(document.getElementById('e_dsgoc').value || 0),
-    sc_dsgoc2: parseInt(document.getElementById('e_sc_dsgoc2').value || 0),
-    shunt_res: parseInt(document.getElementById('e_shunt_res').value || 0),
-
-    bal_start: parseInt(document.getElementById('e_bal_start').value || 0),
-    bal_window: parseInt(document.getElementById('e_bal_window').value || 0),
-    cell_cnt: parseInt(document.getElementById('e_cell_cnt').value || 0),
-    led_timer: parseInt(document.getElementById('e_led_timer').value || 0)
-  };
+  const payload = collectEEPROMPayload();
 
   if (payload.covp < 2500 || payload.covp > 4500) {
     toast('COVP має бути в межах 2500–4500 мВ', 'er');
@@ -762,6 +1063,10 @@ function saveEEPROM() {
   }
   if (payload.cuvp < 2000 || payload.cuvp > 3500) {
     toast('CUVP має бути в межах 2000–3500 мВ', 'er');
+    return;
+  }
+  if (payload.cell_cnt < 3 || payload.cell_cnt > 32) {
+    toast('Cell Count має бути в межах 3–32', 'er');
     return;
   }
 
@@ -780,6 +1085,39 @@ function saveEEPROM() {
       }
     })
     .catch(() => toast('ESP32 не відповідає', 'er'));
+}
+
+function exportEEPROMJson() {
+  const data = Object.assign({}, lastEepromData || {}, collectEEPROMPayload());
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'jbd-bms-eeprom-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.click();
+  URL.revokeObjectURL(url);
+  toast('✓ Резервну копію JSON експортовано', 'ok');
+}
+
+function importEEPROMJson() {
+  const inp = document.getElementById('eImportFile');
+  if (inp) { inp.value = ''; inp.click(); }
+}
+
+function handleImportFile(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result || '{}'));
+      applyEEPROMToUI(parsed);
+      toast('✓ JSON імпортовано у форму. Натисніть «Записати в BMS»', 'ok');
+    } catch (e) {
+      toast('Некоректний файл JSON', 'er');
+    }
+  };
+  reader.readAsText(file);
 }
 
 function renderWifiStatus(d) {
@@ -863,7 +1201,17 @@ function renderTemps(arr) {
   }
   arr.forEach((t, i) => {
     const el = document.getElementById('tv'+i);
-    if (el) el.innerHTML = t.toFixed(1)+'<span class="cu">°C</span>';
+    if (!el) return;
+    if (t <= -900) {
+      el.className = 'cval er';
+      el.innerHTML = '<span style="font-size:14px;color:var(--err)">Обрив (-30°C)</span>';
+    } else if (t <= -800) {
+      el.className = 'cval er';
+      el.innerHTML = '<span style="font-size:14px;color:var(--err)">КЗ (+150°C)</span>';
+    } else {
+      el.className = 'cval ok';
+      el.innerHTML = t.toFixed(1)+'<span class="cu">°C</span>';
+    }
   });
 }
 
