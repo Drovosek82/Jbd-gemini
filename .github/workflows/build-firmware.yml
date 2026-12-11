@@ -1,0 +1,95 @@
+name: Build ESP32-S3 Firmware
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/build-firmware.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-esp32s3:
+    name: Compile JBD BMS ESP32-S3 Firmware
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & pyserial
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install pyserial for esptool
+        run: pip install pyserial
+
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Configure Arduino CLI & Install ESP32 Core
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+
+      - name: Install Required Libraries (ArduinoJson, LovyanGFX, ESPTunnel)
+        run: |
+          arduino-cli lib install "ArduinoJson"
+          arduino-cli lib install "LovyanGFX"
+          mkdir -p ~/Arduino/libraries
+          rm -rf ~/Arduino/libraries/ESPTunnel
+          git clone --depth 1 https://github.com/bahr1k/esp-arduino-tunnel.git ~/Arduino/libraries/ESPTunnel
+
+      - name: Prepare & Compile Firmware (ESP32-S3 Super Mini — PSRAM=opi, FlashSize=4M, huge_app, CDCOnBoot=cdc)
+        run: |
+          mkdir -p build_output
+          cp firmware/main.cpp firmware/firmware.ino
+          mv firmware/main.cpp /tmp/main.cpp.orig
+          cleanup() {
+            rm -f firmware/firmware.ino
+            if [ -f /tmp/main.cpp.orig ]; then
+              mv /tmp/main.cpp.orig firmware/main.cpp
+            fi
+          }
+          trap cleanup EXIT
+
+          arduino-cli compile \
+            --fqbn esp32:esp32:esp32s3:PSRAM=opi,FlashSize=4M,PartitionScheme=huge_app,CDCOnBoot=cdc \
+            --output-dir build_output \
+            firmware
+
+          cp build_output/firmware.ino.merged.bin build_output/jbd_bms_esp32s3.merged.bin
+          cp build_output/firmware.ino.bin build_output/jbd_bms_esp32s3.app.bin
+          ls -lh build_output/
+
+      - name: Upload Firmware Artifact (.bin)
+        uses: actions/upload-artifact@v4
+        with:
+          name: jbd-bms-esp32s3-firmware
+          path: |
+            build_output/jbd_bms_esp32s3.merged.bin
+            build_output/jbd_bms_esp32s3.app.bin
+          retention-days: 90
+
+      - name: Publish Firmware to GitHub Release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: firmware-latest
+          name: JBD BMS ESP32-S3 Firmware (Latest)
+          body: |
+            Автоматична збірка прошивки для **ESP32-S3 Super Mini (FH4R2)** з опціями `PSRAM=opi,FlashSize=4M,PartitionScheme=huge_app,CDCOnBoot=cdc`:
+            - `jbd_bms_esp32s3.merged.bin` — повний образ (записувати за адресою `0x0000` через Web Serial у вкладці «Прошивка ESP32»).
+            - `jbd_bms_esp32s3.app.bin` — лише додаток (адреса `0x10000`).
+          files: |
+            build_output/jbd_bms_esp32s3.merged.bin
+            build_output/jbd_bms_esp32s3.app.bin
+          make_latest: true
