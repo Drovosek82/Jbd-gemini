@@ -67,8 +67,7 @@
 #define NTC_OPEN_RAW        2431  // -30.0°C
 #define NTC_SHORTED_RAW     4231  // +150.0°C
 
-// Forward declarations of core functions
-inline bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout = 550);
+// Forward declarations are provided in GLOBAL_STATE.h
 
 // BLE Callbacks - No filtering, show all devices
 class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks {
