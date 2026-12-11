@@ -396,6 +396,45 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
       <button class="bac2" onclick="wifiSave()">💾 Зберегти і підключити</button>
     </div>
   </div>
+
+  <div class="sg" id="bleCard">
+    <h3>🔵 Bluetooth (BLE) — підключення до JBD BMS</h3>
+    <div class="hint" id="bleRoleHint" style="display:none;margin-bottom:10px;color:var(--warn)">
+      ℹ️ BLE використовується лише в ролі Ноди батареї (ROLE_BMS_NODE = 1). Поточна роль: <b id="bleRoleName">--</b>.
+    </div>
+
+    <div class="strow">
+      <span class="chip" id="bChip">
+        <span class="dot" id="bDot" style="width:6px;height:6px"></span>&nbsp;
+        <span id="bTxt">відключено</span>
+      </span>
+      <span style="font-size:11px;color:var(--mut)">
+        Пристрій: <b id="bDevName" style="color:var(--txt)">—</b> · MAC: <code id="bSavedMac" style="color:var(--ac)">—</code>
+      </span>
+    </div>
+
+    <div class="btns" style="align-items:center">
+      <button class="bac" id="bScanBtn" onclick="bleScan()">🔍 Сканувати BLE</button>
+      <button class="ber" id="bDiscBtn" onclick="bleDisconnect()">🔌 Відключити</button>
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px;cursor:pointer;margin-left:auto">
+        <input type="checkbox" id="bAutoPoll" checked onchange="toggleAutoPoll(this.checked)" style="width:16px;height:16px;accent-color:var(--ac2)">
+        Автоопитування (Auto-poll)
+      </label>
+    </div>
+
+    <div class="blist" id="bList">
+      <div style="padding:16px;text-align:center;color:var(--mut);font-size:11px">Натисніть «🔍 Сканувати BLE» для пошуку JBD BMS</div>
+    </div>
+
+    <div class="field">
+      <label>Ручний ввід MAC-адреси BMS</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="bManualMac" type="text" placeholder="AA:BB:CC:DD:EE:FF" style="flex:1;min-width:170px">
+        <button class="bac2" id="bManualBtn" onclick="bleConnectManual()">Підключити за MAC</button>
+      </div>
+      <div class="hint">Використовуйте ручний ввід, якщо пристрій приховує назву в BLE-оголошенні.</div>
+    </div>
+  </div>
 </div>
 
 <!-- ═══════════════════════════════════════════ -->
@@ -821,6 +860,7 @@ function gNav(id, el) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('on'));
   document.getElementById('pg-' + id).classList.add('on');
   el.classList.add('on');
+  if (id === 'net') loadBleNetState();
 }
 
 let _tt;
@@ -1046,6 +1086,178 @@ function wifiSave() {
       toast(d.status === 'ok' ? '✓ Wi-Fi збережено, перезапуск...' : 'Помилка збереження Wi-Fi', d.status === 'ok' ? 'ok' : 'er');
     })
     .catch(() => toast('ESP32 не відповідає', 'er'));
+}
+
+let savedBmsMac = '';
+let savedBmsName = '';
+let lastBleDevices = [];
+
+function escHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function renderBleList(devices) {
+  const list = document.getElementById('bList');
+  if (!list) return;
+  if (!devices || !devices.length) {
+    list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mut);font-size:11px">BLE-пристроїв не знайдено</div>';
+    return;
+  }
+  list.innerHTML = devices.map((d, idx) => {
+    const mac = d.mac || '';
+    const name = d.name || 'Unknown';
+    const rssi = (d.rssi !== undefined && d.rssi !== null) ? (d.rssi + ' dBm') : 'BLE';
+    const isSel = savedBmsMac && mac.toLowerCase() === savedBmsMac.toLowerCase();
+    return `<div class="bitem${isSel ? ' sel' : ''}" onclick="onBleItemClick(${idx})">
+      <div>
+        <div class="bname">${escHtml(name)}</div>
+        <div class="baddr">${escHtml(mac)}</div>
+      </div>
+      <div class="chip">${escHtml(rssi)}</div>
+    </div>`;
+  }).join('');
+}
+
+function onBleItemClick(idx) {
+  const dev = lastBleDevices[idx];
+  if (!dev || !dev.mac) return;
+  bleConnect(dev.mac, dev.name || 'Unknown');
+}
+
+function bleScan() {
+  if (currentRole !== 1) {
+    toast('BLE доступний лише у ролі Ноди батареї (ROLE_BMS_NODE)', 'wn');
+    return;
+  }
+  const btn = document.getElementById('bScanBtn');
+  const list = document.getElementById('bList');
+  if (btn) btn.disabled = true;
+  if (list) {
+    list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mut);font-size:11px"><span class="spin"></span>Сканування BLE (3 с)...</div>';
+  }
+  toast('Сканування BLE-пристроїв...', 'wn');
+
+  fetch(EP_SCAN)
+    .then(r => r.json())
+    .then(d => {
+      if (btn) btn.disabled = false;
+      lastBleDevices = d.devices || [];
+      renderBleList(lastBleDevices);
+      toast('Знайдено BLE-пристроїв: ' + lastBleDevices.length, 'ok');
+    })
+    .catch(() => {
+      if (btn) btn.disabled = false;
+      if (list) list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--err);font-size:11px">Помилка сканування BLE</div>';
+      toast('Помилка сканування BLE', 'er');
+    });
+}
+
+function bleConnect(mac, name) {
+  if (currentRole !== 1) {
+    toast('BLE доступний лише у ролі Ноди батареї (ROLE_BMS_NODE)', 'wn');
+    return;
+  }
+  const cleanMac = String(mac || '').trim();
+  const cleanName = String(name || '').trim() || 'JBD-BMS';
+  if (!cleanMac) {
+    toast('Вкажіть MAC-адресу BMS', 'er');
+    return;
+  }
+
+  const mBtn = document.getElementById('bManualBtn');
+  if (mBtn) mBtn.disabled = true;
+  toast('Підключення до ' + cleanMac + '...', 'wn');
+
+  fetch(EP_CONNECT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mac: cleanMac, name: cleanName })
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (mBtn) mBtn.disabled = false;
+      if (d.status === 'connected') {
+        savedBmsMac = d.mac || cleanMac;
+        savedBmsName = d.name || cleanName;
+        const macEl = document.getElementById('bSavedMac');
+        const nameEl = document.getElementById('bDevName');
+        const manEl = document.getElementById('bManualMac');
+        if (macEl) macEl.textContent = savedBmsMac;
+        if (nameEl) nameEl.textContent = savedBmsName;
+        if (manEl) manEl.value = savedBmsMac;
+        if (lastBleDevices.length) renderBleList(lastBleDevices);
+        toast('✓ Підключено до ' + savedBmsName, 'ok');
+        pollData();
+      } else {
+        toast('Помилка підключення BLE (' + (d.message || d.status || 'failed') + ')', 'er');
+      }
+    })
+    .catch(() => {
+      if (mBtn) mBtn.disabled = false;
+      toast('ESP32 не відповідає', 'er');
+    });
+}
+
+function bleConnectManual() {
+  const inp = document.getElementById('bManualMac');
+  const mac = inp ? inp.value.trim() : '';
+  if (!mac) {
+    toast('Введіть MAC-адресу пристрою', 'er');
+    return;
+  }
+  bleConnect(mac, 'JBD-BMS');
+}
+
+function bleDisconnect() {
+  if (currentRole !== 1) {
+    toast('BLE доступний лише у ролі Ноди батареї', 'wn');
+    return;
+  }
+  toast('Відключення BLE...', 'wn');
+  fetch(EP_DISCONNECT)
+    .then(r => r.json())
+    .then(() => {
+      toast('BLE відключено', 'ok');
+      pollData();
+    })
+    .catch(() => toast('ESP32 не відповідає', 'er'));
+}
+
+function loadAutoPollStatus() {
+  fetch(EP_AUTOPOLL)
+    .then(r => r.json())
+    .then(d => {
+      const cb = document.getElementById('bAutoPoll');
+      if (cb && d.autoPolling !== undefined) cb.checked = !!d.autoPolling;
+    })
+    .catch(() => {});
+}
+
+function toggleAutoPoll(enabled) {
+  fetch(EP_AUTOPOLL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: !!enabled })
+  })
+    .then(r => r.json())
+    .then(d => {
+      const on = !!d.autoPolling;
+      const cb = document.getElementById('bAutoPoll');
+      if (cb) cb.checked = on;
+      toast(on ? '✓ Автоопитування увімкнено' : 'Автоопитування вимкнено', 'ok');
+    })
+    .catch(() => toast('ESP32 не відповідає', 'er'));
+}
+
+function loadBleNetState() {
+  loadAutoPollStatus();
+  fetch(EP_DATA + '?node=' + selectedNode)
+    .then(r => r.json())
+    .then(d => {
+      if (d.role) currentRole = d.role;
+      renderBmsStatus(d);
+    })
+    .catch(() => {});
 }
 
 function otaUpload() {
@@ -1432,7 +1644,12 @@ function renderWifiStatus(d) {
 }
 
 function renderBmsStatus(d) {
-  const ok = d.bmsConnected;
+  const ok = !!d.bmsConnected;
+  const role = d.role || currentRole || 1;
+  currentRole = role;
+  if (d.bmsMac) savedBmsMac = d.bmsMac;
+  if (d.bmsInfo || d.bmsSavedName) savedBmsName = d.bmsInfo || d.bmsSavedName;
+
   const bmsDotEl = document.getElementById('bmsDot');
   if (bmsDotEl) bmsDotEl.className = 'dot' + (ok?' ok':'');
   const bmsChipEl = document.getElementById('bmsChip');
@@ -1442,6 +1659,37 @@ function renderBmsStatus(d) {
   }
   const bmsNameEl = document.getElementById('bmsName');
   if (bmsNameEl) bmsNameEl.textContent = d.bmsInfo || '--';
+
+  const bDot = document.getElementById('bDot');
+  const bTxt = document.getElementById('bTxt');
+  const bChip = document.getElementById('bChip');
+  const bDev = document.getElementById('bDevName');
+  const bMac = document.getElementById('bSavedMac');
+  const bMan = document.getElementById('bManualMac');
+  const bAp = document.getElementById('bAutoPoll');
+  const bHint = document.getElementById('bleRoleHint');
+  const bRoleName = document.getElementById('bleRoleName');
+  const isNode = (role === 1);
+
+  if (bDot) bDot.className = 'dot' + (ok ? ' ok' : '');
+  if (bChip) bChip.className = 'chip' + (ok ? ' ok' : (isNode ? ' er' : ' wn'));
+  if (bTxt) bTxt.textContent = !isNode ? 'лише для ROLE_BMS_NODE' : (ok ? 'підключено' : 'відключено');
+  if (bDev) bDev.textContent = d.bmsInfo || d.bmsSavedName || savedBmsName || '—';
+  if (bMac) bMac.textContent = d.bmsMac || savedBmsMac || '—';
+  if (bAp && d.autoPolling !== undefined) bAp.checked = !!d.autoPolling;
+  if (bMan && !bMan.value && (d.bmsMac || savedBmsMac) && document.activeElement !== bMan) {
+    bMan.value = d.bmsMac || savedBmsMac;
+  }
+  if (bHint) {
+    bHint.style.display = isNode ? 'none' : '';
+    if (bRoleName) bRoleName.textContent = role === 3 ? 'Wi-Fi Хаб (ROLE_WIFI_HUB)' : 'Репітер (ROLE_REPEATER)';
+  }
+  const bScanBtn = document.getElementById('bScanBtn');
+  const bDiscBtn = document.getElementById('bDiscBtn');
+  const bManualBtn = document.getElementById('bManualBtn');
+  if (bScanBtn) bScanBtn.disabled = !isNode;
+  if (bDiscBtn) bDiscBtn.disabled = !isNode;
+  if (bManualBtn) bManualBtn.disabled = !isNode;
 }
 
 function renderFET(fetStatus, displayActive) {
@@ -1603,6 +1851,7 @@ function pollData() {
 document.addEventListener('DOMContentLoaded', () => {
   try {
     loadTunnelConfig();
+    loadAutoPollStatus();
     loadNodes();
     pollData();
     setTimeout(loadHistory, 800);

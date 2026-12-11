@@ -233,6 +233,9 @@ inline void handleData() {
     // ROLE_BMS_NODE local telemetry
     doc["nodeId"] = nodeId;
     doc["nodeName"] = sanitizeJsonString(nodeName);
+    doc["bmsMac"] = sanitizeJsonString(BMS_MAC);
+    doc["bmsSavedName"] = sanitizeJsonString(BMS_NAME);
+    doc["autoPolling"] = autoPolling;
     doc["hubOnline"] = (lastHubHeartbeat > 0) && ((millis() - lastHubHeartbeat) <= NODE_HUB_LOST_MS);
 
     if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
@@ -450,13 +453,21 @@ inline void handleScan() {
     return;
   }
   startBLEScan();
-  StaticJsonDocument<1024> doc;
+  DynamicJsonDocument doc(2048);
   JsonArray devices = doc.createNestedArray("devices");
   for (int i = 0; i < bmsCount; i++) {
-    int pipe = availableBMS[i].indexOf('|');
+    int pipe1 = availableBMS[i].indexOf('|');
+    if (pipe1 < 0) continue;
+    int pipe2 = availableBMS[i].indexOf('|', pipe1 + 1);
     JsonObject d = devices.createNestedObject();
-    d["mac"]  = availableBMS[i].substring(0, pipe);
-    d["name"] = availableBMS[i].substring(pipe + 1);
+    d["mac"]  = availableBMS[i].substring(0, pipe1);
+    if (pipe2 > pipe1) {
+      d["name"] = availableBMS[i].substring(pipe1 + 1, pipe2);
+      d["rssi"] = availableBMS[i].substring(pipe2 + 1).toInt();
+    } else {
+      d["name"] = availableBMS[i].substring(pipe1 + 1);
+      d["rssi"] = -100;
+    }
     yield();
   }
   String response;
@@ -491,13 +502,30 @@ inline void handleConnect() {
     server.send(400, "application/json", "{\"status\":\"not_a_node\"}");
     return;
   }
-  StaticJsonDocument<128> doc;
-  deserializeJson(doc, server.arg("plain"));
-  String mac = doc["mac"];
-  String name = doc["name"];
+  StaticJsonDocument<256> doc;
+  DeserializationError err = deserializeJson(doc, server.arg("plain"));
+  if (err) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid JSON\"}");
+    return;
+  }
+  String mac = doc["mac"] | "";
+  String name = doc["name"] | "";
+  mac.trim();
+  name.trim();
+  if (mac.length() == 0) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"MAC required\"}");
+    return;
+  }
+  if (name.length() == 0) name = "JBD-BMS";
   if (connectToBMS(mac, name)) {
     saveBMSConfig(mac);
-    server.send(200, "application/json", "{\"status\":\"connected\"}");
+    StaticJsonDocument<192> resp;
+    resp["status"] = "connected";
+    resp["mac"] = mac;
+    resp["name"] = name;
+    String res;
+    serializeJson(resp, res);
+    server.send(200, "application/json", res);
   } else {
     server.send(400, "application/json", "{\"status\":\"failed\"}");
   }
@@ -601,10 +629,10 @@ inline void handleAutoPoll() {
   if (server.method() == HTTP_POST) {
     StaticJsonDocument<64> doc;
     deserializeJson(doc, server.arg("plain"));
-    bool enabled = doc["enabled"] | true;
-    server.send(200, "application/json", "{\"status\":\"ok\",\"autoPolling\":" + String(enabled ? "true" : "false") + "}");
+    autoPolling = doc["enabled"] | true;
+    server.send(200, "application/json", "{\"status\":\"ok\",\"autoPolling\":" + String(autoPolling ? "true" : "false") + "}");
   } else {
-    server.send(200, "application/json", "{\"status\":\"ok\",\"autoPolling\":true}");
+    server.send(200, "application/json", "{\"status\":\"ok\",\"autoPolling\":" + String(autoPolling ? "true" : "false") + "}");
   }
 }
 

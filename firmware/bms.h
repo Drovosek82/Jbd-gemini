@@ -74,16 +74,22 @@ class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks {
   void onResult(BLEAdvertisedDevice advertisedDevice) {
     String deviceName = advertisedDevice.getName().c_str();
     String deviceAddress = advertisedDevice.getAddress().toString().c_str();
-    
+    int rssi = advertisedDevice.getRSSI();
+
+    for (int i = 0; i < bmsCount; i++) {
+      if (availableBMS[i].startsWith(deviceAddress + "|")) return;
+    }
+
     String displayName = deviceName.length() > 0 ? deviceName : "Unknown_" + deviceAddress.substring(12);
-    
+
     Serial.print("Знайдено BLE пристрій: ");
     Serial.print(deviceAddress);
     Serial.print(" - ");
-    Serial.println(displayName);
-    
+    Serial.print(displayName);
+    Serial.printf(" (%d dBm)\n", rssi);
+
     if (bmsCount < 20) {
-      availableBMS[bmsCount] = deviceAddress + "|" + displayName;
+      availableBMS[bmsCount] = deviceAddress + "|" + displayName + "|" + String(rssi);
       bmsCount++;
     }
   }
@@ -435,15 +441,17 @@ inline void initBMS() {
 }
 
 inline void startBLEScan() {
-  if (bmsConnected) return;
+  if (bmsConnected) {
+    if (pClient) pClient->disconnect();
+    bmsConnected = false;
+    delay(100);
+  }
   bmsCount = 0;
   isScanning = true;
-  WiFi.disconnect();
-  delay(100);
 
   BLEScan* pBLEScan = BLEDevice::getScan();
   pBLEScan->stop();
-  delay(100);
+  delay(80);
 
   pBLEScan->setAdvertisedDeviceCallbacks(new MyAdvertisedDeviceCallbacks());
   pBLEScan->setActiveScan(true);
@@ -454,8 +462,6 @@ inline void startBLEScan() {
     yield();
   }
   isScanning = false;
-  WiFi.mode(WIFI_AP_STA);
-  delay(100);
 }
 
 inline bool connectToBMS(const String& mac, const String& name) {

@@ -168,8 +168,9 @@ inline const unsigned long HUB_HISTORY_INTERVAL = 30000;     // 30 sec history s
 // WiFi Manager State
 inline bool shouldRestart = false;
 
-// EEPROM Busy Flag for background poll suspension
+// EEPROM Busy Flag & Auto-Poll Toggle
 inline bool isEEPROMBusy = false;
+inline bool autoPolling = true;
 
 // ─── Function Declarations ────────────────────────────────
 // bms.h

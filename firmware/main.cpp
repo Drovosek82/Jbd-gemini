@@ -92,7 +92,7 @@ void loop() {
   // Node BLE polling & ESP-NOW telemetry broadcast
   if (deviceRole == ROLE_BMS_NODE) {
     if (millis() - lastBMSUpdate > BMS_UPDATE_INTERVAL) {
-      if (bmsConnected) {
+      if (bmsConnected && autoPolling) {
         updateBMSData();
       }
       meshBroadcastTelemetry();
