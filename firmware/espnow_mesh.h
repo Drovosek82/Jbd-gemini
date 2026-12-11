@@ -5,7 +5,7 @@
 #include "bms.h"
 #include "wifi_manager.h"
 
-#if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR >= 5
+#if __has_include(<esp_idf_version.h>)
 #include <esp_idf_version.h>
 #endif
 

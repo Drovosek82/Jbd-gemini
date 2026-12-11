@@ -808,8 +808,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-slate-300">
             <div className="bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
-              <span className="text-slate-400 block text-[11px]">Board (Плата):</span>
-              <code className="text-cyan-300 font-bold">ESP32S3 Dev Module</code>
+              <span className="text-slate-400 block text-[11px]">Board &amp; Core (Плата та ядро):</span>
+              <code className="text-cyan-300 font-bold">ESP32S3 Dev Module (esp32 v2.0.17)</code>
             </div>
             <div className="bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
               <span className="text-slate-400 block text-[11px]">Partition Scheme (Схема розділів):</span>
