@@ -86,17 +86,22 @@ public:
     }
 
     // ── Backlight PWM ────────────────────────────────────
-    // Вбудована підтримка — setBrightness(0-255) замість analogWrite!
+    // Підсвітка BLK підключена до 3.3V (GPIO 11 зайнятий під RST).
+    // Ініціалізуємо LEDC канал 0 тільки якщо призначено окремий пін підсвітки (pin_bl >= 0).
     {
       auto cfg = _light.config();
 
-      cfg.pin_bl      = -1;     // GPIO11 → Pin1 LED+ (через резистор 33Ом)
+      cfg.pin_bl      = -1;     // -1 = BLK на 3.3V (GPIO11 використовується як pin_rst)
       cfg.invert      = false;  // HIGH = яскраво (не інвертований)
-      cfg.freq        = 12000;  // 12kHz PWM (вище слуху людини)
-      cfg.pwm_channel = 0;      // LEDC канал (ESP32-S3)
+      cfg.freq        = 5000;   // 5kHz PWM
+      cfg.pwm_channel = 0;      // LEDC канал 0 (ESP32-S3)
 
-      _light.config(cfg);
-      _panel.setLight(&_light);
+      if (cfg.pin_bl >= 0) {
+        ledcSetup(cfg.pwm_channel, cfg.freq, 8);
+        ledcAttachPin(cfg.pin_bl, cfg.pwm_channel);
+        _light.config(cfg);
+        _panel.setLight(&_light);
+      }
     }
 
     setPanel(&_panel);

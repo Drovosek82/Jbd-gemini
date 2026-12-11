@@ -18,10 +18,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { espWebFlasher, isWebSerialSupported, FlashState } from '../lib/espWebFlasher';
-import { langManager, translations } from '../lib/i18n';
+import { translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
+import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
 
 type FlasherTab = 'usb' | 'wifi';
+
+interface Esp32FlashingConsoleProps {
+  onChangeTab?: (tab: string) => void;
+}
 
 const GITHUB_REPO_URL = 'https://github.com/Drovosek82/Jbd-gemini';
 const GITHUB_OTA_APP_BIN_URL =
@@ -34,31 +39,54 @@ function normalizeBoardUrl(rawIp: string): string {
   return `http://${trimmed.replace(/^\/+/, '')}`;
 }
 
-function formatErrorMessage(rawError: string | null, lang: 'uk' | 'en'): string | null {
+interface FormattedError {
+  title: string;
+  tips?: string[];
+}
+
+function formatErrorMessage(rawError: string | null): FormattedError | null {
   if (!rawError) return null;
   const lower = rawError.toLowerCase();
 
   if (lower.includes('notfounderror') || lower.includes('скасовано') || lower.includes('cancelled')) {
-    return lang === 'uk'
-      ? 'Вибір USB-порту скасовано. Натисніть «Прошити» та оберіть порт плати ESP32-S3.'
-      : 'USB port selection was cancelled. Click Flash and select your ESP32-S3 port.';
+    return {
+      title: 'Вибір USB-порту скасовано. Натисніть «Прошити» та оберіть порт плати ESP32-S3.',
+    };
   }
+
+  if (
+    lower.includes('failed to open serial port') ||
+    lower.includes('не вдалося відкрити послідовний порт') ||
+    lower.includes('serialport') ||
+    lower.includes('already open') ||
+    lower.includes('invalidstateerror') ||
+    lower.includes('in use') ||
+    lower.includes('access')
+  ) {
+    return {
+      title: 'Не вдалося відкрити USB-порт плати (0x303a:0x1001).',
+      tips: [
+        'Закрийте програми, які можуть займати COM-порт (Arduino IDE, Монітор порту, PlatformIO, PuTTY або інші вкладки браузера).',
+        'Переведіть ESP32-S3 у режим прошивки вручну: затисніть BOOT, коротко натисніть і відпустіть RESET, відпустіть BOOT — і знову натисніть «Прошити».',
+        'Підключіть плату напряму до USB-порту ПК (без хаба) кабелем із передачею даних. На Linux перевірте права групи dialout.',
+      ],
+    };
+  }
+
   if (lower.includes('failed to connect') || lower.includes('timed out') || lower.includes('sync')) {
-    return lang === 'uk'
-      ? 'Плата не відповідає. Утримуйте кнопку BOOT, натисніть й відпустіть RESET, відпустіть BOOT і спробуйте ще раз.'
-      : 'Board did not respond. Hold BOOT, press and release RESET, release BOOT, and try again.';
+    return {
+      title: 'Плата не відповідає на запит завантажувача.',
+      tips: [
+        'Затисніть кнопку BOOT на ESP32-S3, коротко натисніть і відпустіть RESET, потім відпустіть BOOT і натисніть «Прошити» ще раз.',
+      ],
+    };
   }
-  if (lower.includes('failed to open serial port') || lower.includes('in use') || lower.includes('access')) {
-    return lang === 'uk'
-      ? 'Не вдалося відкрити USB-порт. Закрийте інші програми або вкладки, які можуть використовувати цей порт.'
-      : 'Could not open USB port. Close other apps or browser tabs using the serial port and try again.';
-  }
-  return rawError;
+
+  return { title: rawError };
 }
 
-export const Esp32FlashingConsole: React.FC = () => {
+export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const [activeTab, setActiveTab] = useState<FlasherTab>('usb');
-  const [, setLangTick] = useState(0);
   const [isDark, setIsDark] = useState(themeManager.theme === 'dark');
 
   // Flasher service state
@@ -81,12 +109,10 @@ export const Esp32FlashingConsole: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
 
-  const lang = langManager.lang;
-  const t = translations[lang].flasherPage;
+  const t = translations.uk.flasherPage;
   const webSerialSupported = isWebSerialSupported();
 
   useEffect(() => {
-    const unsubLang = langManager.subscribe(() => setLangTick((v) => v + 1));
     const unsubTheme = themeManager.subscribe(() => setIsDark(themeManager.theme === 'dark'));
     const unsubFlasher = espWebFlasher.subscribe(() => {
       setFlashState({ ...espWebFlasher.state });
@@ -100,7 +126,6 @@ export const Esp32FlashingConsole: React.FC = () => {
     });
 
     return () => {
-      unsubLang();
       unsubTheme();
       unsubFlasher();
     };
@@ -119,8 +144,8 @@ export const Esp32FlashingConsole: React.FC = () => {
   const boardUrl = useMemo(() => normalizeBoardUrl(boardIp), [boardIp]);
 
   const displayedError = useMemo(
-    () => formatErrorMessage(uiError || flashState.error, lang),
-    [uiError, flashState.error, lang]
+    () => formatErrorMessage(uiError || flashState.error),
+    [uiError, flashState.error]
   );
 
   const handleLocalFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -404,7 +429,16 @@ export const Esp32FlashingConsole: React.FC = () => {
                 }`}
               >
                 <AlertTriangle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
-                <p className="text-xs sm:text-sm leading-relaxed">{displayedError}</p>
+                <div className="text-xs sm:text-sm leading-relaxed space-y-1.5">
+                  <p className="font-bold">{displayedError.title}</p>
+                  {displayedError.tips && displayedError.tips.length > 0 && (
+                    <ul className="list-disc pl-4 space-y-1 opacity-95">
+                      {displayedError.tips.map((tip, idx) => (
+                        <li key={idx}>{tip}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -657,6 +691,9 @@ export const Esp32FlashingConsole: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Visual ESP32-S3 + Display Wiring Diagram */}
+      <Esp32DisplayWiringDiagram isDark={isDark} />
 
       {/* Page Footer */}
       <div className="pt-2 flex justify-center">

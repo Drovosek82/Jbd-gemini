@@ -262,7 +262,7 @@ inline void loadMeshConfig() {
   p.end();
   selectedHubNode = 1;
   Serial.printf("[Mesh] Role=%d NodeID=%d Name=%s Channel=%d\n",
-                deviceRole, nodeId, nodeName.c_str(), hubChannel);
+                deviceRole, nodeId, safeCStr(nodeName.c_str(), "Battery"), hubChannel);
 }
 
 inline bool saveMeshConfig(uint8_t role, uint8_t id, const String& name, uint8_t channel) {
@@ -342,30 +342,56 @@ inline void stopLocalWebAndAP() {
 
 // ─── PSRAM Allocation for Hub ─────────────────────────────
 inline void initHubPSRAM() {
-  if (hubNodes != nullptr && hubHistory != nullptr) return;
-
   size_t nodesSize = sizeof(HubNodeState) * MESH_MAX_NODES;
   size_t histSize  = sizeof(HubNodeHistory) * MESH_MAX_NODES;
 
-  if (psramFound()) {
-    hubNodes   = (HubNodeState*)ps_malloc(nodesSize);
-    hubHistory = (HubNodeHistory*)ps_malloc(histSize);
-    Serial.printf("[Hub] Allocated %u bytes in PSRAM for 10 nodes & history\n", (unsigned)(nodesSize + histSize));
-  } else {
-    hubNodes   = (HubNodeState*)malloc(nodesSize);
-    hubHistory = (HubNodeHistory*)malloc(histSize);
-    Serial.println("[Hub] PSRAM not found, fallback to heap allocation");
-  }
+  if (hubNodes == nullptr) {
+    bool usedPsram = false;
+    if (psramFound()) {
+      hubNodes = (HubNodeState*)ps_malloc(nodesSize);
+      if (hubNodes != nullptr) {
+        memset(hubNodes, 0, nodesSize);
+        usedPsram = true;
+      }
+    }
+    if (hubNodes == nullptr) {
+      hubNodes = (HubNodeState*)calloc(MESH_MAX_NODES, sizeof(HubNodeState));
+      if (hubNodes != nullptr) {
+        Serial.printf("[Hub] hubNodes allocated on heap fallback (%u bytes)\n", (unsigned)nodesSize);
+      } else {
+        Serial.println("[Hub] ERROR: Failed to allocate hubNodes!");
+      }
+    } else if (usedPsram) {
+      Serial.printf("[Hub] hubNodes allocated in PSRAM (%u bytes)\n", (unsigned)nodesSize);
+    }
 
-  if (hubNodes) {
-    memset(hubNodes, 0, nodesSize);
-    for (int i = 0; i < MESH_MAX_NODES; i++) {
-      hubNodes[i].nodeId = i + 1;
-      snprintf(hubNodes[i].name, sizeof(hubNodes[i].name), "Node-%d", i + 1);
+    if (hubNodes != nullptr) {
+      for (int i = 0; i < MESH_MAX_NODES; i++) {
+        hubNodes[i].nodeId = i + 1;
+        snprintf(hubNodes[i].name, sizeof(hubNodes[i].name), "Node-%d", i + 1);
+      }
     }
   }
-  if (hubHistory) {
-    memset(hubHistory, 0, histSize);
+
+  if (hubHistory == nullptr) {
+    bool usedPsram = false;
+    if (psramFound()) {
+      hubHistory = (HubNodeHistory*)ps_malloc(histSize);
+      if (hubHistory != nullptr) {
+        memset(hubHistory, 0, histSize);
+        usedPsram = true;
+      }
+    }
+    if (hubHistory == nullptr) {
+      hubHistory = (HubNodeHistory*)calloc(MESH_MAX_NODES, sizeof(HubNodeHistory));
+      if (hubHistory != nullptr) {
+        Serial.printf("[Hub] hubHistory allocated on heap fallback (%u bytes)\n", (unsigned)histSize);
+      } else {
+        Serial.println("[Hub] ERROR: Failed to allocate hubHistory!");
+      }
+    } else if (usedPsram) {
+      Serial.printf("[Hub] hubHistory allocated in PSRAM (%u bytes)\n", (unsigned)histSize);
+    }
   }
 }
 
@@ -589,8 +615,10 @@ inline void meshBroadcastTelemetry() {
       info.temperatures_dC[i] = (int16_t)round(bmsData.temperatures[i] * 10.0f);
     }
     String effectiveName = nodeName.length() > 0 ? nodeName : (BMS_NAME.length() > 0 ? BMS_NAME : ("Node-" + String(nodeId)));
-    strncpy(info.nodeName, effectiveName.c_str(), sizeof(info.nodeName) - 1);
-    strncpy(info.prodDate, bmsData.productionDate.c_str(), sizeof(info.prodDate) - 1);
+    strncpy(info.nodeName, safeCStr(effectiveName.c_str(), "Node"), sizeof(info.nodeName) - 1);
+    info.nodeName[sizeof(info.nodeName) - 1] = '\0';
+    strncpy(info.prodDate, safeCStr(bmsData.productionDate.c_str(), ""), sizeof(info.prodDate) - 1);
+    info.prodDate[sizeof(info.prodDate) - 1] = '\0';
 
     cellCnt = bmsData.cellCount;
     for (int i = 0; i < cellCnt && i < 24; i++) {
@@ -630,6 +658,10 @@ inline void processPendingNodeCommand() {
 
   uint8_t localBuf[250];
   size_t len = pendingNodeCmdLen;
+  if (len < sizeof(MeshHeader) || len > sizeof(localBuf)) {
+    pendingNodeCmdReady = false;
+    return;
+  }
   memcpy(localBuf, pendingNodeCmdBuf, len);
   pendingNodeCmdReady = false;
 
@@ -852,8 +884,8 @@ inline void startTunnelIfConfigured() {
 
 #if HAS_ESP_TUNNEL
   Serial.printf("[Tunnel] Starting ESPTunnel: domain=%s device=%s\n",
-                tunnelDomain.c_str(), tunnelDevice.c_str());
-  startPrivateTunnel(tunnelDomain.c_str(), tunnelDevice.c_str(), tunnelSecret.c_str());
+                safeCStr(tunnelDomain.c_str(), ""), safeCStr(tunnelDevice.c_str(), ""));
+  startPrivateTunnel(safeCStr(tunnelDomain.c_str(), ""), safeCStr(tunnelDevice.c_str(), ""), safeCStr(tunnelSecret.c_str(), ""));
   tunnelStarted = true;
 #else
   Serial.println("[Tunnel] ESPTunnel.h not installed (add https://github.com/bahr1k/esp-arduino-tunnel)");
@@ -976,9 +1008,11 @@ inline void handleMesh() {
     }
 
     // Mirror currently selected node into global bmsData for Hub TFT display
-    if (hubNodes && selectedHubNode >= 1 && selectedHubNode <= MESH_MAX_NODES) {
+    if (hubNodes != nullptr && selectedHubNode >= 1 && selectedHubNode <= MESH_MAX_NODES) {
       uint8_t idx = selectedHubNode - 1;
       HubNodeState& st = hubNodes[idx];
+      st.name[sizeof(st.name) - 1] = '\0';
+      st.prodDate[sizeof(st.prodDate) - 1] = '\0';
       if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         bmsConnected = isHubNodeOnline(idx) && st.bmsConnected;
         BMS_NAME = String(st.name);

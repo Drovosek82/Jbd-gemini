@@ -66,33 +66,36 @@ inline void handleApiNodes() {
   int onlineCnt = 0;
   JsonArray arr = doc.createNestedArray("nodes");
 
-  if (deviceRole == ROLE_WIFI_HUB && hubNodes != nullptr) {
-    unsigned long now = millis();
-    for (int i = 0; i < MESH_MAX_NODES; i++) {
-      HubNodeState& st = hubNodes[i];
-      bool online = isHubNodeOnline(i);
-      float pwr = st.totalVoltage * st.current;
-      if (online) {
-        onlineCnt++;
-        if (st.bmsConnected) {
-          totalPower += pwr;
-          totalCap += st.capacityTotal;
-          remCap += st.capacityRemaining;
+  if (deviceRole == ROLE_WIFI_HUB) {
+    if (hubNodes != nullptr) {
+      unsigned long now = millis();
+      for (int i = 0; i < MESH_MAX_NODES; i++) {
+        HubNodeState& st = hubNodes[i];
+        st.name[sizeof(st.name) - 1] = '\0';
+        bool online = isHubNodeOnline(i);
+        float pwr = st.totalVoltage * st.current;
+        if (online) {
+          onlineCnt++;
+          if (st.bmsConnected) {
+            totalPower += pwr;
+            totalCap += st.capacityTotal;
+            remCap += st.capacityRemaining;
+          }
         }
-      }
 
-      JsonObject o = arr.createNestedObject();
-      o["id"] = i + 1;
-      o["name"] = sanitizeJsonString(String(st.name));
-      o["online"] = online;
-      o["bmsConnected"] = online && st.bmsConnected;
-      o["lastSeenSec"] = st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL;
-      o["voltage"] = st.totalVoltage;
-      o["current"] = st.current;
-      o["soc"] = st.soc;
-      o["power"] = pwr;
-      o["capacityRemaining"] = st.capacityRemaining;
-      o["capacityTotal"] = st.capacityTotal;
+        JsonObject o = arr.createNestedObject();
+        o["id"] = i + 1;
+        o["name"] = sanitizeJsonString(String(st.name));
+        o["online"] = online;
+        o["bmsConnected"] = online && st.bmsConnected;
+        o["lastSeenSec"] = st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL;
+        o["voltage"] = st.totalVoltage;
+        o["current"] = st.current;
+        o["soc"] = st.soc;
+        o["power"] = pwr;
+        o["capacityRemaining"] = st.capacityRemaining;
+        o["capacityTotal"] = st.capacityTotal;
+      }
     }
   } else {
     // ROLE_BMS_NODE single-node view
@@ -141,45 +144,72 @@ inline void handleData() {
   doc["displayActive"] = displayActive;
   doc["displayDetected"] = displayDetected;
 
-  if (deviceRole == ROLE_WIFI_HUB && hubNodes != nullptr) {
+  if (deviceRole == ROLE_WIFI_HUB) {
     int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
     if (n < 1 || n > MESH_MAX_NODES) n = 1;
     selectedHubNode = (uint8_t)n;
-    HubNodeState& st = hubNodes[n - 1];
-    bool nodeOnline = isHubNodeOnline(n - 1);
-    bool bmsOk = nodeOnline && st.bmsConnected;
 
-    doc["nodeId"] = n;
-    doc["nodeName"] = sanitizeJsonString(String(st.name));
-    doc["nodeOnline"] = nodeOnline;
-    doc["lastSeenSec"] = st.hasData ? (unsigned long)((millis() - st.lastSeenMs) / 1000UL) : 999999UL;
-    doc["bmsConnected"] = bmsOk;
-    doc["bmsInfo"] = bmsOk ? sanitizeJsonString(String(st.name)) : (nodeOnline ? String("Node offline BMS") : String(""));
+    if (hubNodes == nullptr) {
+      doc["nodeId"] = n;
+      doc["nodeName"] = "Node-" + String(n);
+      doc["nodeOnline"] = false;
+      doc["lastSeenSec"] = 999999UL;
+      doc["bmsConnected"] = false;
+      doc["bmsInfo"] = "";
+      doc["voltage"] = 0.0f;
+      doc["current"] = 0.0f;
+      doc["soc"] = 0;
+      doc["capacity"] = 0.0f;
+      doc["totalCapacity"] = 0.0f;
+      doc["cellCount"] = 0;
+      doc["fetStatus"] = 0;
+      doc["cycleCount"] = 0;
+      doc["tempSensorCount"] = 0;
+      doc["balanceStatus"] = 0;
+      doc["balanceStatusHigh"] = 0;
+      doc["protectionStatus"] = 0;
+      doc["protectionDecoded"] = "NODE OFFLINE";
+      doc["softwareVersion"] = "0";
+      doc["productionDate"] = "";
+    } else {
+      HubNodeState& st = hubNodes[n - 1];
+      st.name[sizeof(st.name) - 1] = '\0';
+      st.prodDate[sizeof(st.prodDate) - 1] = '\0';
+      bool nodeOnline = isHubNodeOnline(n - 1);
+      bool bmsOk = nodeOnline && st.bmsConnected;
 
-    doc["voltage"] = bmsOk ? st.totalVoltage : 0.0f;
-    doc["current"] = bmsOk ? st.current : 0.0f;
-    doc["soc"] = bmsOk ? st.soc : 0;
-    doc["capacity"] = bmsOk ? st.capacityRemaining : 0.0f;
-    doc["totalCapacity"] = bmsOk ? st.capacityTotal : 0.0f;
-    doc["cellCount"] = bmsOk ? st.cellCount : 0;
-    doc["fetStatus"] = bmsOk ? st.fetStatus : 0;
-    doc["cycleCount"] = bmsOk ? st.cycleCount : 0;
-    doc["tempSensorCount"] = bmsOk ? st.tempSensorCount : 0;
-    doc["balanceStatus"] = bmsOk ? st.balanceStatus : 0;
-    doc["balanceStatusHigh"] = bmsOk ? st.balanceStatusHigh : 0;
-    doc["protectionStatus"] = bmsOk ? st.protectionStatus : 0;
-    doc["protectionDecoded"] = bmsOk ? sanitizeJsonString(decodeProtectionState(st.protectionStatus))
-                                     : (nodeOnline ? String("BMS DISCONNECTED") : String("NODE OFFLINE"));
-    doc["softwareVersion"] = String(st.softwareVersion);
-    doc["productionDate"] = sanitizeJsonString(String(st.prodDate));
+      doc["nodeId"] = n;
+      doc["nodeName"] = sanitizeJsonString(String(st.name));
+      doc["nodeOnline"] = nodeOnline;
+      doc["lastSeenSec"] = st.hasData ? (unsigned long)((millis() - st.lastSeenMs) / 1000UL) : 999999UL;
+      doc["bmsConnected"] = bmsOk;
+      doc["bmsInfo"] = bmsOk ? sanitizeJsonString(String(st.name)) : (nodeOnline ? String("Node offline BMS") : String(""));
 
-    if (bmsOk && st.tempSensorCount > 0) {
-      JsonArray temps = doc.createNestedArray("temperatures");
-      for (uint8_t i = 0; i < st.tempSensorCount && i < 6; i++) temps.add(st.temperatures[i]);
-    }
-    if (bmsOk && st.cellCount > 0) {
-      JsonArray cells = doc.createNestedArray("cellVoltages");
-      for (uint8_t i = 0; i < st.cellCount && i < 24; i++) cells.add(st.cellVoltages[i]);
+      doc["voltage"] = bmsOk ? st.totalVoltage : 0.0f;
+      doc["current"] = bmsOk ? st.current : 0.0f;
+      doc["soc"] = bmsOk ? st.soc : 0;
+      doc["capacity"] = bmsOk ? st.capacityRemaining : 0.0f;
+      doc["totalCapacity"] = bmsOk ? st.capacityTotal : 0.0f;
+      doc["cellCount"] = bmsOk ? st.cellCount : 0;
+      doc["fetStatus"] = bmsOk ? st.fetStatus : 0;
+      doc["cycleCount"] = bmsOk ? st.cycleCount : 0;
+      doc["tempSensorCount"] = bmsOk ? st.tempSensorCount : 0;
+      doc["balanceStatus"] = bmsOk ? st.balanceStatus : 0;
+      doc["balanceStatusHigh"] = bmsOk ? st.balanceStatusHigh : 0;
+      doc["protectionStatus"] = bmsOk ? st.protectionStatus : 0;
+      doc["protectionDecoded"] = bmsOk ? sanitizeJsonString(decodeProtectionState(st.protectionStatus))
+                                       : (nodeOnline ? String("BMS DISCONNECTED") : String("NODE OFFLINE"));
+      doc["softwareVersion"] = String(st.softwareVersion);
+      doc["productionDate"] = sanitizeJsonString(String(st.prodDate));
+
+      if (bmsOk && st.tempSensorCount > 0) {
+        JsonArray temps = doc.createNestedArray("temperatures");
+        for (uint8_t i = 0; i < st.tempSensorCount && i < 6; i++) temps.add(st.temperatures[i]);
+      }
+      if (bmsOk && st.cellCount > 0) {
+        JsonArray cells = doc.createNestedArray("cellVoltages");
+        for (uint8_t i = 0; i < st.cellCount && i < 24; i++) cells.add(st.cellVoltages[i]);
+      }
     }
   } else if (deviceRole == ROLE_REPEATER) {
     doc["nodeId"] = 0;
@@ -620,12 +650,12 @@ inline void handleUpdateUpload() {
       otaErrorMsg = "";
       otaFullSize = server.header("Content-Length").toInt();
       Serial.printf("[OTA] Start: %s (Content-Length=%u)\n",
-                    upload.filename.c_str(), (unsigned)otaFullSize);
+                    safeCStr(upload.filename.c_str(), "firmware.bin"), (unsigned)otaFullSize);
       otaUpdateStart();
       if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
         otaErrorMsg = Update.errorString();
         Update.abort();
-        Serial.printf("[OTA] Begin failed: %s\n", otaErrorMsg.c_str());
+        Serial.printf("[OTA] Begin failed: %s\n", safeCStr(otaErrorMsg.c_str(), "unknown"));
       } else {
         otaInProgress = true;
       }
@@ -637,7 +667,7 @@ inline void handleUpdateUpload() {
         otaErrorMsg = Update.errorString();
         Update.abort();
         otaInProgress = false;
-        Serial.printf("[OTA] Write failed: %s\n", otaErrorMsg.c_str());
+        Serial.printf("[OTA] Write failed: %s\n", safeCStr(otaErrorMsg.c_str(), "unknown"));
         break;
       }
       if (otaFullSize > 0) {
@@ -657,7 +687,7 @@ inline void handleUpdateUpload() {
       } else {
         otaErrorMsg = Update.errorString();
         Update.abort();
-        Serial.printf("[OTA] End failed: %s\n", otaErrorMsg.c_str());
+        Serial.printf("[OTA] End failed: %s\n", safeCStr(otaErrorMsg.c_str(), "unknown"));
       }
       otaInProgress = false;
       break;

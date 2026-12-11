@@ -63,13 +63,32 @@ class EspWebFlasherService {
     this.notify();
   }
 
+  private translateEsptoolText(text: string): string {
+    return text
+      .replace(/^Serial port /g, 'Послідовний порт ')
+      .replace(/^Connecting\.\.\./g, 'Підключення...')
+      .replace(/^Detecting chip type\.\.\. /g, 'Визначення чипа... ')
+      .replace(/^Chip is /g, 'Чип: ')
+      .replace(/^Features: /g, 'Можливості: ')
+      .replace(/^Crystal is /g, 'Кварц: ')
+      .replace(/^MAC: /g, 'MAC: ')
+      .replace(/^Uploading stub\.\.\./g, 'Завантаження флешера...')
+      .replace(/^Running stub\.\.\./g, 'Запуск флешера...')
+      .replace(/^Stub running\.\.\./g, 'Флешер запущено...')
+      .replace(/^Changing baud rate to /g, 'Зміна швидкості на ')
+      .replace(/^Changed\./g, 'Швидкість змінено.')
+      .replace(/^Configuring flash size\.\.\./g, 'Налаштування розміру флеш-пам’яті...')
+      .replace(/^Flash will be erased from /g, 'Очищення флеш-пам’яті: ')
+      .replace(/^Hard resetting via RTS pin\.\.\./g, 'Перезавантаження плати (RTS)...');
+  }
+
   public appendLog(msg: string) {
     const clean = msg.replace(/\r/g, '');
     if (!clean) return;
     const lines = clean.split('\n');
     for (const line of lines) {
       if (line.length > 0) {
-        this.logs.push(line);
+        this.logs.push(this.translateEsptoolText(line));
       }
     }
     if (this.logs.length > 500) {
@@ -85,10 +104,11 @@ class EspWebFlasherService {
       this.appendLog(clean);
       return;
     }
+    const translated = this.translateEsptoolText(clean);
     if (this.logs.length === 0) {
-      this.logs.push(clean);
+      this.logs.push(translated);
     } else {
-      this.logs[this.logs.length - 1] += clean;
+      this.logs[this.logs.length - 1] += translated;
     }
     this.notify();
   }
@@ -239,6 +259,27 @@ class EspWebFlasherService {
     }
   }
 
+  private async ensurePortClosed(port: SerialPort | null): Promise<void> {
+    if (!port) return;
+    if (port.readable || port.writable) {
+      try {
+        if (port.readable?.locked) {
+          const reader = port.readable.getReader();
+          await reader.cancel();
+          reader.releaseLock();
+        }
+      } catch {
+        // ignore reader unlock errors
+      }
+      try {
+        await port.close();
+      } catch {
+        // ignore close errors
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+
   /**
    * Connect to ESP32-S3 via Web Serial API and flash binary using esptool-js
    */
@@ -299,17 +340,47 @@ class EspWebFlasherService {
         }
       }
 
-      transport = new Transport(port, false);
+      await this.ensurePortClosed(port);
 
-      const esploader = new ESPLoader({
-        transport,
-        baudrate,
-        terminal,
-        debugLogging: false,
-      });
+      let esploader: ESPLoader;
+      let chipName: string;
 
-      this.appendLog('[ESPLoader] Підключення до завантажувача ESP32...');
-      const chipName = await esploader.main('default_reset');
+      try {
+        transport = new Transport(port, false);
+        esploader = new ESPLoader({
+          transport,
+          baudrate,
+          terminal,
+          debugLogging: false,
+        });
+
+        this.appendLog('[ESPLoader] Підключення до завантажувача ESP32...');
+        chipName = await esploader.main('default_reset');
+      } catch (firstErr: any) {
+        const firstMsg = (firstErr?.message || String(firstErr)).toLowerCase();
+        const isTransientOpenError =
+          firstMsg.includes('failed to open serial port') ||
+          firstMsg.includes('already open') ||
+          firstMsg.includes('invalidstateerror');
+
+        if (!isTransientOpenError) {
+          throw firstErr;
+        }
+
+        this.appendLog('[WebSerial] Повторна спроба відкрити порт через 500 мс...');
+        await this.ensurePortClosed(port);
+        await new Promise((resolve) => setTimeout(resolve, 450));
+
+        transport = new Transport(port, false);
+        esploader = new ESPLoader({
+          transport,
+          baudrate,
+          terminal,
+          debugLogging: false,
+        });
+        chipName = await esploader.main('default_reset');
+      }
+
       this.state.chipName = chipName;
       this.notify();
 
@@ -362,7 +433,7 @@ class EspWebFlasherService {
       this.state.status = 'resetting';
       this.state.percent = 100;
       this.notify();
-      this.appendLog('[ESPLoader] Прошивку записано! Виконуємо Hard Reset...');
+      this.appendLog('[ESPLoader] Прошивку записано! Виконуємо перезавантаження...');
 
       try {
         await esploader.after('hard_reset', false);
@@ -372,21 +443,32 @@ class EspWebFlasherService {
       }
 
       this.state.status = 'done';
-      this.appendLog('[OK] ✅ Прошивку успішно завершено! Можна відключати або відкривати веб-інтерфейс плати.');
+      this.appendLog('[OK] ✅ Прошивку успішно завершено! Можна переходити до Кроку 3.');
       this.notify();
       return true;
     } catch (err: any) {
       const msg = err?.message || String(err);
+      const lower = msg.toLowerCase();
       this.state.status = 'error';
       this.state.error = msg;
-      this.appendLog(`[ERROR] ❌ ${msg}`);
+      this.appendLog(`[ПОМИЛКА] ❌ ${msg}`);
+
       if (
-        msg.includes('Failed to connect') ||
-        msg.includes('Timed out') ||
-        msg.includes('sync')
+        lower.includes('failed to open serial port') ||
+        lower.includes('serialport') ||
+        lower.includes('access') ||
+        lower.includes('in use')
       ) {
         this.appendLog(
-          '[TIP] Для ESP32-S3 Super Mini: затисніть кнопку BOOT, натисніть RESET (RST), потім відпустіть BOOT і спробуйте ще раз.'
+          '[ПІДКАЗКА] Порт зайнятий або плата перезавантажується: 1) Закрийте Arduino IDE, монітор порту чи інші вкладки з цим портом. 2) Переведіть ESP32-S3 у режим прошивки вручну: затисніть BOOT → натисніть і відпустіть RESET → відпустіть BOOT → знову натисніть «Прошити». 3) Якщо ви на Linux, додайте права: sudo usermod -aG dialout $USER.'
+        );
+      } else if (
+        lower.includes('failed to connect') ||
+        lower.includes('timed out') ||
+        lower.includes('sync')
+      ) {
+        this.appendLog(
+          '[ПІДКАЗКА] Для ESP32-S3 Super Mini: затисніть кнопку BOOT, натисніть і відпустіть RESET, потім відпустіть BOOT і спробуйте ще раз.'
         );
       }
       this.notify();

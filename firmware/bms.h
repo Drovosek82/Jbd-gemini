@@ -424,7 +424,7 @@ inline bool exitFactoryModeWithoutSave() {
 // ──────────────────────────────────────────────────────────────────
 
 inline void initBMS() {
-  memset(&bmsData, 0, sizeof(bmsData));
+  resetBMSData();
   BLEDevice::init("BMS-Controller");
   
   Preferences prefs;

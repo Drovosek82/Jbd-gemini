@@ -75,10 +75,12 @@ static inline uint16_t _tempColor(float t) {
 }
 
 static void _beginSlice() {
+  if (!_sprOk) return;
   _spr.fillRect(0, 0, SCRW, SPRITE_H, COLOR_BG);
 }
 
 static void _pushSlice(uint8_t sliceIdx) {
+  if (!_sprOk) return;
   _spr.pushSprite(0, sliceIdx * SPRITE_H);
 }
 
@@ -117,8 +119,9 @@ static void _renderNodeDashboard() {
     _spr.setFont(&fonts::efontCN_12);
     _spr.setTextColor(COLOR_ACC, COLOR_CARD);
     _spr.setTextDatum(ML_DATUM);
-    char hdrBuf[32];
-    snprintf(hdrBuf, sizeof(hdrBuf), "ВУЗОЛ #%d • %s", nodeId, nodeName.c_str());
+    char hdrBuf[64];
+    String nStr = nodeName.length() > 0 ? nodeName : String("Node");
+    snprintf(hdrBuf, sizeof(hdrBuf), "ВУЗОЛ #%d • %s", nodeId, safeCStr(nStr.c_str(), "Node"));
     _spr.drawString(hdrBuf, 6, 10);
 
     // WiFi & BLE dots
@@ -210,7 +213,7 @@ static void _renderNodeDashboard() {
 
     _spr.setTextDatum(BR_DATUM);
     _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
-    char dBuf[32];
+    char dBuf[48];
     snprintf(dBuf, sizeof(dBuf), "ΔV: %dmV • Циклів: %d", deltaMv, bmsData.cycleCount);
     _spr.drawString(dBuf, SCRW - 14, 71);
   }
@@ -269,7 +272,7 @@ static void _renderNodeDashboard() {
       _spr.drawString("✓ Захист: НОРМА (OK)", 14, 71);
     } else {
       _spr.setTextColor(COLOR_RED, COLOR_CARD);
-      char psBuf[32];
+      char psBuf[40];
       snprintf(psBuf, sizeof(psBuf), "! УВАГА: ЗАХИСТ 0x%04X", ps);
       _spr.drawString(psBuf, 14, 71);
     }
@@ -352,7 +355,7 @@ static void _renderNodeCells() {
       _spr.setFont(&fonts::efontCN_12);
       _spr.setTextColor(COLOR_ACC, COLOR_CARD);
       _spr.setTextDatum(ML_DATUM);
-      char hBuf[32];
+      char hBuf[48];
       snprintf(hBuf, sizeof(hBuf), "КОМІРКИ БАТАРЕЇ (%dS)", n);
       _spr.drawString(hBuf, 8, 10);
 
@@ -443,12 +446,14 @@ static void _renderNodeStatus() {
       _spr.drawString("WI-FI ЗВ'ЯЗОК", 14, 28);
 
       _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
-      char wfBuf[36];
-      snprintf(wfBuf, sizeof(wfBuf), "STA: %s", wifiConnected ? WiFi.localIP().toString().c_str() : "Відключено");
+      String staIpStr = wifiConnected ? WiFi.localIP().toString() : String("Відключено");
+      char wfBuf[48];
+      snprintf(wfBuf, sizeof(wfBuf), "STA: %s", safeCStr(staIpStr.c_str(), "Відключено"));
       _spr.drawString(wfBuf, 14, 43);
 
-      char apBuf[36];
-      snprintf(apBuf, sizeof(apBuf), "AP:  %s", WiFi.softAPIP().toString().c_str());
+      String apIpStr = WiFi.softAPIP().toString();
+      char apBuf[40];
+      snprintf(apBuf, sizeof(apBuf), "AP:  %s", safeCStr(apIpStr.c_str(), "192.168.4.1"));
       _spr.drawString(apBuf, 14, 58);
     } else if (s == 1) {
       // Card 2: BLE BMS Status
@@ -463,12 +468,12 @@ static void _renderNodeStatus() {
       _spr.drawString(bmsConnected ? "✓ ПІДКЛЮЧЕНО" : "✗ ВІДКЛЮЧЕНО (ПОШУК...)", 14, 24);
 
       _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
-      char macBuf[32];
-      snprintf(macBuf, sizeof(macBuf), "MAC: %s", BMS_MAC.length() > 0 ? BMS_MAC.c_str() : "00:00:00:00:00:00");
+      char macBuf[40];
+      snprintf(macBuf, sizeof(macBuf), "MAC: %s", BMS_MAC.length() > 0 ? safeCStr(BMS_MAC.c_str(), "00:00:00:00:00:00") : "00:00:00:00:00:00");
       _spr.drawString(macBuf, 14, 41);
 
-      char infBuf[32];
-      snprintf(infBuf, sizeof(infBuf), "Дата: %s", bmsData.productionDate.length() > 0 ? bmsData.productionDate.c_str() : "—");
+      char infBuf[40];
+      snprintf(infBuf, sizeof(infBuf), "Дата: %s", bmsData.productionDate.length() > 0 ? safeCStr(bmsData.productionDate.c_str(), "—") : "—");
       _spr.drawString(infBuf, 14, 58);
     } else if (s == 2) {
       // Card 3: Mesh Node & Channel
@@ -480,12 +485,12 @@ static void _renderNodeStatus() {
       _spr.drawString("РОЗПОДІЛЕНА МЕРЕЖА ESP-NOW", 14, 7);
 
       _spr.setTextColor(COLOR_ACC, COLOR_CARD);
-      char rBuf[32];
+      char rBuf[48];
       snprintf(rBuf, sizeof(rBuf), "Роль: Вузол #%d (ROLE_BMS_NODE)", nodeId);
       _spr.drawString(rBuf, 14, 24);
 
       _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
-      char chBuf[32];
+      char chBuf[40];
       snprintf(chBuf, sizeof(chBuf), "Канал: ch%d • TTL: 3", hubChannel);
       _spr.drawString(chBuf, 14, 41);
 
@@ -528,13 +533,15 @@ static void _renderHubOverview() {
   float totNomAh = 0;
   uint8_t onlineCnt = 0;
 
-  for (uint8_t i = 0; i < MESH_MAX_NODES; i++) {
-    if (isHubNodeOnline(i)) {
-      onlineCnt++;
-      totCurr += hubNodes[i].current;
-      totPwr  += (hubNodes[i].totalVoltage * hubNodes[i].current);
-      totRemAh += hubNodes[i].capacityRemaining;
-      totNomAh += (hubNodes[i].capacityTotal > 0 ? hubNodes[i].capacityTotal : 100.0f);
+  if (hubNodes != nullptr) {
+    for (uint8_t i = 0; i < MESH_MAX_NODES; i++) {
+      if (isHubNodeOnline(i)) {
+        onlineCnt++;
+        totCurr += hubNodes[i].current;
+        totPwr  += (hubNodes[i].totalVoltage * hubNodes[i].current);
+        totRemAh += hubNodes[i].capacityRemaining;
+        totNomAh += (hubNodes[i].capacityTotal > 0 ? hubNodes[i].capacityTotal : 100.0f);
+      }
     }
   }
 
@@ -577,7 +584,7 @@ static void _renderHubOverview() {
     _spr.setFont(&fonts::efontCN_12);
     _spr.setTextDatum(TR_DATUM);
     _spr.setTextColor(COLOR_GREEN, COLOR_CARD);
-    char onlBuf[20];
+    char onlBuf[32];
     snprintf(onlBuf, sizeof(onlBuf), "%d / 10 ОНЛАЙН", onlineCnt);
     _spr.drawString(onlBuf, SCRW - 14, 28);
 
@@ -719,7 +726,7 @@ static void _renderHubOverview() {
 
     _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
     _spr.setTextDatum(TR_DATUM);
-    char capBuf[32];
+    char capBuf[40];
     snprintf(capBuf, sizeof(capBuf), "%.0f / %.0f Ah", totRemAh, totNomAh);
     _spr.drawString(capBuf, SCRW - 14, 8);
 
@@ -732,7 +739,7 @@ static void _renderHubOverview() {
     _spr.setFont(&fonts::efontCN_12);
     _spr.setTextDatum(BL_DATUM);
     _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
-    char kwhBuf[24];
+    char kwhBuf[36];
     snprintf(kwhBuf, sizeof(kwhBuf), "~%.1f кВт·год", (totRemAh * 51.2f) / 1000.0f);
     _spr.drawString(kwhBuf, 14, 52);
 
@@ -746,10 +753,10 @@ static void _renderHubOverview() {
 
 // Page 1: Hub Selected Node Detail
 static void _renderHubNodeDetail() {
+  if (selectedHubNode < 1 || selectedHubNode > MESH_MAX_NODES) selectedHubNode = 1;
   uint8_t nIdx = selectedHubNode - 1;
-  if (nIdx >= MESH_MAX_NODES) nIdx = 0;
-  HubNodeState& st = hubNodes[nIdx];
-  bool onl = isHubNodeOnline(nIdx);
+  const HubNodeState* st = (hubNodes != nullptr) ? &hubNodes[nIdx] : nullptr;
+  bool onl = (st != nullptr) && isHubNodeOnline(nIdx);
 
   for (uint8_t s = 0; s < 4; s++) {
     _beginSlice();
@@ -761,8 +768,9 @@ static void _renderHubNodeDetail() {
       _spr.setFont(&fonts::efontCN_12);
       _spr.setTextColor(COLOR_ACC, COLOR_CARD);
       _spr.setTextDatum(ML_DATUM);
-      char hBuf[32];
-      snprintf(hBuf, sizeof(hBuf), "БАТАРЕЯ #%d: %s", selectedHubNode, onl ? st.name : "ОФЛАЙН");
+      const char* nLabel = (onl && st && st->name[0] != '\0') ? st->name : "ОФЛАЙН";
+      char hBuf[56];
+      snprintf(hBuf, sizeof(hBuf), "БАТАРЕЯ #%d: %s", selectedHubNode, safeCStr(nLabel, "ОФЛАЙН"));
       _spr.drawString(hBuf, 8, 10);
 
       _spr.setTextDatum(MR_DATUM);
@@ -773,19 +781,19 @@ static void _renderHubNodeDetail() {
       _spr.fillRoundRect(6, 24, SCRW - 12, 52, 6, COLOR_CARD);
       _spr.drawRoundRect(6, 24, SCRW - 12, 52, 6, COLOR_BORDER);
 
-      if (onl) {
+      if (onl && st) {
         _spr.setFont(&fonts::Font4);
-        _spr.setTextColor(_socColor(st.soc), COLOR_CARD);
+        _spr.setTextColor(_socColor(st->soc), COLOR_CARD);
         _spr.setTextDatum(ML_DATUM);
         char socBuf[8];
-        snprintf(socBuf, sizeof(socBuf), "%d%%", st.soc);
+        snprintf(socBuf, sizeof(socBuf), "%d%%", st->soc);
         _spr.drawString(socBuf, 14, 50);
 
         _spr.setFont(&fonts::Font4);
         _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
         _spr.setTextDatum(MR_DATUM);
         char vBuf[12];
-        snprintf(vBuf, sizeof(vBuf), "%.2f V", st.totalVoltage);
+        snprintf(vBuf, sizeof(vBuf), "%.2f V", st->totalVoltage);
         _spr.drawString(vBuf, SCRW - 14, 50);
       } else {
         _spr.setFont(&fonts::efontCN_12);
@@ -797,29 +805,29 @@ static void _renderHubNodeDetail() {
       _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
       _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
 
-      if (onl) {
+      if (onl && st) {
         _spr.setFont(&fonts::efontCN_12);
         _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
         _spr.setTextDatum(TL_DATUM);
         _spr.drawString("СТРУМ ТА ПОТУЖНІСТЬ", 14, 8);
 
         _spr.setFont(&fonts::Font4);
-        _spr.setTextColor(st.current > 0.15f ? COLOR_GREEN : st.current < -0.15f ? COLOR_YELLOW : COLOR_TEXT, COLOR_CARD);
+        _spr.setTextColor(st->current > 0.15f ? COLOR_GREEN : st->current < -0.15f ? COLOR_YELLOW : COLOR_TEXT, COLOR_CARD);
         char aBuf[12];
-        snprintf(aBuf, sizeof(aBuf), "%+.1f A", st.current);
+        snprintf(aBuf, sizeof(aBuf), "%+.1f A", st->current);
         _spr.drawString(aBuf, 14, 25);
 
         _spr.setTextDatum(TR_DATUM);
         _spr.setTextColor(COLOR_ACC, COLOR_CARD);
         char pBuf[12];
-        snprintf(pBuf, sizeof(pBuf), "%d W", (int)fabsf(st.totalVoltage * st.current));
+        snprintf(pBuf, sizeof(pBuf), "%d W", (int)fabsf(st->totalVoltage * st->current));
         _spr.drawString(pBuf, SCRW - 14, 25);
 
         _spr.setFont(&fonts::efontCN_12);
         _spr.setTextDatum(BL_DATUM);
         _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
-        char ahBuf[28];
-        snprintf(ahBuf, sizeof(ahBuf), "Залишок: %.1f / %.0f Ah", st.capacityRemaining, st.capacityTotal);
+        char ahBuf[40];
+        snprintf(ahBuf, sizeof(ahBuf), "Залишок: %.1f / %.0f Ah", st->capacityRemaining, st->capacityTotal);
         _spr.drawString(ahBuf, 14, 71);
       } else {
         _spr.setFont(&fonts::efontCN_12);
@@ -831,25 +839,25 @@ static void _renderHubNodeDetail() {
       _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
       _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
 
-      if (onl) {
+      if (onl && st) {
         _spr.setFont(&fonts::efontCN_12);
         _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
         _spr.setTextDatum(TL_DATUM);
         _spr.drawString("ТЕМПЕРАТУРИ ТА ЗАХИСТ", 14, 8);
 
-        _spr.setTextColor(_tempColor(st.temperatures[0]), COLOR_CARD);
-        char tStr[24];
-        snprintf(tStr, sizeof(tStr), "T1:%.0f° T2:%.0f°", st.temperatures[0], st.temperatures[1]);
+        _spr.setTextColor(_tempColor(st->temperatures[0]), COLOR_CARD);
+        char tStr[28];
+        snprintf(tStr, sizeof(tStr), "T1:%.0f° T2:%.0f°", st->temperatures[0], st->temperatures[1]);
         _spr.drawString(tStr, 14, 28);
 
-        uint16_t ps = st.protectionStatus;
+        uint16_t ps = st->protectionStatus;
         _spr.setTextDatum(BL_DATUM);
         if (ps == 0) {
           _spr.setTextColor(COLOR_GREEN, COLOR_CARD);
           _spr.drawString("✓ Стан захисту: НОРМА", 14, 71);
         } else {
           _spr.setTextColor(COLOR_RED, COLOR_CARD);
-          char psBuf[32];
+          char psBuf[48];
           snprintf(psBuf, sizeof(psBuf), "! ЗАХИСТ: АВАРІЯ 0x%04X", ps);
           _spr.drawString(psBuf, 14, 71);
         }
@@ -902,12 +910,14 @@ static void _renderHubStatus() {
       _spr.drawString("WI-FI ПІДКЛЮЧЕННЯ", 14, 28);
 
       _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
-      char wBuf[36];
-      snprintf(wBuf, sizeof(wBuf), "IP: %s (%d dBm)", wifiConnected ? WiFi.localIP().toString().c_str() : "Немає", WiFi.RSSI());
+      String staIpStr = wifiConnected ? WiFi.localIP().toString() : String("Немає");
+      char wBuf[48];
+      snprintf(wBuf, sizeof(wBuf), "IP: %s (%d dBm)", safeCStr(staIpStr.c_str(), "Немає"), WiFi.RSSI());
       _spr.drawString(wBuf, 14, 43);
 
-      char apBuf[36];
-      snprintf(apBuf, sizeof(apBuf), "AP: %s (ch%d)", WiFi.softAPIP().toString().c_str(), hubChannel);
+      String apIpStr = WiFi.softAPIP().toString();
+      char apBuf[40];
+      snprintf(apBuf, sizeof(apBuf), "AP: %s (ch%d)", safeCStr(apIpStr.c_str(), "192.168.4.1"), hubChannel);
       _spr.drawString(apBuf, 14, 58);
     } else if (s == 1) {
       _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
@@ -921,15 +931,15 @@ static void _renderHubStatus() {
       _spr.drawString(tunnelStarted ? "✓ АКТИВНИЙ (ONLINE)" : tunnelEnabled ? "⏳ З'ЄДНАННЯ..." : "✗ ВИМКНЕНО", 14, 24);
 
       _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
-      char srvBuf[36];
+      char srvBuf[48];
       String srv = tunnelDomain.length() > 0 ? tunnelDomain : String("(не вказано)");
       if (srv.length() > 22) srv = srv.substring(0, 19) + "...";
-      snprintf(srvBuf, sizeof(srvBuf), "Домен: %s", srv.c_str());
+      snprintf(srvBuf, sizeof(srvBuf), "Домен: %s", safeCStr(srv.c_str(), "(не вказано)"));
       _spr.drawString(srvBuf, 14, 41);
 
-      char devBuf[36];
+      char devBuf[48];
       String dev = tunnelDevice.length() > 0 ? tunnelDevice : String("(auto)");
-      snprintf(devBuf, sizeof(devBuf), "Пристрій: %s", dev.c_str());
+      snprintf(devBuf, sizeof(devBuf), "Пристрій: %s", safeCStr(dev.c_str(), "(auto)"));
       _spr.drawString(devBuf, 14, 58);
     } else if (s == 2) {
       _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
@@ -940,19 +950,21 @@ static void _renderHubStatus() {
       _spr.drawString("ESP-NOW МЕРЕЖА ТА PSRAM", 14, 7);
 
       uint8_t onl = 0;
-      for (uint8_t i = 0; i < MESH_MAX_NODES; i++) if (isHubNodeOnline(i)) onl++;
+      if (hubNodes != nullptr) {
+        for (uint8_t i = 0; i < MESH_MAX_NODES; i++) if (isHubNodeOnline(i)) onl++;
+      }
 
       _spr.setTextColor(COLOR_ACC, COLOR_CARD);
-      char mBuf[32];
+      char mBuf[44];
       snprintf(mBuf, sizeof(mBuf), "Батарей онлайн: %d з 10", onl);
       _spr.drawString(mBuf, 14, 24);
 
       _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
-      char psBuf[36];
+      char psBuf[44];
       snprintf(psBuf, sizeof(psBuf), "PSRAM Вільна: %d KB", (int)(ESP.getFreePsram() / 1024));
       _spr.drawString(psBuf, 14, 41);
 
-      char hstBuf[36];
+      char hstBuf[56];
       snprintf(hstBuf, sizeof(hstBuf), "Історія: %d точок (6 год @ 30с)", HUB_HISTORY_CAP);
       _spr.drawString(hstBuf, 14, 58);
     } else if (s == 3) {
@@ -1002,12 +1014,13 @@ static void _renderRepeaterScreen() {
       _spr.drawString("РЕЖИМ РЕТРАНСЛЯТОРА", 14, 28);
 
       _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
-      char chBuf[32];
+      char chBuf[40];
       snprintf(chBuf, sizeof(chBuf), "Канал ESP-NOW: ch%d", hubChannel);
       _spr.drawString(chBuf, 14, 43);
 
-      char apBuf[32];
-      snprintf(apBuf, sizeof(apBuf), "AP: %s", WiFi.softAPIP().toString().c_str());
+      String apIpStr = WiFi.softAPIP().toString();
+      char apBuf[40];
+      snprintf(apBuf, sizeof(apBuf), "AP: %s", safeCStr(apIpStr.c_str(), "192.168.4.1"));
       _spr.drawString(apBuf, 14, 58);
     } else if (s == 1) {
       _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
@@ -1027,7 +1040,7 @@ static void _renderRepeaterScreen() {
       _spr.setFont(&fonts::efontCN_12);
       _spr.setTextDatum(BL_DATUM);
       _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
-      char dedupBuf[36];
+      char dedupBuf[48];
       snprintf(dedupBuf, sizeof(dedupBuf), "Фільтр дублів (48): %u", repeaterDedupCount);
       _spr.drawString(dedupBuf, 14, 71);
     } else if (s == 2) {
@@ -1140,7 +1153,7 @@ inline bool initDisplay() {
 }
 
 inline void handleDisplay() {
-  if (!_inited || !displayDetected || !displayActive) return;
+  if (!_inited || !displayDetected || !displayActive || !_sprOk) return;
 
   uint32_t now = millis();
 
@@ -1203,11 +1216,13 @@ inline void selectHubNode(uint8_t id) {
 
 inline void setDisplayBrightness(uint8_t brt) {
   _brt = brt;
+  if (!_inited || !displayDetected) return;
   _tft.setBrightness(brt);
 }
 
 inline void setDisplayPower(bool on) {
   displayActive = on;
+  if (!_inited || !displayDetected) return;
   _tft.setBrightness(on ? _brt : 0);
   if (!on) _tft.fillScreen(COLOR_BG);
 }

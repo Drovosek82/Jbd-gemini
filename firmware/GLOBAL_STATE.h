@@ -57,6 +57,10 @@ struct BMSData {
   String hardwareVersion;
 };
 
+inline const char* safeCStr(const char* s, const char* fallback = "") {
+  return s ? s : fallback;
+}
+
 // BLE Configuration (inline definitions)
 inline const BLEUUID SERVICE_UUID("0000ff00-0000-1000-8000-00805f9b34fb");
 inline const BLEUUID CHAR_TX_UUID("0000ff01-0000-1000-8000-00805f9b34fb");
@@ -112,6 +116,26 @@ inline String BMS_NAME = "";
 inline uint8_t bmsResponse[512];
 inline size_t bmsResponseLength = 0;
 inline bool newDataReceived = false;
+
+inline void resetBMSData() {
+  bmsData.totalVoltage = 0.0f;
+  bmsData.current = 0.0f;
+  bmsData.capacityRemaining = 0.0f;
+  bmsData.capacityTotal = 0.0f;
+  bmsData.cycleCount = 0;
+  bmsData.soc = 0;
+  bmsData.cellCount = 0;
+  memset(bmsData.cellVoltages, 0, sizeof(bmsData.cellVoltages));
+  memset(bmsData.temperatures, 0, sizeof(bmsData.temperatures));
+  bmsData.balanceStatus = 0;
+  bmsData.balanceStatusHigh = 0;
+  bmsData.protectionStatus = 0;
+  bmsData.fetStatus = 0;
+  bmsData.softwareVersion = 0;
+  bmsData.tempSensorCount = 0;
+  bmsData.productionDate = "";
+  bmsData.hardwareVersion = "";
+}
 inline String availableBMS[20];
 inline int bmsCount = 0;
 inline bool isScanning = false;

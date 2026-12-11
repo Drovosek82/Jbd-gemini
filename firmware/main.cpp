@@ -34,7 +34,7 @@ void setup() {
     Serial.println("[Main] Крок 1: Ініціалізація BLE (ROLE_BMS_NODE)...");
     initBMS();
   } else {
-    memset(&bmsData, 0, sizeof(bmsData));
+    resetBMSData();
     Serial.printf("[Main] Крок 1: BLE пропущено (Role=%d)\n", deviceRole);
   }
 
@@ -43,7 +43,9 @@ void setup() {
   initWiFiManager();
 
   // Initialize PSRAM for Hub 10-node buffer & history
-  psramInit();
+  if (!psramInit()) {
+    Serial.println("[Main] PSRAM недоступна або не виявлена (використано звичайну пам'ять)");
+  }
 
   // Initialize ESP-NOW Mesh & Hub PSRAM buffers
   Serial.println("[Main] Крок 3: Ініціалізація ESP-NOW Mesh...");
