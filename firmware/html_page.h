@@ -169,6 +169,18 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
   <div class="tab"    onclick="gNav('tunnel',this)">🌐 Тунель та Мережа</div>
   <div class="tab"    onclick="gNav('eeprom',this)">⚙ EEPROM</div>
 </nav>
+<script>
+function gNav(id, el) {
+  var pgs = document.querySelectorAll('.pg');
+  for (var i = 0; i < pgs.length; i++) pgs[i].classList.remove('on');
+  var tabs = document.querySelectorAll('.tab');
+  for (var j = 0; j < tabs.length; j++) tabs[j].classList.remove('on');
+  var pg = document.getElementById('pg-' + id);
+  if (pg) pg.classList.add('on');
+  if (el && el.classList) el.classList.add('on');
+  if (id === 'net' && typeof loadBleNetState === 'function') loadBleNetState();
+}
+</script>
 
 <!-- ═══════════════════════════════════════════ -->
 <!--  PAGE 1 — DASHBOARD                         -->
@@ -858,14 +870,16 @@ const EP_UPDATE = '/update';
 function gNav(id, el) {
   document.querySelectorAll('.pg').forEach(p => p.classList.remove('on'));
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('on'));
-  document.getElementById('pg-' + id).classList.add('on');
-  el.classList.add('on');
-  if (id === 'net') loadBleNetState();
+  const pg = document.getElementById('pg-' + id);
+  if (pg) pg.classList.add('on');
+  if (el && el.classList) el.classList.add('on');
+  if (id === 'net' && typeof loadBleNetState === 'function') loadBleNetState();
 }
 
 let _tt;
 function toast(msg, type = 'ok') {
   const el = document.getElementById('toast');
+  if (!el) return;
   el.textContent = msg;
   el.className = 'toast show ' + type;
   clearTimeout(_tt);
@@ -887,8 +901,12 @@ const FLAGS = [
   { bit:11, k:'afe_err',  l:'bit11 — Помилка AFE/IC'         },
   { bit:12, k:'sw_lock',  l:'bit12 — Software lock MOS'      },
 ];
-document.getElementById('flagGrid').innerHTML =
-  FLAGS.map(f => `<div class="flag" id="fl_${f.k}"><div class="fdot"></div>${f.l}</div>`).join('');
+function initFlagGrid() {
+  const fg = document.getElementById('flagGrid');
+  if (!fg || fg.children.length) return;
+  fg.innerHTML = FLAGS.map(f => `<div class="flag" id="fl_${f.k}"><div class="fdot"></div>${f.l}</div>`).join('');
+}
+initFlagGrid();
 
 let selectedNode = 1;
 let currentRole = 1;
@@ -1046,6 +1064,14 @@ function saveTunnelConfig() {
     .catch(() => toast('ESP32 не відповідає', 'er'));
 }
 
+let lastWifiNets = [];
+
+function onWifiItemClick(idx) {
+  const net = lastWifiNets[idx];
+  const el = document.getElementById('wSsid');
+  if (el && net) el.value = net.ssid || '';
+}
+
 function wifiScan() {
   const btn = document.getElementById('wScanBtn');
   if (btn) btn.disabled = true;
@@ -1055,13 +1081,14 @@ function wifiScan() {
     .then(d => {
       if (btn) btn.disabled = false;
       const list = document.getElementById('wList');
-      const nets = d.networks || [];
-      if (!nets.length) {
+      if (!list) return;
+      lastWifiNets = d.networks || [];
+      if (!lastWifiNets.length) {
         list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mut);font-size:11px">Мереж не знайдено</div>';
         return;
       }
-      list.innerHTML = nets.map(n => `<div class="witem" onclick="document.getElementById('wSsid').value='${(n.ssid||'').replace(/'/g,"\\'")}'">
-        <div><div class="wssid">${n.ssid}</div><div class="wmeta">${n.open ? 'Відкрита' : 'Захищена'}</div></div>
+      list.innerHTML = lastWifiNets.map((n, idx) => `<div class="witem" onclick="onWifiItemClick(${idx})">
+        <div><div class="wssid">${escHtml(n.ssid || '')}</div><div class="wmeta">${n.open ? 'Відкрита' : 'Захищена'}</div></div>
         <div class="chip">${n.rssi} dBm</div>
       </div>`).join('');
     })
@@ -1776,15 +1803,16 @@ function renderFlags(protectionStatus) {
 }
 
 function renderEspSystem(d) {
-  if (d.espUptime !== undefined) document.getElementById('espUptime').innerText = d.espUptime;
-  if (d.espCpuFreq !== undefined) document.getElementById('espCpuFreq').innerText = d.espCpuFreq + " MHz";
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+  if (d.espUptime !== undefined) setTxt('espUptime', d.espUptime);
+  if (d.espCpuFreq !== undefined) setTxt('espCpuFreq', d.espCpuFreq + ' MHz');
   if (d.espHeap !== undefined && d.espTotalHeap !== undefined) {
-    document.getElementById('espHeap').innerText = (d.espTotalHeap - d.espHeap) + " / " + d.espTotalHeap + " байт";
+    setTxt('espHeap', (d.espTotalHeap - d.espHeap) + ' / ' + d.espTotalHeap + ' байт');
   }
   if (d.espTotalPsram !== undefined && d.espFreePsram !== undefined && d.espTotalPsram > 0) {
-    document.getElementById('espPsram').innerText = Math.round((d.espTotalPsram - d.espFreePsram)/1024) + " / " + Math.round(d.espTotalPsram/1024) + " КБ";
+    setTxt('espPsram', Math.round((d.espTotalPsram - d.espFreePsram)/1024) + ' / ' + Math.round(d.espTotalPsram/1024) + ' КБ');
   } else {
-    document.getElementById('espPsram').innerText = "Немає";
+    setTxt('espPsram', 'Немає');
   }
 }
 
@@ -1850,6 +1878,7 @@ function pollData() {
 
 document.addEventListener('DOMContentLoaded', () => {
   try {
+    initFlagGrid();
     loadTunnelConfig();
     loadAutoPollStatus();
     loadNodes();

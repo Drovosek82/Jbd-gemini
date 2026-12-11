@@ -17,10 +17,45 @@ inline void sendCorsHeaders() {
   server.sendHeader("Access-Control-Allow-Headers", "Content-Type, X-Hub-Secret, Authorization");
 }
 
-// ─── handleRoot — serve web interface from PROGMEM ────────
+// ─── handleRoot — serve web interface from PROGMEM reliably ─
 inline void handleRoot() {
   markWebActivity();
-  server.send_P(200, "text/html", HTML_PAGE);
+  const size_t totalLen = strlen_P(HTML_PAGE);
+  server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  server.setContentLength(totalLen);
+  server.send(200, "text/html", "");
+
+  WiFiClient client = server.client();
+  if (!client || !client.connected()) return;
+  client.setNoDelay(true);
+
+  uint8_t buf[1436];
+  size_t offset = 0;
+  unsigned long lastProgress = millis();
+  while (offset < totalLen && client.connected()) {
+    size_t chunkLen = totalLen - offset;
+    if (chunkLen > sizeof(buf)) chunkLen = sizeof(buf);
+    memcpy_P(buf, HTML_PAGE + offset, chunkLen);
+
+    size_t sentChunk = 0;
+    while (sentChunk < chunkLen && client.connected()) {
+      size_t w = client.write(buf + sentChunk, chunkLen - sentChunk);
+      if (w > 0) {
+        sentChunk += w;
+        lastProgress = millis();
+      } else {
+        if (millis() - lastProgress > 8000) {
+          Serial.printf("[Web] handleRoot write timeout at %u/%u\n",
+                        (unsigned)(offset + sentChunk), (unsigned)totalLen);
+          return;
+        }
+        delay(2);
+      }
+      yield();
+    }
+    offset += sentChunk;
+    yield();
+  }
 }
 
 // ─── sanitizeJsonString ───────────────────────────────────
