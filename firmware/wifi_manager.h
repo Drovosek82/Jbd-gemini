@@ -42,7 +42,7 @@ inline void resetBMSConfig() {
   BMS_MAC = "";
 }
 
-// ─── WiFi STA Config (used by ROLE_WIFI_HUB) ──────────────
+// ─── WiFi STA Config (shared across all roles via NVS) ────
 inline void loadWiFiConfig() {
   if (!preferences.begin("bms_app", true)) {
     wifiSSID = "";
@@ -52,31 +52,54 @@ inline void loadWiFiConfig() {
   }
   wifiSSID = preferences.getString("ssid", "");
   wifiPassword = preferences.getString("pass", "");
+  wifiSSID.trim();
   wifiConfigured = wifiSSID.length() > 0;
   preferences.end();
+
+  if (wifiConfigured) {
+    Serial.printf("[Config] Знайдено збережений Wi-Fi STA: %s\n", safeCStr(wifiSSID.c_str(), ""));
+  }
 }
 
 inline bool saveWiFiConfig(const String& ssid, const String& password) {
-  preferences.begin("bms_app", false);
-  bool success = preferences.putString("ssid", ssid);
-  success &= preferences.putString("pass", password);
+  String cleanSsid = ssid;
+  cleanSsid.trim();
+  if (cleanSsid.length() == 0) return false;
+
+  if (!preferences.begin("bms_app", false)) {
+    Serial.println("[Config] Помилка відкриття NVS (bms_app) для запису Wi-Fi");
+    return false;
+  }
+
+  size_t writtenSsid = preferences.putString("ssid", cleanSsid);
+  bool success = (writtenSsid == cleanSsid.length());
+
+  if (password.length() > 0) {
+    size_t writtenPass = preferences.putString("pass", password);
+    success &= (writtenPass == password.length());
+  } else {
+    preferences.remove("pass");
+  }
   preferences.end();
   delay(50);
 
   if (success) {
-    wifiSSID = ssid;
+    wifiSSID = cleanSsid;
     wifiPassword = password;
-    wifiConfigured = ssid.length() > 0;
+    wifiConfigured = true;
+    Serial.printf("[Config] Збережено Wi-Fi STA: %s\n", safeCStr(wifiSSID.c_str(), ""));
     return true;
   }
+  Serial.println("[Config] Помилка збереження Wi-Fi в NVS");
   return false;
 }
 
 inline void resetWiFiConfig() {
-  preferences.begin("bms_app", false);
-  preferences.remove("ssid");
-  preferences.remove("pass");
-  preferences.end();
+  if (preferences.begin("bms_app", false)) {
+    preferences.remove("ssid");
+    preferences.remove("pass");
+    preferences.end();
+  }
   wifiSSID = "";
   wifiPassword = "";
   wifiConfigured = false;
@@ -90,40 +113,6 @@ inline String getRoleAPName() {
   return "JBD-Node-" + String(nodeId);
 }
 
-// ─── STA Connection (Hub only) ────────────────────────────
-inline bool startSTAConnection() {
-  if (deviceRole != ROLE_WIFI_HUB) return false;
-  if (!wifiConfigured || wifiSSID.length() == 0) return false;
-
-  Serial.printf("[WiFi] Підключення Hub до роутера %s...\n", wifiSSID.c_str());
-  WiFi.disconnect(false);
-  delay(50);
-  WiFi.begin(wifiSSID.c_str(), wifiPassword.c_str());
-  wifiConnectStartTime = millis();
-  return true;
-}
-
-inline bool checkSTAConnection() {
-  if (deviceRole != ROLE_WIFI_HUB) return false;
-  wl_status_t status = WiFi.status();
-  if (status == WL_CONNECTED) {
-    if (!wifiConnected) {
-      wifiConnected = true;
-      localIP = WiFi.localIP();
-      uint8_t ch = WiFi.channel();
-      if (ch >= 1 && ch <= 13) hubChannel = ch;
-      Serial.printf("[WiFi] Hub підключено! IP: %s (ch=%d)\n", localIP.toString().c_str(), hubChannel);
-    }
-    return true;
-  } else {
-    if (wifiConnected) {
-      wifiConnected = false;
-      Serial.printf("[WiFi] Втрачено STA, статус: %d\n", status);
-    }
-    return false;
-  }
-}
-
 // ─── AP Mode Management (locked to hubChannel) ────────────
 inline bool initAPMode() {
   String apSSID = getRoleAPName();
@@ -135,7 +124,7 @@ inline bool initAPMode() {
   if (success) {
     softApActive = true;
     Serial.printf("[WiFi] AP '%s' запущено на каналі %d (IP: %s)\n",
-                  apSSID.c_str(), ch, WiFi.softAPIP().toString().c_str());
+                  safeCStr(apSSID.c_str(), "JBD"), ch, WiFi.softAPIP().toString().c_str());
   } else {
     Serial.println("[WiFi] Помилка запуску AP");
   }
@@ -148,12 +137,68 @@ inline void stopAPMode() {
   if (deviceRole != ROLE_WIFI_HUB) {
     WiFi.mode(WIFI_STA);
   }
-  esp_wifi_set_channel(hubChannel, WIFI_SECOND_CHAN_NONE);
+  if (!wifiConnected) {
+    esp_wifi_set_channel(hubChannel, WIFI_SECOND_CHAN_NONE);
+  }
 }
 
-// ─── Periodic WiFi Manager (Hub STA reconnect) ────────────
+// ─── STA Connection (Hub & BMS Node) ─────────────────────
+inline bool startSTAConnection() {
+  if (deviceRole != ROLE_WIFI_HUB && deviceRole != ROLE_BMS_NODE) return false;
+  if (!wifiConfigured || wifiSSID.length() == 0) return false;
+
+  if (softApActive || deviceRole == ROLE_WIFI_HUB) {
+    if (WiFi.getMode() != WIFI_AP_STA) {
+      WiFi.mode(WIFI_AP_STA);
+    }
+  } else if (WiFi.getMode() != WIFI_AP_STA && WiFi.getMode() != WIFI_STA) {
+    WiFi.mode(WIFI_AP_STA);
+  }
+
+  Serial.printf("[WiFi] Підключення до STA: %s...\n", safeCStr(wifiSSID.c_str(), ""));
+  WiFi.disconnect(false);
+  delay(50);
+  WiFi.begin(wifiSSID.c_str(), wifiPassword.c_str());
+  wifiConnectStartTime = millis();
+  return true;
+}
+
+inline bool checkSTAConnection() {
+  if (deviceRole != ROLE_WIFI_HUB && deviceRole != ROLE_BMS_NODE) return false;
+  wl_status_t status = WiFi.status();
+  if (status == WL_CONNECTED) {
+    uint8_t ch = WiFi.channel();
+    bool channelChanged = (ch >= 1 && ch <= 13 && ch != hubChannel);
+    if (channelChanged) {
+      hubChannel = ch;
+      Serial.printf("[WiFi] Оновлено канал під роутер STA: ch=%d\n", hubChannel);
+      if (softApActive) {
+        Serial.printf("[WiFi] Перезапуск SoftAP на каналі %d...\n", hubChannel);
+        WiFi.softAPdisconnect(false);
+        delay(20);
+        initAPMode();
+      }
+    }
+
+    if (!wifiConnected) {
+      wifiConnected = true;
+      localIP = WiFi.localIP();
+      if (ch >= 1 && ch <= 13) hubChannel = ch;
+      Serial.printf("[WiFi] STA підключено! IP: %s (ch=%d)\n", localIP.toString().c_str(), hubChannel);
+    }
+    return true;
+  } else {
+    if (wifiConnected) {
+      wifiConnected = false;
+      Serial.printf("[WiFi] Втрачено STA, статус: %d\n", status);
+    }
+    return false;
+  }
+}
+
+// ─── Periodic WiFi Manager (Hub & BMS Node STA reconnect) ─
 inline void handleWiFiManager() {
-  if (deviceRole != ROLE_WIFI_HUB) return;
+  if (deviceRole != ROLE_WIFI_HUB && deviceRole != ROLE_BMS_NODE) return;
 
   static unsigned long lastCheck = 0;
   static unsigned long lastSTAAttempt = 0;
@@ -164,7 +209,8 @@ inline void handleWiFiManager() {
     checkSTAConnection();
 
     if (wifiConfigured && !wifiConnected && !staConnecting) {
-      if (millis() - lastSTAAttempt > 20000) {
+      if ((wifiConnectStartTime == 0 || (millis() - wifiConnectStartTime > 20000)) &&
+          (millis() - lastSTAAttempt > 20000)) {
         if (startSTAConnection()) {
           staConnecting = true;
           lastSTAAttempt = millis();
@@ -188,7 +234,8 @@ inline void initWiFiManager() {
   WiFi.mode(WIFI_AP_STA);
   initAPMode();
 
-  if (deviceRole == ROLE_WIFI_HUB && wifiConfigured) {
+  if (wifiConfigured && wifiSSID.length() > 0 &&
+      (deviceRole == ROLE_WIFI_HUB || deviceRole == ROLE_BMS_NODE)) {
     startSTAConnection();
   }
 }

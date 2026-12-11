@@ -334,7 +334,9 @@ inline void stopLocalWebAndAP() {
   if (!webServerActive && !softApActive) return;
   server.stop();
   stopAPMode();
-  esp_wifi_set_channel(hubChannel, WIFI_SECOND_CHAN_NONE);
+  if (!wifiConnected) {
+    esp_wifi_set_channel(hubChannel, WIFI_SECOND_CHAN_NONE);
+  }
   webServerActive = false;
   softApActive = false;
   Serial.println("[Power] Local WebServer & SoftAP STOPPED (ESP-NOW + BLE only)");
@@ -460,7 +462,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       MeshHeartbeatPayload hb;
       memcpy(&hb, payload, sizeof(hb));
       lastHubHeartbeat = millis();
-      if (hb.wifiChannel >= 1 && hb.wifiChannel <= 13 && hb.wifiChannel != hubChannel) {
+      if (!wifiConnected && hb.wifiChannel >= 1 && hb.wifiChannel <= 13 && hb.wifiChannel != hubChannel) {
         hubChannel = hb.wifiChannel;
       }
       return;
@@ -558,7 +560,7 @@ inline void initMesh() {
   if (WiFi.status() == WL_CONNECTED) {
     uint8_t ch = WiFi.channel();
     if (ch >= 1 && ch <= 13) hubChannel = ch;
-  } else {
+  } else if (!wifiConfigured) {
     esp_wifi_set_channel(hubChannel, WIFI_SECOND_CHAN_NONE);
   }
 

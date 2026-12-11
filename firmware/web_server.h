@@ -536,9 +536,20 @@ inline void handleWiFiConnect() {
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
 
   StaticJsonDocument<256> doc;
-  deserializeJson(doc, server.arg("plain"));
-  String ssid = doc["ssid"];
-  String password = doc["password"];
+  DeserializationError err = deserializeJson(doc, server.arg("plain"));
+  if (err) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid JSON\"}");
+    return;
+  }
+
+  String ssid = doc["ssid"] | "";
+  String password = doc.containsKey("password") ? (doc["password"] | "") : (doc["pass"] | "");
+  ssid.trim();
+
+  if (ssid.length() == 0) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"SSID is required\"}");
+    return;
+  }
 
   if (saveWiFiConfig(ssid, password)) {
     shouldRestart = true;
@@ -554,9 +565,20 @@ inline void handleSaveWiFi() {
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
 
   StaticJsonDocument<256> doc;
-  deserializeJson(doc, server.arg("plain"));
-  String ssid = doc["ssid"];
-  String password = doc["password"];
+  DeserializationError err = deserializeJson(doc, server.arg("plain"));
+  if (err) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid JSON\"}");
+    return;
+  }
+
+  String ssid = doc["ssid"] | "";
+  String password = doc.containsKey("password") ? (doc["password"] | "") : (doc["pass"] | "");
+  ssid.trim();
+
+  if (ssid.length() == 0) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"SSID is required\"}");
+    return;
+  }
 
   if (saveWiFiConfig(ssid, password)) {
     server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"WiFi saved successfully\"}");

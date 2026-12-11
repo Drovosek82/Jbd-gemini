@@ -38,7 +38,7 @@ void setup() {
     Serial.printf("[Main] Крок 1: BLE пропущено (Role=%d)\n", deviceRole);
   }
 
-  // Initialize WiFi (AP + optional STA on Hub)
+  // Initialize WiFi (AP + optional STA on Hub & Node)
   Serial.println("[Main] Крок 2: Ініціалізація WiFi Manager...");
   initWiFiManager();
 
@@ -73,8 +73,8 @@ void setup() {
 }
 
 void loop() {
-  // Hub WiFi STA connection manager
-  if (deviceRole == ROLE_WIFI_HUB) {
+  // Hub & Node WiFi STA connection manager
+  if (deviceRole == ROLE_WIFI_HUB || deviceRole == ROLE_BMS_NODE) {
     handleWiFiManager();
   }
 
