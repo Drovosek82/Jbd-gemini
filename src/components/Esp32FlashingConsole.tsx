@@ -84,16 +84,19 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
     setBinLoadReleaseUrl(null);
     setBinLoadDirectUrl(null);
     try {
-      const result = await espWebFlasher.loadGitHubReleaseBinary();
+      const result = await espWebFlasher.loadRepoBinary('/firmware/jbd_bms_esp32s3.merged.bin');
       setSelectedBinName(result.name);
       setSelectedBinData(result.data);
       setFlashAddress(0x0); // Merged full image (0x0000)
     } catch (e: any) {
-      setBinLoadError(e?.message || 'Помилка завантаження .bin файлу з GitHub Releases');
+      setBinLoadError(e?.message || 'Помилка завантаження .bin файлу з репозиторію');
       setBinLoadReleaseUrl(
         e?.releaseUrl || 'https://github.com/Drovosek82/Jbd-gemini/releases/tag/firmware-latest'
       );
-      setBinLoadDirectUrl(e?.directUrl || null);
+      setBinLoadDirectUrl(
+        e?.directUrl ||
+          'https://github.com/Drovosek82/Jbd-gemini/releases/download/firmware-latest/jbd_bms_esp32s3.merged.bin'
+      );
     } finally {
       setIsLoadingRepoBin(false);
     }

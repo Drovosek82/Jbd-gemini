@@ -220,15 +220,37 @@ class EspWebFlasherService {
   }
 
   /**
-   * Fetch prebuilt .bin firmware from repository's public/firmware/ directory
+   * Fetch prebuilt merged .bin firmware locally from public/firmware/ (same-origin, no CORS).
+   * Falls back with GitHub Releases links if the binary hasn't been generated yet.
    */
   public async loadRepoBinary(
-    url: string = '/firmware/jbd_bms_esp32s3.bin'
+    url: string = '/firmware/jbd_bms_esp32s3.merged.bin'
   ): Promise<{ name: string; data: Uint8Array }> {
-    const res = await fetch(url, { cache: 'no-store' });
+    const releasePageUrl = 'https://github.com/Drovosek82/Jbd-gemini/releases/tag/firmware-latest';
+    const releaseDirectUrl =
+      'https://github.com/Drovosek82/Jbd-gemini/releases/download/firmware-latest/jbd_bms_esp32s3.merged.bin';
+
+    const makeNotReadyError = (message: string) => {
+      const err = new Error(message) as Error & { releaseUrl?: string; directUrl?: string };
+      err.releaseUrl = releasePageUrl;
+      err.directUrl = releaseDirectUrl;
+      return err;
+    };
+
+    this.appendLog(`[Repo] Завантаження локального образу ${url}...`);
+
+    let res: Response;
+    try {
+      res = await fetch(url, { cache: 'no-store' });
+    } catch {
+      throw makeNotReadyError(
+        `Не вдалося завантажити ${url}. Перевірте з’єднання або завантажте готовий образ із GitHub Releases.`
+      );
+    }
+
     if (!res.ok) {
-      throw new Error(
-        `Готовий файл прошивки (${url}) не знайдено на сервері (HTTP ${res.status}). Завантажте .bin зібраний через GitHub Actions або Arduino IDE.`
+      throw makeNotReadyError(
+        `Локальний файл прошивки (${url}) ще не згенеровано в репозиторії (HTTP ${res.status}). Запустіть GitHub Actions або завантажте .bin із GitHub Releases нижче.`
       );
     }
 
@@ -243,17 +265,19 @@ class EspWebFlasherService {
       headerAscii.startsWith('<!doctype') ||
       headerAscii.startsWith('<html')
     ) {
-      throw new Error(
-        `Файл ${url} ще не додано в public/firmware/. Запустіть GitHub Actions (build-firmware.yml) або виберіть локальний .bin файл.`
+      throw makeNotReadyError(
+        `Файл ${url} ще не згенеровано у public/firmware/. Дочекайтеся завершення GitHub Actions або завантажте .bin із GitHub Releases нижче.`
       );
     }
 
     if (data.length < 1024) {
-      throw new Error(`Файл ${url} пошкоджений або занадто малий (${data.length} байт).`);
+      throw makeNotReadyError(
+        `Файл ${url} пошкоджений або занадто малий (${data.length} байт). Завантажте образ із GitHub Releases нижче.`
+      );
     }
 
-    const name = url.split('/').pop() || 'jbd_bms_esp32s3.bin';
-    this.appendLog(`[Repo] Завантажено ${name} (${(data.length / 1024).toFixed(1)} KB)`);
+    const name = url.split('/').pop() || 'jbd_bms_esp32s3.merged.bin';
+    this.appendLog(`[Repo] ✅ Завантажено ${name} (${(data.length / 1024).toFixed(1)} KB)`);
     return { name, data };
   }
 

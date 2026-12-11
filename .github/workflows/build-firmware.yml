@@ -86,6 +86,16 @@ jobs:
           cp build_output/firmware.ino.bin build_output/jbd_bms_esp32s3.app.bin
           ls -lh build_output/
 
+      - name: Commit Prebuilt Binary to public/firmware
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir -p public/firmware
+          cp build_output/jbd_bms_esp32s3.merged.bin public/firmware/jbd_bms_esp32s3.merged.bin
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/firmware/jbd_bms_esp32s3.merged.bin
+          git diff --staged --quiet || (git commit -m "chore(firmware): update prebuilt merged.bin [skip ci]" && git push)
+
       - name: Upload Firmware Artifact (.bin)
         uses: actions/upload-artifact@v4
         with:
