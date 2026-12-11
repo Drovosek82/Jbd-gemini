@@ -794,7 +794,7 @@ export class BmsBleManager {
     this.notify();
   }
 
-  public updateFromSupabaseRecord(rec: {
+  public updateFromExternalTelemetry(rec: {
     device_name: string;
     total_voltage: number;
     current: number;
@@ -1048,16 +1048,21 @@ export class BmsBleManager {
       return;
     }
 
-    // Mode A: ESP32 Wi-Fi HTTP API
-    if (esp32WifiService.status.state === 'connected' && esp32WifiService.status.activeIp) {
+    // Mode A: ESP32 Wi-Fi HTTP API / ESPTunnel
+    if (esp32WifiService.isConnected()) {
       try {
-        const res = await fetch(`http://${esp32WifiService.status.activeIp}/api/bms/mosfet`, {
+        const baseUrl = esp32WifiService.getBaseUrl();
+        const nodeId = esp32WifiService.selectedNodeId;
+        const res = await fetch(`${baseUrl}/api/bms/mosfet?node=${nodeId}`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...esp32WifiService.getHeaders(),
+          },
           body: JSON.stringify({ mask }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        this.addLog('rx', `HTTP POST /api/bms/mosfet mask=${mask}`, 'MOSFET оновлено через ESP32');
+        this.addLog('rx', `POST /api/bms/mosfet?node=${nodeId} mask=${mask}`, `MOSFET батареї #${nodeId} оновлено через ESP32`);
       } catch (e: any) {
         this.addLog('error', '', `Помилка керування MOSFET через ESP32: ${e.message}`);
       }
@@ -1566,17 +1571,20 @@ export class BmsBleManager {
    * Supports Mode A (ESP32 HTTP GET /api/bms/eeprom) and Mode B (Direct BLE Factory Mode)
    */
   public async readAllEEPROM(): Promise<BmsParameters> {
-    // Mode A: ESP32 Wi-Fi HTTP
-    if (esp32WifiService.status.state === 'connected' && esp32WifiService.status.activeIp) {
-      const ip = esp32WifiService.status.activeIp;
-      this.addLog('tx', `GET http://${ip}/api/bms/eeprom`, 'Зчитування всіх 52 регістрів EEPROM через ESP32');
-      const res = await fetch(`http://${ip}/api/bms/eeprom`);
+    // Mode A: ESP32 Wi-Fi HTTP / ESPTunnel
+    if (esp32WifiService.isConnected()) {
+      const baseUrl = esp32WifiService.getBaseUrl();
+      const nodeId = esp32WifiService.selectedNodeId;
+      this.addLog('tx', `GET ${baseUrl}/api/bms/eeprom?node=${nodeId}`, `Зчитування 52 регістрів EEPROM батареї #${nodeId} через ESP32`);
+      const res = await fetch(`${baseUrl}/api/bms/eeprom?node=${nodeId}`, {
+        headers: esp32WifiService.getHeaders(),
+      });
       const data = await res.json();
       if (!res.ok || data.error) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
       this.mergeRawEepromIntoParameters(data);
-      this.addLog('rx', '200 OK (/api/bms/eeprom)', 'Успішно зчитано 52 регістри EEPROM та лічильники аварій 0xAA');
+      this.addLog('rx', `200 OK (/api/bms/eeprom?node=${nodeId})`, `Успішно зчитано 52 регістри EEPROM та лічильники аварій 0xAA для батареї #${nodeId}`);
       this.notify();
       return this.parameters;
     }
@@ -1856,20 +1864,24 @@ export class BmsBleManager {
       led_timer: newParams.led_timer,
     };
 
-    // Mode A: ESP32 Wi-Fi HTTP
-    if (esp32WifiService.status.state === 'connected' && esp32WifiService.status.activeIp) {
-      const ip = esp32WifiService.status.activeIp;
-      this.addLog('tx', `POST http://${ip}/api/bms/eeprom`, 'Запис 52 регістрів EEPROM через ESP32');
-      const res = await fetch(`http://${ip}/api/bms/eeprom`, {
+    // Mode A: ESP32 Wi-Fi HTTP / ESPTunnel
+    if (esp32WifiService.isConnected()) {
+      const baseUrl = esp32WifiService.getBaseUrl();
+      const nodeId = esp32WifiService.selectedNodeId;
+      this.addLog('tx', `POST ${baseUrl}/api/bms/eeprom?node=${nodeId}`, `Запис 52 регістрів EEPROM батареї #${nodeId} через ESP32`);
+      const res = await fetch(`${baseUrl}/api/bms/eeprom?node=${nodeId}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...esp32WifiService.getHeaders(),
+        },
         body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok || data.error) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      this.addLog('rx', '200 OK (/api/bms/eeprom)', 'Параметри успішно записані в EEPROM через ESP32!');
+      this.addLog('rx', `200 OK (/api/bms/eeprom?node=${nodeId})`, `Параметри успішно записані в EEPROM батареї #${nodeId} через ESP32!`);
       this.notify();
       return;
     }

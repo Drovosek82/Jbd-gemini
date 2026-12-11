@@ -1,4 +1,4 @@
-// GLOBAL_STATE.h - Centralized Global State (Header-only, Local Version)
+// GLOBAL_STATE.h - Centralized Global State (Header-only, ESP-NOW Mesh + Hub)
 #pragma once
 
 #include <Arduino.h>
@@ -8,8 +8,33 @@
 #include <BLEClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+
+// ─── Device Roles ─────────────────────────────────────────
+#define ROLE_BMS_NODE 1
+#define ROLE_REPEATER 2
+#define ROLE_WIFI_HUB 3
+
+#ifndef DEFAULT_DEVICE_ROLE
+#define DEFAULT_DEVICE_ROLE ROLE_BMS_NODE
+#endif
+
+#ifndef BOOT_BUTTON_PIN
+#define BOOT_BUTTON_PIN 0
+#endif
+
+// ─── Mesh Constants ───────────────────────────────────────
+#define MESH_MAGIC        0xAA
+#define MESH_MAX_NODES    10
+#define MESH_MAX_TTL      3
+#define MESH_DEFAULT_CH   6
+#define MESH_EEPROM_REGS  54
+#define MESH_ERROR_CNTS   11
+
+inline WebServer server(80);
 
 // BMS Data Structure
 struct BMSData {
@@ -38,7 +63,7 @@ inline const BLEUUID CHAR_TX_UUID("0000ff01-0000-1000-8000-00805f9b34fb");
 inline const BLEUUID CHAR_RX_UUID("0000ff02-0000-1000-8000-00805f9b34fb");
 
 // WiFi Configuration (inline definitions)
-inline const char* DEFAULT_AP_PREFIX = "BMS_Setup";
+inline const char* DEFAULT_AP_PREFIX = "JBD-BMS";
 inline const char* DEFAULT_AP_PASSWORD = "12345678";
 inline String wifiSSID = "";
 inline String wifiPassword = "";
@@ -46,15 +71,33 @@ inline bool wifiConfigured = false;
 inline bool wifiConnected = false;
 inline IPAddress localIP;
 
+// Mesh & Role Configuration (stored in Preferences)
+inline uint8_t deviceRole = DEFAULT_DEVICE_ROLE;
+inline uint8_t nodeId = 1;                  // 1..10 for ROLE_BMS_NODE
+inline String nodeName = "Battery-1";
+inline uint8_t hubChannel = MESH_DEFAULT_CH; // 1..13
+
+// ESPTunnel Configuration (stored in Preferences, used by ROLE_WIFI_HUB)
+inline String tunnelDomain = "";
+inline String tunnelDevice = "";
+inline String tunnelSecret = "";
+inline bool tunnelEnabled = false;
+inline bool tunnelStarted = false;
+
+// Hybrid Web / AP Auto-Sleep State (Node & Repeater)
+inline bool webServerActive = false;
+inline bool softApActive = false;
+inline unsigned long lastWebActivity = 0;
+inline unsigned long lastHubHeartbeat = 0;
+inline unsigned long repeaterWakeTime = 0;
+inline bool meshInitialized = false;
+inline uint32_t repeaterRelayedCount = 0;
+inline uint32_t repeaterDedupCount = 0;
+inline uint8_t selectedHubNode = 1;
+
 // Display State (inline definitions)
 inline bool displayDetected = false;
 inline bool displayActive = false;
-
-// API Configuration (inline definitions)
-inline String apiServer = "";
-inline String deviceId = "bms_001";
-inline String clientId = "";
-inline String apiKey = "";
 
 // BLE Objects (inline definitions)
 inline BLEClient* pClient = nullptr;
@@ -77,9 +120,8 @@ inline bool isScanning = false;
 inline uint8_t bleRxBuffer[64];
 inline uint8_t bleRxLen = 0;
 
-// Mutex for protecting BMS data access
+// Mutex for protecting BMS & Mesh data access
 inline SemaphoreHandle_t bmsDataMutex = nullptr;
-
 
 // Timing Variables (inline definitions)
 inline unsigned long lastBMSUpdate = 0;
@@ -89,21 +131,24 @@ inline unsigned long wifiConnectStartTime = 0;
 inline unsigned long lastReconnectAttempt = 0;
 
 // Constants (inline definitions)
-inline const unsigned long BMS_UPDATE_INTERVAL = 5000;  // Збільшити до 5 секунд замість 2
-inline const unsigned long DISPLAY_UPDATE_INTERVAL = 3000;  // Збільшити до 3 секунд замість 1
-inline const unsigned long WIFI_CONNECT_TIMEOUT = 15000;  // 15 seconds timeout - fallback to AP mode if no connection
+inline const unsigned long BMS_UPDATE_INTERVAL = 5000;
+inline const unsigned long DISPLAY_UPDATE_INTERVAL = 3000;
+inline const unsigned long WIFI_CONNECT_TIMEOUT = 15000;
 inline const unsigned long WIFI_CHECK_INTERVAL = 10000;
+inline const unsigned long NODE_WEB_IDLE_SLEEP_MS = 180000;  // 3 min idle -> sleep when Hub online
+inline const unsigned long NODE_HUB_LOST_MS = 45000;         // 45 sec no Hub heartbeat -> wake AP+Web
+inline const unsigned long REPEATER_WEB_IDLE_MS = 300000;    // 5 min service web window
+inline const unsigned long HUB_HEARTBEAT_INTERVAL = 5000;
+inline const unsigned long HUB_HISTORY_INTERVAL = 30000;     // 30 sec history sample in PSRAM
 
-// WiFi Manager State (dual-mode AP+STA always active)
+// WiFi Manager State
 inline bool shouldRestart = false;
-
-// API Client State (inline definitions)
-inline bool apiSaved = false;
 
 // EEPROM Busy Flag for background poll suspension
 inline bool isEEPROMBusy = false;
 
-// Function Declarations
+// ─── Function Declarations ────────────────────────────────
+// bms.h
 void controlMOSFET(uint8_t mask);
 bool readBasicInfo();
 bool readCellVoltages();
@@ -116,14 +161,12 @@ bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout = 550);
 bool verifyChecksum(const uint8_t* data, size_t length);
 uint16_t jbdChecksum(const uint8_t* data, size_t length);
 String decodeProtectionState(uint16_t protectionStatus);
-void handleBMSGetEEPROM();
-void handleBMSPostEEPROM();
-void handleMOSFETPost();
 
-// WiFi Manager Functions (dual-mode)
+// wifi_manager.h
 bool startSTAConnection();
 bool checkSTAConnection();
 bool initAPMode();
+void stopAPMode();
 void handleWiFiManager();
 bool saveWiFiConfig(const String& ssid, const String& password);
 void loadWiFiConfig();
@@ -132,13 +175,29 @@ String getWiFiStatusString();
 bool isWiFiReady();
 IPAddress getAPIP();
 IPAddress getSTAIP();
-
-// BMS Config Functions (Preferences)
 bool saveBMSConfig(const String& mac);
 void loadBMSConfig();
 void resetBMSConfig();
 
-// Web Server Functions
+// espnow_mesh.h
+void loadMeshConfig();
+bool saveMeshConfig(uint8_t role, uint8_t id, const String& name, uint8_t channel);
+void loadTunnelConfig();
+bool saveTunnelConfig(const String& domain, const String& device, const String& secret, bool enabled);
+void initMesh();
+void handleMesh();
+void handleBootButtonAndPower();
+void meshBroadcastTelemetry();
+void startLocalWebAndAP();
+void stopLocalWebAndAP();
+void markWebActivity();
+void startTunnelIfConfigured();
+bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, uint8_t& outStatus);
+bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_EEPROM_REGS], uint16_t outErrors[MESH_ERROR_CNTS], uint8_t& outStatus);
+bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs[MESH_EEPROM_REGS], uint64_t writeMask, uint8_t& outStatus);
+bool isHubNodeOnline(uint8_t idx0to9);
+
+// web_server.h
 void initWebServer();
 void handleRoot();
 void handleData();
@@ -150,9 +209,13 @@ void handleDisconnect();
 void handleDisplayWeb();
 void handleBalance();
 void handleAutoPoll();
-void handleCloudSettings();
-void handleCloudSave();
 void handleSystem();
 void handleSave();
 void handleOptions();
 void handleNotFound();
+void handleBMSGetEEPROM();
+void handleBMSPostEEPROM();
+void handleMOSFETPost();
+void handleApiNodes();
+void handleApiHistory();
+void handleApiTunnel();

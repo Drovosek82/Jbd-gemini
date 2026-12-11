@@ -1,545 +1,1106 @@
-// display.h — ST7789 240×320 Display Module
-// Board:   ESP32-S3 Super Mini
+// display.h — LovyanGFX Flicker-Free ST7789 240×320 Display Module
+// Board:   ESP32-S3 Super Mini / ESP32-S3 FH4R2 (2MB PSRAM)
 // Screen:  GMT020-02 (COG ST7789V, 240×320, SPI 4-line)
-// Library: LovyanGFX (конфіг у lgfx_config.h — у папці проекту)
+// Library: LovyanGFX (lgfx_config.h)
 //
-// 3 сторінки з авто-ротацією (7 с):
-//   Page 0 — Dashboard:  SOC, напруга, струм, потужність, цикли, FET, температури, mini cell bars
-//   Page 1 — Cell V:     детальна сітка напруг всіх клітин (до 24)
-//   Page 2 — Status:     WiFi, BMS, захист, конфігурація
+// Palette:
+//   BG   = 0x0A111B (0x0883) — Deep Navy Background
+//   CARD = 0x14202F (0x1106) — Dark Elevated Card
+//   ACC  = 0x7DD3FC (0x7EBF) — Light Cyan Accent
 //
-// Public API:
-//   initDisplay()        → викликати в setup()
-//   handleDisplay()      → викликати в loop()
-//   nextDisplayPage()    → перемкнути сторінку (наприклад, кнопка GPIO9)
-//   setDisplayBrightness(0-255)
-//   setDisplayPower(bool)
-//   setPageInterval(ms)
+// Rendering:
+//   80px LGFX_Sprite (240×80) DMA double-buffered slice pipeline for 100% flicker-free UI.
+//   Supports 3 Roles:
+//     1. ROLE_BMS_NODE — Battery Dashboard, Detailed Cells Grid, Node System Status
+//     2. ROLE_WIFI_HUB — Hub Overview (10-Battery Mesh Fleet), Node Detail, Hub System Status
+//     3. ROLE_REPEATER — Compact Repeater Stats (Relayed Packets, Dedup Filter, Activity)
 // ─────────────────────────────────────────────────────────
 
 #pragma once
 
-#include "lgfx_config.h"   // LGFX клас (SPI bus + ST7789V panel + PWM backlight)
+#include "lgfx_config.h"
 #include <WiFi.h>
 #include "GLOBAL_STATE.h"
+#include "espnow_mesh.h"
 
 // ─── Color Palette (RGB565) ───────────────────────────
-#define C_BG       0x0841   // #0A0C20  фон
-#define C_SUR      0x1082   // #102040  поверхня / картка
-#define C_SUR2     0x18A3   // #183060  підвищена поверхня
-#define C_BRD      0x2965   // border/separator
-#define C_ACCENT   0x07FF   // #00D4FF  ціан
-#define C_GREEN    0x07E0   // #00FF00  зелений
-#define C_GREEN2   0x3666   // #33CC30  м'який зелений
-#define C_YELLOW   0xFD20   // #FFA800  жовтий/попередження
-#define C_RED      0xF800   // #FF0000  червоний/помилка
-#define C_BLUE     0x001F   // #0000FF  холодний
-#define C_WHITE    0xFFFF
-#define C_LGRAY    0xAD75   // світло-сірий
-#define C_GRAY     0x6B6D   // сірий
-#define C_DGRAY    0x2965   // темно-сірий
+#define COLOR_BG        0x0883   // #0A111B глибокий темно-синій фон
+#define COLOR_CARD      0x1106   // #14202F темна картка
+#define COLOR_CARD_HI   0x19AA   // #1A2A3E активна/виділена картка
+#define COLOR_ACC       0x7EBF   // #7DD3FC фірмовий світло-блакитний акцент
+#define COLOR_BORDER    0x19A8   // #1A2838 тонкий контур карток
+#define COLOR_TEXT      0xFFFF   // #FFFFFF яскравий білий
+#define COLOR_MUTED     0x8C71   // #8899A6 приглушений підпис
+#define COLOR_GREEN     0x2E6B   // #2ECC71 зелений (заряд / норма / зв'язок)
+#define COLOR_YELLOW    0xFDE0   // #F1C40F жовтий (попередження / балансир)
+#define COLOR_RED       0xF9C6   // #E74C3C червоний (аварія / захист / розрив)
+#define COLOR_BLUE      0x3B7F   // #3498DB синій індикатор
 
-// ─── Layout (Portrait 240×320) ────────────────────────
-#define SCRW        240
-#define SCRH        320
-#define HDR_H        28     // висота хедера
-#define FTR_H        26     // висота футера
-#define CTX_Y       HDR_H
-#define CTX_H       (SCRH - HDR_H - FTR_H)  // 266 px контенту
+// ─── Dimensions & Slices ──────────────────────────────
+#define SCRW            240
+#define SCRH            320
+#define SPRITE_H        80       // 80px DMA спрайт (38.4 KB)
 
-// ─── LovyanGFX instance ───────────────────────────────
-// Конфіг SPI/Panel/Backlight — у lgfx_config.h (LGFX клас)
+// ─── LovyanGFX Instance & 80px Sprite ─────────────────
 static LGFX _tft;
+static LGFX_Sprite _spr(&_tft);
 
 // ─── State ────────────────────────────────────────────
 static uint8_t   _pg        = 0;
 static uint8_t   _PG_CNT    = 3;
 static uint32_t  _pgTimer   = 0;
-static uint32_t  _PG_MS     = 7000;   // авто-перемикання мс
+static uint32_t  _PG_MS     = 7000;   // авто-перемикання сторінок кожні 7 с
 static uint32_t  _drawTimer = 0;
-static uint32_t  _DRAW_MS   = 1000;   // частота оновлення мс
-static uint8_t   _brt       = 220;    // яскравість 0-255
+static uint32_t  _DRAW_MS   = 1000;   // оновлення 1 раз на секунду
+static uint8_t   _brt       = 220;    // PWM яскравість (0-255)
 static bool      _inited    = false;
-
-static const char* _pgNames[3] = { "Dashboard", "Cell V", "Status" };
+static bool      _sprOk     = false;
 
 // ─── Helpers ──────────────────────────────────────────
-static inline uint16_t _socClr(uint8_t s) {
-  if (s < 15) return C_RED;
-  if (s < 30) return C_YELLOW;
-  return C_GREEN2;
-}
-static inline uint16_t _tmpClr(float t) {
-  if (t > 50) return C_RED;
-  if (t > 40) return C_YELLOW;
-  if (t <  5) return C_BLUE;
-  return C_GREEN2;
-}
-static inline float _clamp(float v, float lo, float hi) {
+static inline float _clampVal(float v, float lo, float hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-static void _bar(int16_t x, int16_t y, int16_t w, int16_t h,
-                 float pct, uint16_t fill, uint16_t bg, uint16_t brd) {
-  _tft.drawRect(x, y, w, h, brd);
-  int16_t fw = (int16_t)((w-2) * _clamp(pct, 0.0f, 1.0f));
-  if (fw > 0)   _tft.fillRect(x+1,    y+1, fw,      h-2, fill);
-  if (fw < w-2) _tft.fillRect(x+1+fw, y+1, w-2-fw, h-2, bg);
+static inline uint16_t _socColor(uint8_t s) {
+  if (s <= 15) return COLOR_RED;
+  if (s <= 30) return COLOR_YELLOW;
+  return COLOR_GREEN;
 }
 
-static void _dot(int16_t cx, int16_t cy, int16_t r, bool on) {
-  _tft.fillCircle(cx, cy, r,   on ? C_GREEN : C_RED);
-  _tft.drawCircle(cx, cy, r+1, on ? C_GREEN2: C_RED);
+static inline uint16_t _tempColor(float t) {
+  if (t > 50.0f) return COLOR_RED;
+  if (t > 40.0f) return COLOR_YELLOW;
+  if (t <  5.0f) return COLOR_BLUE;
+  return COLOR_GREEN;
 }
 
-// ─── Header ───────────────────────────────────────────
-static void _hdr(const char* title) {
-  _tft.fillRect(0, 0, SCRW, HDR_H, C_SUR);
-  _tft.drawFastHLine(0, HDR_H-1, SCRW, C_BRD);
-
-  _tft.setTextColor(C_ACCENT, C_SUR);
-  _tft.setTextDatum(ML_DATUM);
-  _tft.setTextFont(2);
-  _tft.drawString(title, 8, HDR_H/2+1);
-
-  // WiFi dot
-  _dot(SCRW-38, HDR_H/2, 4, wifiConnected);
-  _tft.setTextFont(1);
-  _tft.setTextColor(C_GRAY, C_SUR);
-  _tft.setTextDatum(ML_DATUM);
-  _tft.drawString("W", SCRW-31, HDR_H/2+1);
-
-  // BMS dot
-  _dot(SCRW-18, HDR_H/2, 4, bmsConnected);
-  _tft.drawString("B", SCRW-11, HDR_H/2+1);
+static void _beginSlice() {
+  _spr.fillRect(0, 0, SCRW, SPRITE_H, COLOR_BG);
 }
 
-// ─── Footer ───────────────────────────────────────────
-static void _ftr(uint8_t pg) {
-  int16_t fy = SCRH - FTR_H;
-  _tft.fillRect(0, fy, SCRW, FTR_H, C_SUR);
-  _tft.drawFastHLine(0, fy, SCRW, C_BRD);
-
-  // Page dots
-  int16_t dx = SCRW/2 - (_PG_CNT*12)/2;
-  for (uint8_t i=0; i<_PG_CNT; i++) {
-    bool act = (i==pg);
-    _tft.fillCircle(dx+i*12, fy+FTR_H/2, act?5:3, act?C_ACCENT:C_DGRAY);
-  }
-
-  // Page name (right)
-  _tft.setTextFont(1);
-  _tft.setTextColor(C_GRAY, C_SUR);
-  _tft.setTextDatum(MR_DATUM);
-  _tft.drawString(_pgNames[pg], SCRW-6, fy+FTR_H/2+1);
-
-  // Auto-rotate bar (left, 32px wide)
-  uint32_t el = millis() - _pgTimer;
-  float rem = 1.0f - _clamp((float)el/_PG_MS, 0.0f, 1.0f);
-  _tft.fillRect(4, fy+FTR_H/2-2, 32, 4, C_BRD);
-  int16_t bfw = (int16_t)(32*rem);
-  if (bfw>0) _tft.fillRect(4, fy+FTR_H/2-2, bfw, 4, C_ACCENT);
+static void _pushSlice(uint8_t sliceIdx) {
+  _spr.pushSprite(0, sliceIdx * SPRITE_H);
 }
 
 // ═══════════════════════════════════════════════════════
-//  PAGE 0 — DASHBOARD
-//  y= 28.. 92  SOC + bar + Ah         (65px)
-//  y= 93       divider
-//  y= 94..173  Metrics 2×2            (80px)
-//  y=174       divider
-//  y=175..214  Temps + FET            (40px)
-//  y=215       divider
-//  y=216..293  Cell bars overview     (78px)
+//  1. ROLE_BMS_NODE — ВУЗОЛ БІЛЯ БАТАРЕЇ
 // ═══════════════════════════════════════════════════════
-static void _pg0() {
-  uint8_t  soc   = bmsData.soc;
-  float    volt  = bmsData.totalVoltage;
-  float    curr  = bmsData.current;
-  bool     isChg = (curr < -0.05f);
-  float    pwr   = fabsf(volt * curr);
-  float    capR  = bmsData.capacityRemaining;
-  float    capT  = bmsData.capacityTotal;
-  uint16_t sc    = _socClr(soc);
-  char     buf[24];
 
-  // ── SOC (28..92) ──────────────────────────────────
-  int16_t y0 = CTX_Y;
-  _tft.fillRect(0, y0, SCRW, 65, C_BG);
+// Page 0: Dashboard (4 slices × 80px = 320px)
+static void _renderNodeDashboard() {
+  float volt = bmsData.totalVoltage;
+  float curr = bmsData.current;
+  bool isChg = (curr > 0.15f);
+  bool isDsg = (curr < -0.15f);
+  float pwr = fabsf(volt * curr);
+  uint8_t soc = bmsData.soc;
 
-  // Велике число SOC (font6 = 48px цифри)
-  snprintf(buf, sizeof(buf), "%d%%", soc);
-  _tft.setTextFont(6);
-  _tft.setTextColor(sc, C_BG);
-  _tft.setTextDatum(MC_DATUM);
-  _tft.drawString(buf, 58, y0+28);
-
-  // Ємність під числом
-  snprintf(buf, sizeof(buf), "%.1f / %.1f Ah", capR, capT);
-  _tft.setTextFont(1);
-  _tft.setTextColor(C_GRAY, C_BG);
-  _tft.setTextDatum(MC_DATUM);
-  _tft.drawString(buf, 58, y0+56);
-
-  // SOC бар (правий бік, 104×22px)
-  _bar(126, y0+8, 108, 22, soc/100.0f, sc, C_SUR2, C_BRD);
-
-  // Позначки 25%/50%/75%
-  for (int8_t t : {25, 50, 75}) {
-    int16_t tx = 127 + (int16_t)(106*t/100.0f);
-    _tft.drawFastVLine(tx, y0+31, 5, C_DGRAY);
-  }
-
-  // Струм + напрямок
-  snprintf(buf, sizeof(buf), "%s %.2fA", isChg?"<":">", fabsf(curr));
-  _tft.setTextFont(1);
-  _tft.setTextColor(isChg?C_GREEN:C_YELLOW, C_BG);
-  _tft.setTextDatum(ML_DATUM);
-  _tft.drawString(buf, 127, y0+45);
-
-  // Балансування
-  if (bmsData.balanceStatus || bmsData.balanceStatusHigh) {
-    _tft.setTextColor(C_YELLOW, C_BG);
-    _tft.setTextDatum(MR_DATUM);
-    _tft.drawString("~BAL", SCRW-4, y0+45);
-  }
-
-  _tft.drawFastHLine(0, y0+65, SCRW, C_BRD);
-
-  // ── Metrics 2×2 (94..173) ─────────────────────────
-  int16_t mY = y0+66, hw = SCRW/2;
-
-  struct Metric {
-    float       v;
-    const char* lbl;
-    const char* unit;
-    uint16_t    col;
-    bool        isInt;
-  } M[4] = {
-    { volt,            "НАПРУГА",  "В",  C_ACCENT,  false },
-    { fabsf(curr),     isChg?"ЗАРЯД":"РОЗРЯД", "А", C_YELLOW, false },
-    { pwr,             "ПОТУЖНІСТЬ","Вт", C_GREEN2, true  },
-    { (float)bmsData.cycleCount, "ЦИКЛИ","шт", C_GRAY, true },
-  };
-
-  for (uint8_t i=0; i<4; i++) {
-    int16_t mx = (i%2)*hw, my = mY+(i/2)*40;
-    _tft.fillRect(mx, my, hw, 40, C_BG);
-    if (i%2==1) _tft.drawFastVLine(mx, my, 40, C_BRD);
-    if (i/2==1) _tft.drawFastHLine(mx, my, hw, C_BRD);
-
-    // Значення
-    if (M[i].isInt) snprintf(buf, sizeof(buf), "%.0f", M[i].v);
-    else            snprintf(buf, sizeof(buf), "%.2f", M[i].v);
-    _tft.setTextFont(4);
-    _tft.setTextColor(M[i].col, C_BG);
-    _tft.setTextDatum(ML_DATUM);
-    _tft.drawString(buf, mx+5, my+14);
-
-    // Одиниця (праворуч вгорі)
-    _tft.setTextFont(1);
-    _tft.setTextColor(C_DGRAY, C_BG);
-    _tft.setTextDatum(MR_DATUM);
-    _tft.drawString(M[i].unit, mx+hw-3, my+8);
-
-    // Підпис (ліворуч внизу)
-    _tft.setTextColor(C_GRAY, C_BG);
-    _tft.setTextDatum(ML_DATUM);
-    _tft.drawString(M[i].lbl, mx+5, my+33);
-  }
-  _tft.drawFastHLine(0, mY+80, SCRW, C_BRD);
-
-  // ── Temps + FET (175..214) ────────────────────────
-  int16_t tY = mY+81;
-  _tft.fillRect(0, tY, SCRW, 40, C_BG);
-
-  // Температури (ліва половина)
-  uint8_t tc = (bmsData.tempSensorCount < 3) ? bmsData.tempSensorCount : 3;
-  if (tc > 0) {
-    int16_t tCW = (SCRW/2) / tc;
-    for (uint8_t i=0; i<tc; i++) {
-      float t = bmsData.temperatures[i];
-      snprintf(buf, sizeof(buf), "%.1f\xB0", t);  // °
-      _tft.setTextFont(2);
-      _tft.setTextColor(_tmpClr(t), C_BG);
-      _tft.setTextDatum(MC_DATUM);
-      _tft.drawString(buf, i*tCW + tCW/2, tY+13);
-      _tft.setTextFont(1);
-      _tft.setTextColor(C_GRAY, C_BG);
-      char tn[4]; snprintf(tn, sizeof(tn), "T%d", i+1);
-      _tft.drawString(tn, i*tCW + tCW/2, tY+28);
+  // Calculate delta mV
+  uint16_t mxMv = 0, mnMv = 9999;
+  uint8_t cellCount = bmsData.cellCount > 0 ? bmsData.cellCount : 16;
+  if (cellCount > 24) cellCount = 24;
+  for (uint8_t i = 0; i < cellCount; i++) {
+    uint16_t mv = (uint16_t)(bmsData.cellVoltages[i] * 1000.0f);
+    if (mv > 0) {
+      if (mv > mxMv) mxMv = mv;
+      if (mv < mnMv) mnMv = mv;
     }
-  } else {
-    _tft.setTextFont(1); _tft.setTextColor(C_DGRAY, C_BG);
-    _tft.setTextDatum(MC_DATUM);
-    _tft.drawString("T: n/a", SCRW/4, tY+20);
   }
+  uint16_t deltaMv = (mxMv >= mnMv && mnMv < 9999) ? (mxMv - mnMv) : 0;
 
-  // FET (права половина)
-  _tft.drawFastVLine(SCRW/2, tY, 40, C_BRD);
-  bool chg = (bmsData.fetStatus>>0)&1, dsg = (bmsData.fetStatus>>1)&1;
-  int16_t fX = SCRW/2+5;
-  _tft.setTextFont(1); _tft.setTextDatum(ML_DATUM);
+  // ─── SLICE 0 (y = 0..79): Header + SoC Card ──────────
+  _beginSlice();
+  {
+    // Mini Header (y = 0..20)
+    _spr.fillRect(0, 0, SCRW, 20, COLOR_CARD);
+    _spr.drawFastHLine(0, 19, SCRW, COLOR_BORDER);
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+    _spr.setTextDatum(ML_DATUM);
+    char hdrBuf[32];
+    snprintf(hdrBuf, sizeof(hdrBuf), "ВУЗОЛ #%d • %s", nodeId, nodeName.c_str());
+    _spr.drawString(hdrBuf, 6, 10);
 
-  _tft.setTextColor(C_GRAY, C_BG);  _tft.drawString("CHG:", fX, tY+12);
-  _tft.setTextColor(chg?C_GREEN:C_RED, C_BG);
-  _tft.drawString(chg?"ON ":"OFF", fX+28, tY+12);
-  _dot(SCRW-12, tY+12, 3, chg);
+    // WiFi & BLE dots
+    _spr.fillCircle(SCRW - 28, 10, 3, wifiConnected ? COLOR_GREEN : COLOR_RED);
+    _spr.setFont(&fonts::Font0);
+    _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+    _spr.drawString("W", SCRW - 22, 10);
 
-  _tft.setTextColor(C_GRAY, C_BG);  _tft.drawString("DSG:", fX, tY+28);
-  _tft.setTextColor(dsg?C_GREEN:C_RED, C_BG);
-  _tft.drawString(dsg?"ON ":"OFF", fX+28, tY+28);
-  _dot(SCRW-12, tY+28, 3, dsg);
+    _spr.fillCircle(SCRW - 12, 10, 3, bmsConnected ? COLOR_GREEN : COLOR_RED);
+    _spr.drawString("B", SCRW - 6, 10);
 
-  _tft.drawFastHLine(0, tY+40, SCRW, C_BRD);
+    // SoC Card (y = 23..77, height = 54)
+    _spr.fillRoundRect(6, 23, SCRW - 12, 54, 6, COLOR_CARD);
+    _spr.drawRoundRect(6, 23, SCRW - 12, 54, 6, COLOR_BORDER);
 
-  // ── Cell bars (216..293) ──────────────────────────
-  int16_t cvY = tY+41;
-  int16_t cvH = SCRH - FTR_H - cvY;
-  _tft.fillRect(0, cvY, SCRW, cvH, C_BG);
+    // Left: Big SoC Number (Font4)
+    _spr.setFont(&fonts::Font4);
+    _spr.setTextColor(_socColor(soc), COLOR_CARD);
+    _spr.setTextDatum(ML_DATUM);
+    char socStr[8];
+    snprintf(socStr, sizeof(socStr), "%d%%", soc);
+    _spr.drawString(socStr, 14, 46);
 
-  uint8_t n = bmsData.cellCount;
-  if (n > 0 && n <= 24 && bmsConnected) {
-    float mnV = bmsData.cellVoltages[0], mxV = mnV;
-    for (uint8_t i=1;i<n;i++){
-      if(bmsData.cellVoltages[i]<mnV) mnV=bmsData.cellVoltages[i];
-      if(bmsData.cellVoltages[i]>mxV) mxV=bmsData.cellVoltages[i];
+    // Right: Status badge & Capacity Ah
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextDatum(TR_DATUM);
+    if (isChg) {
+      _spr.setTextColor(COLOR_GREEN, COLOR_CARD);
+      _spr.drawString("ЗАРЯД", SCRW - 14, 28);
+    } else if (isDsg) {
+      _spr.setTextColor(COLOR_YELLOW, COLOR_CARD);
+      _spr.drawString("РОЗРЯД", SCRW - 14, 28);
+    } else {
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.drawString("СПОКІЙ", SCRW - 14, 28);
     }
-    float rng = mxV-mnV; if(rng<0.001f) rng=0.001f;
 
-    // Info line
-    snprintf(buf, sizeof(buf), "%.3fV  \xCE\x94%.0fmV  %dS", volt, rng*1000, n);
-    _tft.setTextFont(1); _tft.setTextColor(C_GRAY, C_BG);
-    _tft.setTextDatum(MC_DATUM);
-    _tft.drawString(buf, SCRW/2, cvY+7);
+    _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+    _spr.setTextDatum(MR_DATUM);
+    char ahBuf[24];
+    snprintf(ahBuf, sizeof(ahBuf), "%.1f / %.0f Ah", bmsData.capacityRemaining, bmsData.capacityTotal);
+    _spr.drawString(ahBuf, SCRW - 14, 46);
 
-    // Вертикальні bars
-    int16_t bW = (SCRW-4)/n, bH = cvH-18, bY0 = cvY+14;
-    for (uint8_t i=0;i<n;i++){
-      float v   = bmsData.cellVoltages[i];
-      bool  bal = (i<16) ? ((bmsData.balanceStatus   >> i)     & 1)
-                          : ((bmsData.balanceStatusHigh >> (i-16)) & 1);
-      float pct = (v-mnV)/rng;
-      uint16_t vc = (v==mxV)?C_GREEN:(v==mnV)?C_YELLOW:C_ACCENT;
-      if(bal) vc = C_YELLOW;
-
-      int16_t bx = 2+i*bW;
-      _tft.fillRect(bx, bY0, bW-1, bH, C_SUR2);
-      int16_t fh = (int16_t)(bH*_clamp(pct,0,1));
-      if(fh<1) fh=1;
-      _tft.fillRect(bx, bY0+bH-fh, bW-1, fh, vc);
-      if(bal) _tft.fillRect(bx, bY0, bW-1, 2, C_YELLOW);
-
-      // Номер клітини (якщо є місце)
-      if(bW>=12){
-        char cn[4]; snprintf(cn,sizeof(cn),"%d",i+1);
-        _tft.setTextFont(1); _tft.setTextColor(C_DGRAY, C_BG);
-        _tft.setTextDatum(MC_DATUM);
-        _tft.drawString(cn, bx+bW/2, cvY+cvH-5);
-      }
-    }
-  } else {
-    _tft.setTextFont(2); _tft.setTextColor(C_DGRAY, C_BG);
-    _tft.setTextDatum(MC_DATUM);
-    _tft.drawString(bmsConnected?"Дані...":"BMS не підключено", SCRW/2, cvY+cvH/2);
+    // Horizontal Progress Bar
+    int16_t barW = SCRW - 28;
+    _spr.fillRect(14, 66, barW, 5, COLOR_BG);
+    int16_t fillW = (int16_t)(barW * _clampVal(soc / 100.0f, 0.0f, 1.0f));
+    if (fillW > 0) _spr.fillRect(14, 66, fillW, 5, _socColor(soc));
   }
-}
+  _pushSlice(0);
 
-// ═══════════════════════════════════════════════════════
-//  PAGE 1 — CELL VOLTAGES (детально, 4 колонки)
-// ═══════════════════════════════════════════════════════
-static void _pg1() {
-  _tft.fillRect(0, CTX_Y, SCRW, CTX_H, C_BG);
-  uint8_t n = bmsData.cellCount;
+  // ─── SLICE 1 (y = 80..159): Metrics Card (V, A, W, ΔV) ─
+  _beginSlice();
+  {
+    _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
+    _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
 
-  if (!bmsConnected || n==0) {
-    _tft.setTextFont(2); _tft.setTextColor(C_GRAY, C_BG);
-    _tft.setTextDatum(MC_DATUM);
-    _tft.drawString("BMS не підключено", SCRW/2, CTX_Y+CTX_H/2);
-    return;
+    // Left Column: Voltage
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+    _spr.setTextDatum(TL_DATUM);
+    _spr.drawString("НАПРУГА", 14, 8);
+
+    _spr.setFont(&fonts::Font4);
+    _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+    char vBuf[12];
+    snprintf(vBuf, sizeof(vBuf), "%.2f V", volt);
+    _spr.drawString(vBuf, 14, 24);
+
+    // Right Column: Current & Power
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+    _spr.setTextDatum(TR_DATUM);
+    _spr.drawString("СТРУМ / ПОТУЖНІСТЬ", SCRW - 14, 8);
+
+    _spr.setFont(&fonts::Font4);
+    _spr.setTextColor(isChg ? COLOR_GREEN : isDsg ? COLOR_YELLOW : COLOR_TEXT, COLOR_CARD);
+    char iBuf[12];
+    snprintf(iBuf, sizeof(iBuf), "%+.1f A", curr);
+    _spr.drawString(iBuf, SCRW - 14, 24);
+
+    // Bottom Row: Power, Cycles, Delta V
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextDatum(BL_DATUM);
+    _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+    char pwBuf[20];
+    snprintf(pwBuf, sizeof(pwBuf), "%d W", (int)pwr);
+    _spr.drawString(pwBuf, 14, 71);
+
+    _spr.setTextDatum(BR_DATUM);
+    _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+    char dBuf[32];
+    snprintf(dBuf, sizeof(dBuf), "ΔV: %dmV • Циклів: %d", deltaMv, bmsData.cycleCount);
+    _spr.drawString(dBuf, SCRW - 14, 71);
   }
-  if (n>24) n=24;
+  _pushSlice(1);
 
-  float mnV=bmsData.cellVoltages[0], mxV=mnV;
-  for(uint8_t i=1;i<n;i++){
-    if(bmsData.cellVoltages[i]<mnV) mnV=bmsData.cellVoltages[i];
-    if(bmsData.cellVoltages[i]>mxV) mxV=bmsData.cellVoltages[i];
-  }
-  float rng=mxV-mnV; if(rng<0.001f) rng=0.001f;
+  // ─── SLICE 2 (y = 160..239): Temps + MOSFET + Protection ─
+  _beginSlice();
+  {
+    _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
+    _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
 
-  // Summary header
-  char sbuf[36];
-  snprintf(sbuf, sizeof(sbuf), "min%.3f  max%.3f  \xCE\x94%.0fmV", mnV, mxV, rng*1000);
-  _tft.setTextFont(1); _tft.setTextColor(C_GRAY, C_BG);
-  _tft.setTextDatum(MC_DATUM);
-  _tft.drawString(sbuf, SCRW/2, CTX_Y+8);
-  _tft.drawFastHLine(0, CTX_Y+16, SCRW, C_BRD);
+    // Row 1: Temperatures
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextDatum(TL_DATUM);
+    _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+    _spr.drawString("ТЕМП:", 14, 9);
 
-  // Grid 4×rows
-  const uint8_t COLS=4;
-  uint8_t  rows = (n+COLS-1)/COLS;
-  int16_t  cw   = SCRW/COLS;           // 60px
-  int16_t  ch   = (CTX_H-18)/rows;     // висота клітинки
+    float t1 = bmsData.temperatures[0];
+    float t2 = bmsData.temperatures[1];
+    float tMos = bmsData.temperatures[2];
 
-  for (uint8_t i=0;i<n;i++){
-    float   v   = bmsData.cellVoltages[i];
-    uint8_t col = i%COLS, row = i/COLS;
-    int16_t cx  = col*cw, cy = CTX_Y+18+row*ch;
+    _spr.setTextColor(_tempColor(t1), COLOR_CARD);
+    char t1Str[12]; snprintf(t1Str, sizeof(t1Str), "T1:%.0f°", t1);
+    _spr.drawString(t1Str, 56, 9);
 
-    bool hi  = (v==mxV), lo=(v==mnV);
-    bool bal = (i<16)?((bmsData.balanceStatus   >> i)     &1)
-                     :((bmsData.balanceStatusHigh>>(i-16)) &1);
+    _spr.setTextColor(_tempColor(t2), COLOR_CARD);
+    char t2Str[12]; snprintf(t2Str, sizeof(t2Str), "T2:%.0f°", t2);
+    _spr.drawString(t2Str, 110, 9);
 
-    uint16_t bg  = bal?C_SUR:C_BG;
-    uint16_t brd = hi?C_GREEN:lo?C_YELLOW:C_BRD;
-    uint16_t vc  = hi?C_GREEN:lo?C_YELLOW:C_WHITE;
-    if(bal){ brd=C_YELLOW; }
+    _spr.setTextColor(_tempColor(tMos), COLOR_CARD);
+    char tMStr[12]; snprintf(tMStr, sizeof(tMStr), "MOS:%.0f°", tMos);
+    _spr.drawString(tMStr, 166, 9);
 
-    _tft.fillRect(cx+1, cy+1, cw-2, ch-2, bg);
-    _tft.drawRect(cx, cy, cw, ch, brd);
+    // Row 2: MOSFET status
+    _spr.setTextDatum(ML_DATUM);
+    _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+    _spr.drawString("КЛЮЧІ:", 14, 38);
 
-    // Номер (TL)
-    char nb[5]; snprintf(nb,sizeof(nb),"C%d",i+1);
-    _tft.setTextFont(1); _tft.setTextColor(C_GRAY, bg);
-    _tft.setTextDatum(TL_DATUM);
-    _tft.drawString(nb, cx+3, cy+3);
+    bool chgOn = (bmsData.fetStatus & 0x01);
+    bool dsgOn = (bmsData.fetStatus & 0x02);
 
-    // H/L/BAL маркер (TR)
-    _tft.setTextDatum(TR_DATUM);
-    if(bal){ _tft.setTextColor(C_YELLOW, bg); _tft.drawString("~",cx+cw-2,cy+2); }
-    else if(hi){ _tft.setTextColor(C_GREEN, bg); _tft.drawString("H",cx+cw-2,cy+2); }
-    else if(lo){ _tft.setTextColor(C_YELLOW,bg); _tft.drawString("L",cx+cw-2,cy+2); }
+    _spr.fillRoundRect(62, 28, 48, 18, 4, chgOn ? COLOR_GREEN : COLOR_BG);
+    _spr.setTextColor(chgOn ? COLOR_TEXT : COLOR_MUTED, chgOn ? COLOR_GREEN : COLOR_BG);
+    _spr.setTextDatum(MC_DATUM);
+    _spr.drawString("CHG", 86, 37);
 
-    // Напруга (центр)
-    char vb[8]; snprintf(vb,sizeof(vb),"%.3f",v);
-    _tft.setTextFont(2); _tft.setTextColor(vc, bg);
-    _tft.setTextDatum(MC_DATUM);
-    _tft.drawString(vb, cx+cw/2, cy+ch/2-2);
+    _spr.fillRoundRect(116, 28, 48, 18, 4, dsgOn ? COLOR_GREEN : COLOR_BG);
+    _spr.setTextColor(dsgOn ? COLOR_TEXT : COLOR_MUTED, dsgOn ? COLOR_GREEN : COLOR_BG);
+    _spr.drawString("DSG", 140, 37);
 
-    // Mini bar (знизу)
-    float pct=(v-mnV)/rng;
-    int16_t bw2=cw-8, bby=cy+ch-7;
-    _tft.fillRect(cx+4, bby, bw2, 4, C_SUR2);
-    int16_t bfw=(int16_t)(bw2*_clamp(pct,0,1));
-    if(bfw>0) _tft.fillRect(cx+4, bby, bfw, 4, brd);
-  }
-}
-
-// ═══════════════════════════════════════════════════════
-//  PAGE 2 — SYSTEM STATUS
-// ═══════════════════════════════════════════════════════
-static void _pg2() {
-  _tft.fillRect(0, CTX_Y, SCRW, CTX_H, C_BG);
-
-  int16_t cy = CTX_Y+2;
-  const int16_t RH = 19;   // row height
-  char lb[28], rb[28];
-
-  // row helper (label, value, color)
-  auto row = [&](const char* lbl, const char* val, uint16_t vc) {
-    _tft.setTextFont(1);
-    _tft.setTextColor(C_GRAY, C_BG); _tft.setTextDatum(ML_DATUM);
-    _tft.drawString(lbl, 6, cy+RH/2);
-    _tft.setTextColor(vc, C_BG);     _tft.setTextDatum(MR_DATUM);
-    _tft.drawString(val, SCRW-6, cy+RH/2);
-    cy += RH;
-    _tft.drawFastHLine(4, cy-2, SCRW-8, C_SUR);
-  };
-
-  auto sect = [&](const char* title) {
-    _tft.fillRect(0, cy, SCRW, 14, C_SUR);
-    _tft.setTextFont(1); _tft.setTextColor(C_ACCENT, C_SUR);
-    _tft.setTextDatum(ML_DATUM);
-    _tft.drawString(title, 6, cy+7);
-    cy += 14;
-  };
-
-  // ── WiFi ──────────────────────────────────────────
-  sect(" WiFi");
-  row("Статус", wifiConnected?"Connected":"Disconnected",
-      wifiConnected?C_GREEN:C_RED);
-  if (wifiConnected) {
-    row("STA IP", WiFi.localIP().toString().c_str(), C_ACCENT);
-    snprintf(lb, sizeof(lb), "%d dBm", WiFi.RSSI());
-    row("RSSI", lb, WiFi.RSSI()>-65?C_GREEN2:C_YELLOW);
-  }
-  snprintf(lb, sizeof(lb), "%s", WiFi.softAPIP().toString().c_str());
-  row("AP IP", lb, C_LGRAY);
-
-  // ── BMS ───────────────────────────────────────────
-  sect(" BMS (BLE)");
-  row("Статус", bmsConnected?"Connected":"Disconnected",
-      bmsConnected?C_GREEN:C_RED);
-  if (bmsConnected) {
-    // Use MAC address instead of name to avoid encoding issues (square boxes)
-    // Truncate MAC for display
-    String macShort = BMS_MAC.substring(0, 17);  // Show full MAC
-    row("Device", macShort.c_str(), C_WHITE);
-    row("MAC", BMS_MAC.c_str(), C_GRAY);
-    snprintf(lb, sizeof(lb), "v0x%02X  cyc:%d",
-             bmsData.softwareVersion, bmsData.cycleCount);
-    row("Info", lb, C_LGRAY);
-    row("Date", bmsData.productionDate.c_str(), C_LGRAY);
-  }
-
-  // ── Protection ────────────────────────────────────
-  if (cy < SCRH-FTR_H-RH) {
-    sect(" Захист");
+    // Row 3: Protection banner
     uint16_t ps = bmsData.protectionStatus;
-    snprintf(lb, sizeof(lb), "0x%04X", ps);
-    row(ps==0?"OK":"FAULT!", lb, ps==0?C_GREEN:C_RED);
-    if (ps != 0) {
-      static const char* fn[13] = {
-        "CellOVP","CellUVP","PackOVP","PackUVP",
-        "ChgOTP","ChgUTP","DsgOTP","DsgUTP",
-        "ChgOCP","DsgOCP","SCP","AFE","Lock"
-      };
-      for (uint8_t i=0; i<13 && cy<SCRH-FTR_H-RH; i++) {
-        if ((ps>>i)&1) {
-          snprintf(lb, sizeof(lb), "  bit%d", i);
-          row(lb, fn[i], C_RED);
-        }
+    _spr.setTextDatum(BL_DATUM);
+    if (ps == 0) {
+      _spr.setTextColor(COLOR_GREEN, COLOR_CARD);
+      _spr.drawString("✓ Захист: НОРМА (OK)", 14, 71);
+    } else {
+      _spr.setTextColor(COLOR_RED, COLOR_CARD);
+      char psBuf[32];
+      snprintf(psBuf, sizeof(psBuf), "! УВАГА: ЗАХИСТ 0x%04X", ps);
+      _spr.drawString(psBuf, 14, 71);
+    }
+  }
+  _pushSlice(2);
+
+  // ─── SLICE 3 (y = 240..319): Mini Cell Bars & Footer ───
+  _beginSlice();
+  {
+    _spr.fillRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_CARD);
+    _spr.drawRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_BORDER);
+
+    // Mini cell bars (up to 16 bars)
+    int16_t numBars = cellCount > 16 ? 16 : cellCount;
+    int16_t barW = 10;
+    int16_t gap = (SCRW - 28 - (numBars * barW)) / (numBars > 1 ? (numBars - 1) : 1);
+    if (gap < 2) gap = 2;
+
+    float mnV = mnMv / 1000.0f;
+    float mxV = mxMv / 1000.0f;
+    float rng = (mxV - mnV) > 0.01f ? (mxV - mnV) : 0.05f;
+
+    for (uint8_t i = 0; i < numBars; i++) {
+      float cv = bmsData.cellVoltages[i];
+      int16_t bx = 14 + i * (barW + gap);
+      bool isBal = (i < 16) ? ((bmsData.balanceStatus >> i) & 1) : false;
+
+      float pct = _clampVal((cv - (mnV - 0.02f)) / (rng + 0.04f), 0.1f, 1.0f);
+      int16_t bh = (int16_t)(32 * pct);
+
+      _spr.fillRect(bx, 10 + (34 - bh), barW, bh, isBal ? COLOR_YELLOW : COLOR_ACC);
+      if (isBal) {
+        _spr.drawFastHLine(bx, 8, barW, COLOR_YELLOW);
       }
+    }
+
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextDatum(BL_DATUM);
+    _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+    _spr.drawString("16 Комірок (ΔV міні-бар)", 14, 52);
+
+    // Footer Bar (y = 60..78)
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextDatum(ML_DATUM);
+    _spr.setTextColor(COLOR_MUTED, COLOR_BG);
+    char ftrBuf[32];
+    snprintf(ftrBuf, sizeof(ftrBuf), "ESP-NOW ch%d", hubChannel);
+    _spr.drawString(ftrBuf, 10, 69);
+
+    // Dots for Page: ● ○ ○
+    _spr.setTextDatum(MR_DATUM);
+    _spr.setTextColor(COLOR_ACC, COLOR_BG);
+    _spr.drawString("● ○ ○ (1/3)", SCRW - 10, 69);
+  }
+  _pushSlice(3);
+}
+
+// Page 1: Detailed Cell Voltages Grid (4×4 grid of cells)
+static void _renderNodeCells() {
+  uint8_t n = bmsData.cellCount > 0 ? bmsData.cellCount : 16;
+  if (n > 24) n = 24;
+
+  float mnV = 99.0f, mxV = 0.0f;
+  for (uint8_t i = 0; i < n; i++) {
+    float v = bmsData.cellVoltages[i];
+    if (v > 0) {
+      if (v > mxV) mxV = v;
+      if (v < mnV) mnV = v;
     }
   }
 
-  // ── Config ────────────────────────────────────────
-  if (cy < SCRH-FTR_H-RH*2) {
-    sect(" Конфіг");
-    row("Device ID", deviceId.c_str(), C_ACCENT);
-    String srv = apiServer;
-    if(srv.length()>22) srv=srv.substring(0,19)+"...";
-    if(srv.length()==0) srv="(не задано)";
-    row("API", srv.c_str(), C_GRAY);
+  // Draw in 4 Slices
+  for (uint8_t s = 0; s < 4; s++) {
+    _beginSlice();
+
+    if (s == 0) {
+      // Header
+      _spr.fillRect(0, 0, SCRW, 20, COLOR_CARD);
+      _spr.drawFastHLine(0, 19, SCRW, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+      _spr.setTextDatum(ML_DATUM);
+      char hBuf[32];
+      snprintf(hBuf, sizeof(hBuf), "КОМІРКИ БАТАРЕЇ (%dS)", n);
+      _spr.drawString(hBuf, 8, 10);
+
+      _spr.setTextDatum(MR_DATUM);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      char dBuf[20];
+      snprintf(dBuf, sizeof(dBuf), "ΔV: %.0fmV", (mxV - mnV) * 1000.0f);
+      _spr.drawString(dBuf, SCRW - 8, 10);
+    }
+
+    // Each slice renders 1 row of 4 cells (cells 0..3 in slice 0, 4..7 in slice 1, 8..11 in slice 2, 12..15 in slice 3)
+    int16_t rowIdx = s;
+    int16_t startCell = rowIdx * 4;
+    int16_t cellY = (s == 0) ? 24 : 4;
+    int16_t cellH = (s == 0) ? 52 : 72;
+
+    for (uint8_t c = 0; c < 4; c++) {
+      uint8_t cellNum = startCell + c;
+      if (cellNum >= n) break;
+
+      float cv = bmsData.cellVoltages[cellNum];
+      bool isHi = (cv == mxV && cv > 0);
+      bool isLo = (cv == mnV && cv > 0);
+      bool isBal = (cellNum < 16)
+                     ? ((bmsData.balanceStatus >> cellNum) & 1)
+                     : ((bmsData.balanceStatusHigh >> (cellNum - 16)) & 1);
+
+      int16_t cellX = 6 + c * 57;
+      int16_t cellW = 54;
+
+      _spr.fillRoundRect(cellX, cellY, cellW, cellH, 4, isBal ? COLOR_CARD_HI : COLOR_CARD);
+      _spr.drawRoundRect(cellX, cellY, cellW, cellH, 4, isHi ? COLOR_GREEN : isLo ? COLOR_YELLOW : COLOR_BORDER);
+
+      // Cell label "C1"
+      _spr.setFont(&fonts::Font0);
+      _spr.setTextColor(isBal ? COLOR_YELLOW : COLOR_MUTED, isBal ? COLOR_CARD_HI : COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      char cName[6];
+      snprintf(cName, sizeof(cName), "C%d", cellNum + 1);
+      _spr.drawString(cName, cellX + 3, cellY + 3);
+
+      if (isBal) {
+        _spr.setTextDatum(TR_DATUM);
+        _spr.drawString("~", cellX + cellW - 3, cellY + 3);
+      }
+
+      // Voltage value
+      _spr.setFont(&fonts::Font2);
+      _spr.setTextColor(isHi ? COLOR_GREEN : isLo ? COLOR_YELLOW : COLOR_TEXT, isBal ? COLOR_CARD_HI : COLOR_CARD);
+      _spr.setTextDatum(MC_DATUM);
+      char vStr[8];
+      snprintf(vStr, sizeof(vStr), "%.3f", cv);
+      _spr.drawString(vStr, cellX + cellW / 2, cellY + cellH / 2);
+    }
+
+    if (s == 3) {
+      // Footer page dots
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextDatum(MR_DATUM);
+      _spr.setTextColor(COLOR_ACC, COLOR_BG);
+      _spr.drawString("○ ● ○ (2/3)", SCRW - 10, 70);
+    }
+
+    _pushSlice(s);
   }
 }
 
-// ─── Boot splash ──────────────────────────────────────
-static void _splash() {
-  _tft.fillScreen(C_BG);
+// Page 2: System Status & Network Node Info
+static void _renderNodeStatus() {
+  for (uint8_t s = 0; s < 4; s++) {
+    _beginSlice();
 
-  // Logo
-  _tft.setTextFont(4); _tft.setTextColor(C_ACCENT, C_BG);
-  _tft.setTextDatum(MC_DATUM);
-  _tft.drawString("JBD BMS", SCRW/2, SCRH/2-52);
+    if (s == 0) {
+      // Header
+      _spr.fillRect(0, 0, SCRW, 20, COLOR_CARD);
+      _spr.drawFastHLine(0, 19, SCRW, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+      _spr.setTextDatum(ML_DATUM);
+      _spr.drawString("СТАТУС СИСТЕМИ ТА МЕРЕЖІ", 8, 10);
 
-  _tft.setTextFont(2); _tft.setTextColor(C_GRAY, C_BG);
-  _tft.drawString("Battery Management System", SCRW/2, SCRH/2-22);
+      // Card 1: WiFi
+      _spr.fillRoundRect(6, 24, SCRW - 12, 52, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 24, SCRW - 12, 52, 6, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("WI-FI ЗВ'ЯЗОК", 14, 28);
 
-  _tft.setTextFont(1); _tft.setTextColor(C_DGRAY, C_BG);
-  _tft.drawString("ESP32-S3 Super Mini", SCRW/2, SCRH/2+4);
-  _tft.drawString("GMT020-02  ST7789  240x320", SCRW/2, SCRH/2+18);
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      char wfBuf[36];
+      snprintf(wfBuf, sizeof(wfBuf), "STA: %s", wifiConnected ? WiFi.localIP().toString().c_str() : "Відключено");
+      _spr.drawString(wfBuf, 14, 43);
 
-  // Progress bar
-  int16_t bx=40, by=SCRH/2+46, bw=SCRW-80;
-  _tft.drawRect(bx, by, bw, 8, C_BRD);
-  for (uint8_t p=0; p<=100; p+=4) {
-    _tft.fillRect(bx+1, by+1, (bw-2)*p/100, 6, C_ACCENT);
-    delay(20); yield();
+      char apBuf[36];
+      snprintf(apBuf, sizeof(apBuf), "AP:  %s", WiFi.softAPIP().toString().c_str());
+      _spr.drawString(apBuf, 14, 58);
+    } else if (s == 1) {
+      // Card 2: BLE BMS Status
+      _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("BLUETOOTH BMS (JBD)", 14, 7);
+
+      _spr.setTextColor(bmsConnected ? COLOR_GREEN : COLOR_RED, COLOR_CARD);
+      _spr.drawString(bmsConnected ? "✓ ПІДКЛЮЧЕНО" : "✗ ВІДКЛЮЧЕНО (ПОШУК...)", 14, 24);
+
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      char macBuf[32];
+      snprintf(macBuf, sizeof(macBuf), "MAC: %s", BMS_MAC.length() > 0 ? BMS_MAC.c_str() : "00:00:00:00:00:00");
+      _spr.drawString(macBuf, 14, 41);
+
+      char infBuf[32];
+      snprintf(infBuf, sizeof(infBuf), "Дата: %s", bmsData.productionDate.length() > 0 ? bmsData.productionDate.c_str() : "—");
+      _spr.drawString(infBuf, 14, 58);
+    } else if (s == 2) {
+      // Card 3: Mesh Node & Channel
+      _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("РОЗПОДІЛЕНА МЕРЕЖА ESP-NOW", 14, 7);
+
+      _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+      char rBuf[32];
+      snprintf(rBuf, sizeof(rBuf), "Роль: Вузол #%d (ROLE_BMS_NODE)", nodeId);
+      _spr.drawString(rBuf, 14, 24);
+
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      char chBuf[32];
+      snprintf(chBuf, sizeof(chBuf), "Канал: ch%d • TTL: 3", hubChannel);
+      _spr.drawString(chBuf, 14, 41);
+
+      bool hubOk = (lastHubHeartbeat > 0) && (millis() - lastHubHeartbeat <= 45000);
+      _spr.setTextColor(hubOk ? COLOR_GREEN : COLOR_YELLOW, COLOR_CARD);
+      _spr.drawString(hubOk ? "Хаб: НА ЗВ'ЯЗКУ (HEARTBEAT OK)" : "Хаб: ОЧІКУВАННЯ СИГНАЛУ...", 14, 58);
+    } else if (s == 3) {
+      // Card 4: Hardware & Footer
+      _spr.fillRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("АПАРАТНА ПЛАТФОРМА", 14, 8);
+
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      char hwBuf[36];
+      snprintf(hwBuf, sizeof(hwBuf), "ESP32-S3 • Heap: %d KB", (int)(ESP.getFreeHeap() / 1024));
+      _spr.drawString(hwBuf, 14, 26);
+
+      // Footer
+      _spr.setTextDatum(MR_DATUM);
+      _spr.setTextColor(COLOR_ACC, COLOR_BG);
+      _spr.drawString("○ ○ ● (3/3)", SCRW - 10, 70);
+    }
+
+    _pushSlice(s);
+  }
+}
+
+// ═══════════════════════════════════════════════════════
+//  2. ROLE_WIFI_HUB — ЦЕНТРАЛЬНИЙ ХАБ МЕРЕЖІ
+// ═══════════════════════════════════════════════════════
+
+// Page 0: Hub Overview (10-Battery Mesh Fleet)
+static void _renderHubOverview() {
+  float totPwr = 0;
+  float totCurr = 0;
+  float totRemAh = 0;
+  float totNomAh = 0;
+  uint8_t onlineCnt = 0;
+
+  for (uint8_t i = 0; i < MESH_MAX_NODES; i++) {
+    if (isHubNodeOnline(i)) {
+      onlineCnt++;
+      totCurr += hubNodes[i].current;
+      totPwr  += (hubNodes[i].totalVoltage * hubNodes[i].current);
+      totRemAh += hubNodes[i].capacityRemaining;
+      totNomAh += (hubNodes[i].capacityTotal > 0 ? hubNodes[i].capacityTotal : 100.0f);
+    }
   }
 
-  _tft.setTextFont(1); _tft.setTextColor(C_GREEN2, C_BG);
-  _tft.drawString("Готово!", SCRW/2, SCRH/2+66);
-  delay(500);
+  // ─── SLICE 0 (y = 0..79): Header + Total Power Card ───
+  _beginSlice();
+  {
+    // Hub Top Bar
+    _spr.fillRect(0, 0, SCRW, 20, COLOR_CARD);
+    _spr.drawFastHLine(0, 19, SCRW, COLOR_BORDER);
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+    _spr.setTextDatum(ML_DATUM);
+    _spr.drawString("JBD HUB (ESP32-S3)", 6, 10);
+
+    // Wi-Fi & ESPTunnel Status
+    _spr.setTextDatum(MR_DATUM);
+    _spr.setTextColor(wifiConnected ? COLOR_GREEN : COLOR_RED, COLOR_CARD);
+    _spr.drawString(wifiConnected ? "WIFI" : "NO-WIFI", SCRW - 48, 10);
+
+    _spr.setTextColor(tunnelStarted ? COLOR_GREEN : tunnelEnabled ? COLOR_YELLOW : COLOR_MUTED, COLOR_CARD);
+    _spr.drawString(tunnelStarted ? "TUNNEL" : "TUN-OFF", SCRW - 6, 10);
+
+    // Fleet Summary Card
+    _spr.fillRoundRect(6, 23, SCRW - 12, 54, 6, COLOR_CARD);
+    _spr.drawRoundRect(6, 23, SCRW - 12, 54, 6, COLOR_BORDER);
+
+    // Total Power
+    _spr.setFont(&fonts::Font4);
+    _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+    _spr.setTextDatum(ML_DATUM);
+    char pBuf[16];
+    if (fabsf(totPwr) >= 1000.0f) {
+      snprintf(pBuf, sizeof(pBuf), "%.2f kW", totPwr / 1000.0f);
+    } else {
+      snprintf(pBuf, sizeof(pBuf), "%.0f W", totPwr);
+    }
+    _spr.drawString(pBuf, 14, 46);
+
+    // Right: Online batteries & Current
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextDatum(TR_DATUM);
+    _spr.setTextColor(COLOR_GREEN, COLOR_CARD);
+    char onlBuf[20];
+    snprintf(onlBuf, sizeof(onlBuf), "%d / 10 ОНЛАЙН", onlineCnt);
+    _spr.drawString(onlBuf, SCRW - 14, 28);
+
+    _spr.setTextDatum(BR_DATUM);
+    _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+    char cBuf[20];
+    snprintf(cBuf, sizeof(cBuf), "Σ %+.1f A", totCurr);
+    _spr.drawString(cBuf, SCRW - 14, 69);
+  }
+  _pushSlice(0);
+
+  // ─── SLICE 1 (y = 80..159): Nodes 1..5 Cards ─────────
+  _beginSlice();
+  {
+    for (uint8_t i = 0; i < 5; i++) {
+      int16_t bx = 6 + i * 46;
+      int16_t bw = 43;
+      int16_t by = 4;
+      int16_t bh = 72;
+
+      bool onl = isHubNodeOnline(i);
+      bool sel = (selectedHubNode == (i + 1));
+      bool flt = onl && (hubNodes[i].protectionStatus != 0);
+
+      _spr.fillRoundRect(bx, by, bw, bh, 4, sel ? COLOR_CARD_HI : COLOR_CARD);
+      _spr.drawRoundRect(bx, by, bw, bh, 4, flt ? COLOR_RED : sel ? COLOR_ACC : COLOR_BORDER);
+
+      // Node #
+      _spr.setFont(&fonts::Font0);
+      _spr.setTextColor(onl ? COLOR_ACC : COLOR_MUTED, sel ? COLOR_CARD_HI : COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      char nTag[6];
+      snprintf(nTag, sizeof(nTag), "#%d", i + 1);
+      _spr.drawString(nTag, bx + 3, by + 3);
+
+      if (flt) {
+        _spr.setTextDatum(TR_DATUM);
+        _spr.setTextColor(COLOR_RED, sel ? COLOR_CARD_HI : COLOR_CARD);
+        _spr.drawString("!", bx + bw - 3, by + 3);
+      }
+
+      if (onl) {
+        _spr.setFont(&fonts::Font2);
+        _spr.setTextColor(COLOR_TEXT, sel ? COLOR_CARD_HI : COLOR_CARD);
+        _spr.setTextDatum(MC_DATUM);
+        char vStr[8];
+        snprintf(vStr, sizeof(vStr), "%.1f", hubNodes[i].totalVoltage);
+        _spr.drawString(vStr, bx + bw / 2, by + 28);
+
+        _spr.setFont(&fonts::Font0);
+        _spr.setTextColor(_socColor(hubNodes[i].soc), sel ? COLOR_CARD_HI : COLOR_CARD);
+        char sStr[8];
+        snprintf(sStr, sizeof(sStr), "%d%%", hubNodes[i].soc);
+        _spr.drawString(sStr, bx + bw / 2, by + 45);
+
+        _spr.setTextColor(COLOR_MUTED, sel ? COLOR_CARD_HI : COLOR_CARD);
+        char aStr[8];
+        snprintf(aStr, sizeof(aStr), "%+.0fA", hubNodes[i].current);
+        _spr.drawString(aStr, bx + bw / 2, by + 58);
+      } else {
+        _spr.setFont(&fonts::Font0);
+        _spr.setTextColor(COLOR_MUTED, sel ? COLOR_CARD_HI : COLOR_CARD);
+        _spr.setTextDatum(MC_DATUM);
+        _spr.drawString("—.—", bx + bw / 2, by + 32);
+        _spr.drawString("ОФЛ", bx + bw / 2, by + 48);
+      }
+    }
+  }
+  _pushSlice(1);
+
+  // ─── SLICE 2 (y = 160..239): Nodes 6..10 Cards ────────
+  _beginSlice();
+  {
+    for (uint8_t i = 5; i < 10; i++) {
+      int16_t bx = 6 + (i - 5) * 46;
+      int16_t bw = 43;
+      int16_t by = 4;
+      int16_t bh = 72;
+
+      bool onl = isHubNodeOnline(i);
+      bool sel = (selectedHubNode == (i + 1));
+      bool flt = onl && (hubNodes[i].protectionStatus != 0);
+
+      _spr.fillRoundRect(bx, by, bw, bh, 4, sel ? COLOR_CARD_HI : COLOR_CARD);
+      _spr.drawRoundRect(bx, by, bw, bh, 4, flt ? COLOR_RED : sel ? COLOR_ACC : COLOR_BORDER);
+
+      _spr.setFont(&fonts::Font0);
+      _spr.setTextColor(onl ? COLOR_ACC : COLOR_MUTED, sel ? COLOR_CARD_HI : COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      char nTag[6];
+      snprintf(nTag, sizeof(nTag), "#%d", i + 1);
+      _spr.drawString(nTag, bx + 3, by + 3);
+
+      if (flt) {
+        _spr.setTextDatum(TR_DATUM);
+        _spr.setTextColor(COLOR_RED, sel ? COLOR_CARD_HI : COLOR_CARD);
+        _spr.drawString("!", bx + bw - 3, by + 3);
+      }
+
+      if (onl) {
+        _spr.setFont(&fonts::Font2);
+        _spr.setTextColor(COLOR_TEXT, sel ? COLOR_CARD_HI : COLOR_CARD);
+        _spr.setTextDatum(MC_DATUM);
+        char vStr[8];
+        snprintf(vStr, sizeof(vStr), "%.1f", hubNodes[i].totalVoltage);
+        _spr.drawString(vStr, bx + bw / 2, by + 28);
+
+        _spr.setFont(&fonts::Font0);
+        _spr.setTextColor(_socColor(hubNodes[i].soc), sel ? COLOR_CARD_HI : COLOR_CARD);
+        char sStr[8];
+        snprintf(sStr, sizeof(sStr), "%d%%", hubNodes[i].soc);
+        _spr.drawString(sStr, bx + bw / 2, by + 45);
+
+        _spr.setTextColor(COLOR_MUTED, sel ? COLOR_CARD_HI : COLOR_CARD);
+        char aStr[8];
+        snprintf(aStr, sizeof(aStr), "%+.0fA", hubNodes[i].current);
+        _spr.drawString(aStr, bx + bw / 2, by + 58);
+      } else {
+        _spr.setFont(&fonts::Font0);
+        _spr.setTextColor(COLOR_MUTED, sel ? COLOR_CARD_HI : COLOR_CARD);
+        _spr.setTextDatum(MC_DATUM);
+        _spr.drawString("—.—", bx + bw / 2, by + 32);
+        _spr.drawString("ОФЛ", bx + bw / 2, by + 48);
+      }
+    }
+  }
+  _pushSlice(2);
+
+  // ─── SLICE 3 (y = 240..319): Totals & Footer ──────────
+  _beginSlice();
+  {
+    _spr.fillRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_CARD);
+    _spr.drawRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_BORDER);
+
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+    _spr.setTextDatum(TL_DATUM);
+    _spr.drawString("ЗАПАС ЕНЕРГІЇ МЕРЕЖІ", 14, 8);
+
+    _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+    _spr.setTextDatum(TR_DATUM);
+    char capBuf[32];
+    snprintf(capBuf, sizeof(capBuf), "%.0f / %.0f Ah", totRemAh, totNomAh);
+    _spr.drawString(capBuf, SCRW - 14, 8);
+
+    // Fleet Energy progress bar
+    float fleetPct = totNomAh > 0 ? (totRemAh / totNomAh) : 0;
+    _spr.fillRect(14, 28, SCRW - 28, 6, COLOR_BG);
+    int16_t fFillW = (int16_t)((SCRW - 28) * _clampVal(fleetPct, 0.0f, 1.0f));
+    if (fFillW > 0) _spr.fillRect(14, 28, fFillW, 6, COLOR_ACC);
+
+    _spr.setFont(&fonts::efontCN_12);
+    _spr.setTextDatum(BL_DATUM);
+    _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+    char kwhBuf[24];
+    snprintf(kwhBuf, sizeof(kwhBuf), "~%.1f кВт·год", (totRemAh * 51.2f) / 1000.0f);
+    _spr.drawString(kwhBuf, 14, 52);
+
+    // Footer
+    _spr.setTextDatum(MR_DATUM);
+    _spr.setTextColor(COLOR_ACC, COLOR_BG);
+    _spr.drawString("● ○ ○ (Хаб Огляд)", SCRW - 10, 70);
+  }
+  _pushSlice(3);
+}
+
+// Page 1: Hub Selected Node Detail
+static void _renderHubNodeDetail() {
+  uint8_t nIdx = selectedHubNode - 1;
+  if (nIdx >= MESH_MAX_NODES) nIdx = 0;
+  HubNodeState& st = hubNodes[nIdx];
+  bool onl = isHubNodeOnline(nIdx);
+
+  for (uint8_t s = 0; s < 4; s++) {
+    _beginSlice();
+
+    if (s == 0) {
+      // Header with Node Switcher Indicator
+      _spr.fillRect(0, 0, SCRW, 20, COLOR_CARD);
+      _spr.drawFastHLine(0, 19, SCRW, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+      _spr.setTextDatum(ML_DATUM);
+      char hBuf[32];
+      snprintf(hBuf, sizeof(hBuf), "БАТАРЕЯ #%d: %s", selectedHubNode, onl ? st.name : "ОФЛАЙН");
+      _spr.drawString(hBuf, 8, 10);
+
+      _spr.setTextDatum(MR_DATUM);
+      _spr.setTextColor(onl ? COLOR_GREEN : COLOR_RED, COLOR_CARD);
+      _spr.drawString(onl ? "✓ ОНЛАЙН" : "✗ ВТРАЧЕНО", SCRW - 8, 10);
+
+      // Card 1: SoC & Voltage
+      _spr.fillRoundRect(6, 24, SCRW - 12, 52, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 24, SCRW - 12, 52, 6, COLOR_BORDER);
+
+      if (onl) {
+        _spr.setFont(&fonts::Font4);
+        _spr.setTextColor(_socColor(st.soc), COLOR_CARD);
+        _spr.setTextDatum(ML_DATUM);
+        char socBuf[8];
+        snprintf(socBuf, sizeof(socBuf), "%d%%", st.soc);
+        _spr.drawString(socBuf, 14, 50);
+
+        _spr.setFont(&fonts::Font4);
+        _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+        _spr.setTextDatum(MR_DATUM);
+        char vBuf[12];
+        snprintf(vBuf, sizeof(vBuf), "%.2f V", st.totalVoltage);
+        _spr.drawString(vBuf, SCRW - 14, 50);
+      } else {
+        _spr.setFont(&fonts::efontCN_12);
+        _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+        _spr.setTextDatum(MC_DATUM);
+        _spr.drawString("Немає даних від цієї батареї", SCRW / 2, 50);
+      }
+    } else if (s == 1) {
+      _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
+
+      if (onl) {
+        _spr.setFont(&fonts::efontCN_12);
+        _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+        _spr.setTextDatum(TL_DATUM);
+        _spr.drawString("СТРУМ ТА ПОТУЖНІСТЬ", 14, 8);
+
+        _spr.setFont(&fonts::Font4);
+        _spr.setTextColor(st.current > 0.15f ? COLOR_GREEN : st.current < -0.15f ? COLOR_YELLOW : COLOR_TEXT, COLOR_CARD);
+        char aBuf[12];
+        snprintf(aBuf, sizeof(aBuf), "%+.1f A", st.current);
+        _spr.drawString(aBuf, 14, 25);
+
+        _spr.setTextDatum(TR_DATUM);
+        _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+        char pBuf[12];
+        snprintf(pBuf, sizeof(pBuf), "%d W", (int)fabsf(st.totalVoltage * st.current));
+        _spr.drawString(pBuf, SCRW - 14, 25);
+
+        _spr.setFont(&fonts::efontCN_12);
+        _spr.setTextDatum(BL_DATUM);
+        _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+        char ahBuf[28];
+        snprintf(ahBuf, sizeof(ahBuf), "Залишок: %.1f / %.0f Ah", st.capacityRemaining, st.capacityTotal);
+        _spr.drawString(ahBuf, 14, 71);
+      } else {
+        _spr.setFont(&fonts::efontCN_12);
+        _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+        _spr.setTextDatum(MC_DATUM);
+        _spr.drawString("Вузол не надсилає телеметрію", SCRW / 2, 40);
+      }
+    } else if (s == 2) {
+      _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
+
+      if (onl) {
+        _spr.setFont(&fonts::efontCN_12);
+        _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+        _spr.setTextDatum(TL_DATUM);
+        _spr.drawString("ТЕМПЕРАТУРИ ТА ЗАХИСТ", 14, 8);
+
+        _spr.setTextColor(_tempColor(st.temperatures[0]), COLOR_CARD);
+        char tStr[24];
+        snprintf(tStr, sizeof(tStr), "T1:%.0f° T2:%.0f°", st.temperatures[0], st.temperatures[1]);
+        _spr.drawString(tStr, 14, 28);
+
+        uint16_t ps = st.protectionStatus;
+        _spr.setTextDatum(BL_DATUM);
+        if (ps == 0) {
+          _spr.setTextColor(COLOR_GREEN, COLOR_CARD);
+          _spr.drawString("✓ Стан захисту: НОРМА", 14, 71);
+        } else {
+          _spr.setTextColor(COLOR_RED, COLOR_CARD);
+          char psBuf[32];
+          snprintf(psBuf, sizeof(psBuf), "! ЗАХИСТ: АВАРІЯ 0x%04X", ps);
+          _spr.drawString(psBuf, 14, 71);
+        }
+      } else {
+        _spr.setFont(&fonts::efontCN_12);
+        _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+        _spr.setTextDatum(MC_DATUM);
+        _spr.drawString("Очікування зв'язку по ESP-NOW...", SCRW / 2, 40);
+      }
+    } else if (s == 3) {
+      _spr.fillRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_BORDER);
+
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("НАВІГАЦІЯ ВУЗЛІВ", 14, 8);
+
+      _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+      _spr.drawString("Кнопка BOOT: наступна нода", 14, 28);
+
+      // Footer
+      _spr.setTextDatum(MR_DATUM);
+      _spr.setTextColor(COLOR_ACC, COLOR_BG);
+      _spr.drawString("○ ● ○ (2/3)", SCRW - 10, 70);
+    }
+
+    _pushSlice(s);
+  }
+}
+
+// Page 2: Hub System Status & ESPTunnel
+static void _renderHubStatus() {
+  for (uint8_t s = 0; s < 4; s++) {
+    _beginSlice();
+
+    if (s == 0) {
+      _spr.fillRect(0, 0, SCRW, 20, COLOR_CARD);
+      _spr.drawFastHLine(0, 19, SCRW, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+      _spr.setTextDatum(ML_DATUM);
+      _spr.drawString("ТЕХНІЧНИЙ СТАН ХАБА", 8, 10);
+
+      _spr.fillRoundRect(6, 24, SCRW - 12, 52, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 24, SCRW - 12, 52, 6, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("WI-FI ПІДКЛЮЧЕННЯ", 14, 28);
+
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      char wBuf[36];
+      snprintf(wBuf, sizeof(wBuf), "IP: %s (%d dBm)", wifiConnected ? WiFi.localIP().toString().c_str() : "Немає", WiFi.RSSI());
+      _spr.drawString(wBuf, 14, 43);
+
+      char apBuf[36];
+      snprintf(apBuf, sizeof(apBuf), "AP: %s (ch%d)", WiFi.softAPIP().toString().c_str(), hubChannel);
+      _spr.drawString(apBuf, 14, 58);
+    } else if (s == 1) {
+      _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("ВІДДАЛЕНИЙ ТУНЕЛЬ ESPTUNNEL", 14, 7);
+
+      _spr.setTextColor(tunnelStarted ? COLOR_GREEN : tunnelEnabled ? COLOR_YELLOW : COLOR_MUTED, COLOR_CARD);
+      _spr.drawString(tunnelStarted ? "✓ АКТИВНИЙ (ONLINE)" : tunnelEnabled ? "⏳ З'ЄДНАННЯ..." : "✗ ВИМКНЕНО", 14, 24);
+
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      char srvBuf[36];
+      String srv = tunnelDomain.length() > 0 ? tunnelDomain : String("(не вказано)");
+      if (srv.length() > 22) srv = srv.substring(0, 19) + "...";
+      snprintf(srvBuf, sizeof(srvBuf), "Домен: %s", srv.c_str());
+      _spr.drawString(srvBuf, 14, 41);
+
+      char devBuf[36];
+      String dev = tunnelDevice.length() > 0 ? tunnelDevice : String("(auto)");
+      snprintf(devBuf, sizeof(devBuf), "Пристрій: %s", dev.c_str());
+      _spr.drawString(devBuf, 14, 58);
+    } else if (s == 2) {
+      _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("ESP-NOW МЕРЕЖА ТА PSRAM", 14, 7);
+
+      uint8_t onl = 0;
+      for (uint8_t i = 0; i < MESH_MAX_NODES; i++) if (isHubNodeOnline(i)) onl++;
+
+      _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+      char mBuf[32];
+      snprintf(mBuf, sizeof(mBuf), "Батарей онлайн: %d з 10", onl);
+      _spr.drawString(mBuf, 14, 24);
+
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      char psBuf[36];
+      snprintf(psBuf, sizeof(psBuf), "PSRAM Вільна: %d KB", (int)(ESP.getFreePsram() / 1024));
+      _spr.drawString(psBuf, 14, 41);
+
+      char hstBuf[36];
+      snprintf(hstBuf, sizeof(hstBuf), "Історія: %d точок (6 год @ 30с)", HUB_HISTORY_CAP);
+      _spr.drawString(hstBuf, 14, 58);
+    } else if (s == 3) {
+      _spr.fillRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("ПАМ'ЯТЬ ТА МІКРОКОНТРОЛЕР", 14, 8);
+
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      char hpBuf[36];
+      snprintf(hpBuf, sizeof(hpBuf), "ESP32-S3 • Heap: %d KB", (int)(ESP.getFreeHeap() / 1024));
+      _spr.drawString(hpBuf, 14, 26);
+
+      // Footer
+      _spr.setTextDatum(MR_DATUM);
+      _spr.setTextColor(COLOR_ACC, COLOR_BG);
+      _spr.drawString("○ ○ ● (3/3)", SCRW - 10, 70);
+    }
+
+    _pushSlice(s);
+  }
+}
+
+// ═══════════════════════════════════════════════════════
+//  3. ROLE_REPEATER — РЕТРАНСЛЯТОР ESP-NOW
+// ═══════════════════════════════════════════════════════
+
+static void _renderRepeaterScreen() {
+  for (uint8_t s = 0; s < 4; s++) {
+    _beginSlice();
+
+    if (s == 0) {
+      _spr.fillRect(0, 0, SCRW, 20, COLOR_CARD);
+      _spr.drawFastHLine(0, 19, SCRW, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+      _spr.setTextDatum(ML_DATUM);
+      _spr.drawString("JBD REPEATER MESH", 8, 10);
+
+      _spr.fillRoundRect(6, 24, SCRW - 12, 52, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 24, SCRW - 12, 52, 6, COLOR_BORDER);
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("РЕЖИМ РЕТРАНСЛЯТОРА", 14, 28);
+
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      char chBuf[32];
+      snprintf(chBuf, sizeof(chBuf), "Канал ESP-NOW: ch%d", hubChannel);
+      _spr.drawString(chBuf, 14, 43);
+
+      char apBuf[32];
+      snprintf(apBuf, sizeof(apBuf), "AP: %s", WiFi.softAPIP().toString().c_str());
+      _spr.drawString(apBuf, 14, 58);
+    } else if (s == 1) {
+      _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
+
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("СТАТИСТИКА РЕТРАНСЛЯЦІЇ", 14, 7);
+
+      _spr.setFont(&fonts::Font4);
+      _spr.setTextColor(COLOR_ACC, COLOR_CARD);
+      char relBuf[16];
+      snprintf(relBuf, sizeof(relBuf), "%u", repeaterRelayedCount);
+      _spr.drawString(relBuf, 14, 25);
+
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextDatum(BL_DATUM);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      char dedupBuf[36];
+      snprintf(dedupBuf, sizeof(dedupBuf), "Фільтр дублів (48): %u", repeaterDedupCount);
+      _spr.drawString(dedupBuf, 14, 71);
+    } else if (s == 2) {
+      _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_BORDER);
+
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("ЕНЕРГОЗБЕРЕЖЕННЯ (HYBRID SLEEP)", 14, 7);
+
+      _spr.setTextColor(webServerActive ? COLOR_GREEN : COLOR_YELLOW, COLOR_CARD);
+      _spr.drawString(webServerActive ? "✓ ВЕБ-СЕРВІС АКТИВНИЙ" : "💤 СОН (АКТИВНИЙ РЕТРАНСЛЯТОР)", 14, 25);
+
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      _spr.setTextDatum(BL_DATUM);
+      _spr.drawString("BOOT кнопка: розбудити веб", 14, 71);
+    } else if (s == 3) {
+      _spr.fillRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_CARD);
+      _spr.drawRoundRect(6, 3, SCRW - 12, 54, 6, COLOR_BORDER);
+
+      _spr.setFont(&fonts::efontCN_12);
+      _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
+      _spr.setTextDatum(TL_DATUM);
+      _spr.drawString("СИСТЕМА", 14, 8);
+
+      _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
+      char hBuf[32];
+      snprintf(hBuf, sizeof(hBuf), "Heap: %d KB", (int)(ESP.getFreeHeap() / 1024));
+      _spr.drawString(hBuf, 14, 26);
+
+      _spr.setTextDatum(MR_DATUM);
+      _spr.setTextColor(COLOR_ACC, COLOR_BG);
+      _spr.drawString("● Репітер", SCRW - 10, 70);
+    }
+
+    _pushSlice(s);
+  }
+}
+
+// ─── Boot Splash ──────────────────────────────────────
+static void _splash() {
+  _tft.fillScreen(COLOR_BG);
+
+  _tft.setFont(&fonts::Font4);
+  _tft.setTextColor(COLOR_ACC, COLOR_BG);
+  _tft.setTextDatum(MC_DATUM);
+  _tft.drawString("JBD SMART BMS", SCRW / 2, SCRH / 2 - 45);
+
+  _tft.setFont(&fonts::efontCN_12);
+  _tft.setTextColor(COLOR_MUTED, COLOR_BG);
+  _tft.drawString("Distributed ESP-NOW Mesh & Hub", SCRW / 2, SCRH / 2 - 15);
+
+  const char* rStr = (deviceRole == ROLE_WIFI_HUB) ? "РОЛЬ: WI-FI ХАБ (HUB)" :
+                     (deviceRole == ROLE_REPEATER) ? "РОЛЬ: РЕТРАНСЛЯТОР (REPEATER)" :
+                                                     "РОЛЬ: ВУЗОЛ БАТАРЕЇ (NODE)";
+  _tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  _tft.drawString(rStr, SCRW / 2, SCRH / 2 + 10);
+
+  // Progress Bar
+  int16_t bx = 30, by = SCRH / 2 + 35, bw = SCRW - 60;
+  _tft.drawRoundRect(bx, by, bw, 8, 3, COLOR_BORDER);
+  for (uint8_t p = 0; p <= 100; p += 5) {
+    int16_t fw = (int16_t)((bw - 2) * (p / 100.0f));
+    if (fw > 0) _tft.fillRect(bx + 1, by + 1, fw, 6, COLOR_ACC);
+    delay(15);
+    yield();
+  }
+
+  _tft.setFont(&fonts::efontCN_12);
+  _tft.setTextColor(COLOR_GREEN, COLOR_BG);
+  _tft.drawString("Систему ініціалізовано!", SCRW / 2, SCRH / 2 + 65);
+  delay(350);
 }
 
 // ═══════════════════════════════════════════════════════
@@ -549,118 +1110,147 @@ static void _splash() {
 inline bool initDisplay() {
   Serial.println("[Display] initDisplay() LovyanGFX + ST7789 240×320");
 
-  // LovyanGFX: init() застосовує конфіг з lgfx_config.h (SPI, Panel, Backlight)
   _tft.init();
-  _tft.setRotation(0);    // Portrait, USB connector down
-  _tft.fillScreen(C_BG);
-  // LovyanGFX не потребує setSwapBytes() — байтовий порядок RGB565
-  // налаштовується автоматично через Panel_ST7789 конфіг
+  _tft.setRotation(0); // Портретна орієнтація, роз'єм USB знизу
+  _tft.fillScreen(COLOR_BG);
 
-  // Підсвітка — вбудований PWM LovyanGFX (Light_PWM з lgfx_config.h)
-  // Замінює ручний analogWrite/ledcWrite — більше не потрібен!
-  _tft.setBrightness(_brt);   // 0-255, LEDC PWM channel 7, GPIO11
-  Serial.printf("[Display] Backlight GPIO11, setBrightness(%d)\n", _brt);
+  // Створення 80px DMA спрайту для усунення мерехтіння
+  _spr.setColorDepth(16);
+  if (_spr.createSprite(SCRW, SPRITE_H)) {
+    _sprOk = true;
+    Serial.println("[Display] 80px LGFX_Sprite allocated successfully (38.4 KB)");
+  } else {
+    _sprOk = false;
+    Serial.println("[Display] Warning: Sprite allocation failed, rendering direct");
+  }
 
+  _tft.setBrightness(_brt);
   displayDetected = true;
   displayActive   = true;
 
   _splash();
-  _tft.fillScreen(C_BG);
+  _tft.fillScreen(COLOR_BG);
 
   _pgTimer  = millis();
   _drawTimer = 0;
   _inited   = true;
 
-  Serial.println("[Display] initDisplay() LovyanGFX OK");
+  Serial.println("[Display] initDisplay() OK");
   return true;
 }
 
-// Оновлення — викликати у loop()
 inline void handleDisplay() {
   if (!_inited || !displayDetected || !displayActive) return;
 
   uint32_t now = millis();
 
-  // Авто-перемикання
-  if (now - _pgTimer >= _PG_MS) {
-    _pg = (_pg+1) % _PG_CNT;
+  // Авто-ротація сторінок
+  if (deviceRole != ROLE_REPEATER && (now - _pgTimer >= _PG_MS)) {
+    _pg = (_pg + 1) % _PG_CNT;
     _pgTimer = now;
     _drawTimer = 0;
-    Serial.printf("[Display] Page %d → %s\n", _pg, _pgNames[_pg]);
   }
 
-  // Throttle
+  // Обмеження частоти перемальовування
   if (now - _drawTimer < _DRAW_MS) return;
   _drawTimer = now;
 
-  // Render
-  switch (_pg) {
-    case 0: _hdr("JBD BMS Controller"); _pg0(); break;
-    case 1: _hdr("Напруги клітин");      _pg1(); break;
-    case 2: _hdr("Статус системи");      _pg2(); break;
+  // Вибір рендеру відповідно до ролі пристрою
+  if (deviceRole == ROLE_WIFI_HUB) {
+    switch (_pg) {
+      case 0: _renderHubOverview();   break;
+      case 1: _renderHubNodeDetail(); break;
+      case 2: _renderHubStatus();     break;
+      default: _renderHubOverview();  break;
+    }
+  } else if (deviceRole == ROLE_REPEATER) {
+    _renderRepeaterScreen();
+  } else {
+    // ROLE_BMS_NODE
+    switch (_pg) {
+      case 0: _renderNodeDashboard(); break;
+      case 1: _renderNodeCells();     break;
+      case 2: _renderNodeStatus();    break;
+      default: _renderNodeDashboard(); break;
+    }
   }
-  _ftr(_pg);
 
   yield();
 }
 
-// Перемкнути сторінку вручну
 inline void nextDisplayPage() {
-  _pg = (_pg+1) % _PG_CNT;
+  if (deviceRole == ROLE_WIFI_HUB && _pg == 1) {
+    // On Hub Page 1 (Node Detail), cycle through nodes 1..10
+    selectedHubNode = (selectedHubNode % MESH_MAX_NODES) + 1;
+  } else {
+    _pg = (_pg + 1) % _PG_CNT;
+  }
   _pgTimer = millis();
   _drawTimer = 0;
 }
 
-// Яскравість підсвітки 0-255 — LovyanGFX Light_PWM (GPIO11, LEDC ch7)
+inline void nextHubNode() {
+  selectedHubNode = (selectedHubNode % MESH_MAX_NODES) + 1;
+  _drawTimer = 0;
+}
+
+inline void selectHubNode(uint8_t id) {
+  if (id >= 1 && id <= MESH_MAX_NODES) {
+    selectedHubNode = id;
+    _drawTimer = 0;
+  }
+}
+
 inline void setDisplayBrightness(uint8_t brt) {
   _brt = brt;
-  _tft.setBrightness(brt);   // вбудований PWM — не треба analogWrite!
+  _tft.setBrightness(brt);
 }
 
-// Увімкнути/вимкнути підсвітку (використовується з /display?cmd=toggle)
 inline void setDisplayPower(bool on) {
   displayActive = on;
-  _tft.setBrightness(on ? _brt : 0);   // LovyanGFX: 0 = підсвітка вимкнена
-  if (!on) _tft.fillScreen(C_BG);
+  _tft.setBrightness(on ? _brt : 0);
+  if (!on) _tft.fillScreen(COLOR_BG);
 }
 
-// Інтервал авто-ротації (мс)
-inline void setPageInterval(uint32_t ms) { _PG_MS = ms; }
+inline void setPageInterval(uint32_t ms) {
+  _PG_MS = ms;
+}
 
 // ─── OTA Display Feedback ──────────────────────────
 inline void otaUpdateStart() {
   if (!_inited || !displayActive) return;
-  _tft.fillScreen(C_BG);
-  _tft.setTextColor(C_RED, C_BG);
-  _tft.setTextSize(2);
-  _tft.setCursor(10, 10);
+  _tft.fillScreen(COLOR_BG);
+  _tft.setTextColor(COLOR_RED, COLOR_BG);
+  _tft.setFont(&fonts::Font4);
+  _tft.setCursor(10, 20);
   _tft.println("OTA UPDATE");
-  _tft.setTextColor(C_WHITE, C_BG);
-  _tft.setTextSize(1);
-  _tft.setCursor(10, 40);
-  _tft.println("Downloading...");
-  _tft.drawRect(10, 65, 220, 18, C_WHITE);
+  _tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  _tft.setFont(&fonts::efontCN_12);
+  _tft.setCursor(10, 60);
+  _tft.println("Завантаження прошивки...");
+  _tft.drawRoundRect(10, 85, 220, 18, 4, COLOR_BORDER);
 }
 
 inline void otaUpdateProgress(int percent) {
   if (!_inited || !displayActive) return;
-  int pw = (218 * percent) / 100;
-  if (pw > 0) _tft.fillRect(11, 66, pw, 16, C_GREEN);
-  _tft.setTextColor(C_WHITE, C_BG);
-  _tft.setTextSize(1);
-  _tft.setCursor(10, 90);
-  _tft.printf("Progress: %d%%", percent);
+  int pw = (216 * percent) / 100;
+  if (pw > 0) _tft.fillRect(12, 87, pw, 14, COLOR_GREEN);
+  _tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  _tft.setFont(&fonts::Font2);
+  _tft.setCursor(10, 115);
+  _tft.printf("Прогрес: %d%%", percent);
 }
 
 inline void otaUpdateComplete() {
   if (!_inited || !displayActive) return;
-  _tft.fillScreen(C_BG);
-  _tft.setTextColor(C_GREEN, C_BG);
-  _tft.setTextSize(2);
+  _tft.fillScreen(COLOR_BG);
+  _tft.setTextColor(COLOR_GREEN, COLOR_BG);
+  _tft.setFont(&fonts::Font4);
   _tft.setCursor(10, 40);
-  _tft.println("SUCCESS!");
-  _tft.setTextSize(1);
-  _tft.setCursor(10, 70);
-  _tft.println("Rebooting...");
-  delay(1000);
+  _tft.println("УСПІШНО!");
+  _tft.setFont(&fonts::efontCN_12);
+  _tft.setTextColor(COLOR_TEXT, COLOR_BG);
+  _tft.setCursor(10, 80);
+  _tft.println("Перезавантаження пристрою...");
+  delay(800);
 }

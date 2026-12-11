@@ -46,7 +46,7 @@ export const translations = {
   uk: {
     // Header & Tabs
     appName: 'JBD Smart BMS',
-    appSub: 'Bluetooth Моніторинг, ESP32 Прошивка & Supabase Cloud',
+    appSub: 'Моніторинг BLE, ESP-NOW Mesh на 10 батарей та ESPTunnel',
     demoMode: 'Демо / Симуляція',
     bleDevice: 'BLE Пристрій',
     connected: 'Підключено',
@@ -55,14 +55,10 @@ export const translations = {
     connectBle: 'Підключити BLE',
     bmsOk: 'BMS в нормі',
     protectionActive: 'Захист',
-    supabaseCloud: 'Supabase Cloud',
-    supabaseOff: 'Supabase Off',
-    googleSignIn: 'Google Вхід',
 
     tabs: {
       dashboard: 'Головна Панель',
-      supabase: '☁️ Supabase Cloud',
-      fleet: 'Флотилія BMS',
+      fleet: '🔋 Мережа (10 BMS)',
       cells: 'Осередки (Cells)',
       charts: 'Графіки & Історія',
       notifications: 'Сповіщення та Пороги',
@@ -73,34 +69,13 @@ export const translations = {
     },
 
     footer: {
-      version: 'JBD Smart BMS BLE Manager v1.2',
+      version: 'JBD Smart BMS BLE Manager v2.0',
       voltage: 'Вольтаж',
       current: 'Струм',
       delta: 'ΔV',
       demo: 'Демо-режим',
       bleConnected: "BLE З'єднано",
       disconnected: 'Непідключено',
-    },
-
-    supabaseModes: {
-      title: 'Режим підключення до баз даних Supabase',
-      modeStandard: 'Простий користувач (Спільна база)',
-      modeExpert: 'Експерт (Власна база Supabase)',
-      badgeStandard: 'Спільна Хмара Supabase',
-      badgeExpert: 'Персональна База',
-      standardDesc: 'Ви використовуєте готову спільну базу даних Supabase. Усі дані ваших BMS батарей прив’язані до вашого облікового запису та надійно захищені.',
-      expertDesc: 'Експертний режим дозволяє підключити власний проєкт Supabase, власні ключі API, створити таблицю та керувати доступом.',
-      expertGuideTitle: '💡 Інструкція: Як створити та налаштувати власну базу Supabase',
-      step1Title: '1. Реєстрація проєкту в Supabase',
-      step1Body: 'Зареєструйтесь безкоштовно на supabase.com та створіть "New Project". Задайте назву та пароль бази.',
-      step2Title: '2. Копіювання Project URL та Anon API Key',
-      step2Body: 'В панелі Supabase відкрийте Project Settings > API. Скопіюйте Project URL та anon public key.',
-      step3Title: '3. Створення таблиці bms_telemetry',
-      step3Body: 'Відкрийте "SQL Editor" у Supabase, вставте підготовлений SQL скрипт з розділу нижче та натисніть "Run".',
-      step4Title: '4. Введення даних у додаток',
-      step4Body: 'Вставте ваш Project URL та Anon Key у відповідні поля під цією інструкцією та натисніть "Тест з’єднання".',
-      step5Title: '5. Прошивка ESP32 під власну базу',
-      step5Body: 'На вкладці "⚡ Прошивка ESP32" вкажіть ваш новий Supabase URL для автономної відправки даних шлюзом.',
     },
 
     // About App Page
@@ -114,8 +89,8 @@ export const translations = {
         bleDesc: 'Пряме чисте зчитування по Bluetooth 5.0 LE без каблевого зєднання',
         esp32Boards: '5+ ESP32 Моделей',
         esp32Desc: 'C3 Super Mini, S3 Super Mini, S3 FH4R2 (2MB PSRAM), S3/C3 Standard',
-        cloudSync: 'Supabase Cloud Sync',
-        cloudDesc: 'Синхронізація флоту батарей та онлайн телеметрія з будь-якої точки світу',
+        cloudSync: 'ESP-NOW Mesh & ESPTunnel',
+        cloudDesc: 'Бездротова мережа до 10 батарей, репітери та віддалений доступ через тунель',
         displaySupport: 'ST7789 TFT Дисплей',
         displayDesc: 'Повна підтримка екранів SPI (240x240, 135x240, 170x320) або режим Headless',
       },
@@ -137,8 +112,8 @@ export const translations = {
       feat5Title: '5. Підтримка ESP32-S3 FH4R2 (2MB PSRAM)',
       feat5Desc: 'Спеціалізована підтримка популярного чіпа ESP32-S3FH4R2 із 4MB Flash та 2MB Quad PSRAM прямо на чіпі. Автоматичне налаштування пінів CDC, BLE та SPI для роботи з графічним дисплеєм або у режимі шлюзу.',
 
-      feat6Title: '6. Хмара Supabase Cloud & Управління Флотилією',
-      feat6Desc: 'Синхронізація декількох акумуляторних систем BMS у єдиній хмарі. Авторизований доступ через Google OAuth, фільтрація за пристроями та спостереження за станом флотилії резервного живлення.',
+      feat6Title: '6. Розподілена Мережа 10 Батарей (ESP-NOW + ESPTunnel)',
+      feat6Desc: 'Об’єднання до 10 акумуляторних систем у єдину бездротову mesh-мережу з ретрансляторами та центральним Wi-Fi Хабом.',
 
       feat7Title: '7. Налаштування Параметрів EEPROM BMS',
       feat7Desc: 'Пряме зчитування та запис регістрів захисту JBD BMS: пороги Overvoltage (OVP), Undervoltage (UVP), Overcurrent (OCP), розрахована ємність та примусове керування ключами Charge/Discharge MOSFET.',
@@ -179,7 +154,7 @@ export const translations = {
   en: {
     // Header & Tabs
     appName: 'JBD Smart BMS',
-    appSub: 'Bluetooth Monitoring, ESP32 Flashing & Supabase Cloud',
+    appSub: 'BLE Monitoring, 10-Battery ESP-NOW Mesh & ESPTunnel',
     demoMode: 'Demo / Simulation',
     bleDevice: 'BLE Device',
     connected: 'Connected',
@@ -188,14 +163,10 @@ export const translations = {
     connectBle: 'Connect BLE',
     bmsOk: 'BMS Normal',
     protectionActive: 'Protection',
-    supabaseCloud: 'Supabase Cloud',
-    supabaseOff: 'Supabase Off',
-    googleSignIn: 'Google Sign In',
 
     tabs: {
       dashboard: 'Dashboard',
-      supabase: '☁️ Supabase Cloud',
-      fleet: 'BMS Fleet',
+      fleet: '🔋 Mesh Fleet (10 BMS)',
       cells: 'Cells Status',
       charts: 'Charts & Logs',
       notifications: 'Alerts & Thresholds',
@@ -206,34 +177,13 @@ export const translations = {
     },
 
     footer: {
-      version: 'JBD Smart BMS BLE Manager v1.2',
+      version: 'JBD Smart BMS BLE Manager v2.0',
       voltage: 'Voltage',
       current: 'Current',
       delta: 'ΔV',
       demo: 'Demo Mode',
       bleConnected: 'BLE Connected',
       disconnected: 'Disconnected',
-    },
-
-    supabaseModes: {
-      title: 'Supabase Database Connection Mode',
-      modeStandard: 'Standard User (Shared Database)',
-      modeExpert: 'Expert (Custom Supabase Database)',
-      badgeStandard: 'Shared Supabase Cloud',
-      badgeExpert: 'Personal Custom Database',
-      standardDesc: 'You are using the ready-to-use shared Supabase database. All your BMS telemetry is linked to your account and protected via Google OAuth / Row Level Security.',
-      expertDesc: 'Expert mode enables connecting your own custom Supabase project, custom API keys, creating tables, and managing database schema.',
-      expertGuideTitle: '💡 Guide: How to Create and Setup Your Own Supabase Database',
-      step1Title: '1. Create a Supabase Project',
-      step1Body: 'Sign up for free at supabase.com and create a "New Project". Choose a name and secure database password.',
-      step2Title: '2. Copy Project URL and Anon API Key',
-      step2Body: 'In the Supabase dashboard, go to Project Settings > API. Copy your "Project URL" and "anon public key".',
-      step3Title: '3. Create the bms_telemetry Table',
-      step3Body: 'Open the "SQL Editor" in Supabase, paste the provided SQL script from the section below, and click "Run".',
-      step4Title: '4. Enter Credentials in the App',
-      step4Body: 'Paste your Project URL and Anon Key into the input fields below and click "Test Connection" to verify.',
-      step5Title: '5. Flash ESP32 for Your Own Database',
-      step5Body: 'On the "⚡ ESP32 Flasher" tab, set your custom Supabase URL to send telemetry directly from your hardware gateway.',
     },
 
     // About App Page
@@ -247,8 +197,8 @@ export const translations = {
         bleDesc: 'Direct wireless telemetry reading via Bluetooth 5.0 LE without serial cables',
         esp32Boards: '5+ ESP32 Models',
         esp32Desc: 'C3 Super Mini, S3 Super Mini, S3 FH4R2 (2MB PSRAM), S3/C3 Standard',
-        cloudSync: 'Supabase Cloud Sync',
-        cloudDesc: 'Fleet battery synchronization and online telemetry accessible from anywhere',
+        cloudSync: 'ESP-NOW Mesh & ESPTunnel',
+        cloudDesc: 'Wireless network for up to 10 batteries with repeaters and secure tunnel access',
         displaySupport: 'ST7789 TFT Display',
         displayDesc: 'Full SPI screen support (240x240, 135x240, 170x320) or Headless gateway mode',
       },
@@ -270,8 +220,8 @@ export const translations = {
       feat5Title: '5. ESP32-S3 FH4R2 Support (2MB PSRAM)',
       feat5Desc: 'Dedicated configuration for the popular ESP32-S3FH4R2 chip featuring 4MB Flash + 2MB embedded Quad PSRAM inside the chip package. Preset pinouts for Native USB CDC, BLE, and SPI TFT display.',
 
-      feat6Title: '6. Supabase Cloud Sync & Fleet Dashboard',
-      feat6Desc: 'Synchronize multiple BMS battery systems in a single cloud database. Google OAuth sign-in, device filtering, and real-time fleet overview for backup power setups.',
+      feat6Title: '6. 10-Battery Mesh Network (ESP-NOW + ESPTunnel)',
+      feat6Desc: 'Combines up to 10 BMS battery packs into a unified wireless mesh with repeaters and central Wi-Fi Hub.',
 
       feat7Title: '7. BMS EEPROM Parameters Configuration',
       feat7Desc: 'Read and update hardware protection registers on the JBD BMS: Overvoltage (OVP), Undervoltage (UVP), Overcurrent (OCP), rated capacity, and direct manual toggle of Charge/Discharge MOSFETs.',

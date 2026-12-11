@@ -1,5 +1,22 @@
 import { bleManager } from './bleManager';
 
+export interface MeshNodeInfo {
+  id: number;
+  name: string;
+  online: boolean;
+  bmsConnected: boolean;
+  lastSeenSec: number;
+  voltage: number;
+  current: number;
+  soc: number;
+  power: number;
+  capacityRemaining: number;
+  capacityTotal: number;
+  cellCount?: number;
+  temperatures?: number[];
+  cellVoltages?: number[];
+}
+
 export interface Esp32Device {
   ip: string;
   name: string;
@@ -13,30 +30,94 @@ export interface Esp32Device {
 
 export interface Esp32WifiStatus {
   state: 'disconnected' | 'connecting' | 'connected' | 'error';
+  connectionType: 'ip' | 'tunnel';
   activeIp: string | null;
+  tunnelUrl: string;
   lastError: string | null;
   lastFetchTime: string | null;
+}
+
+export interface HistoryPoint {
+  t: number;
+  v: number;
+  i: number;
+  p: number;
+  soc: number;
 }
 
 class Esp32WifiService {
   public status: Esp32WifiStatus = {
     state: 'disconnected',
+    connectionType: 'ip',
     activeIp: null,
+    tunnelUrl: '',
     lastError: null,
     lastFetchTime: null,
   };
 
+  public tunnelSecret: string = '';
+  public selectedNodeId: number = 1;
+  public hubRole: number = 3; // 1=Node, 2=Repeater, 3=Hub
+  public hubChannel: number = 1;
+  public tunnelActive: boolean = false;
+  public totalPower: number = 0;
+  public totalCapacityAh: number = 0;
+  public remainingCapacityAh: number = 0;
+  public onlineCount: number = 0;
+
+  // 10-battery mesh nodes state (initialized with 10 slots)
+  public nodesList: MeshNodeInfo[] = Array.from({ length: 10 }, (_, i) => ({
+    id: i + 1,
+    name: `Акумулятор ${i + 1}`,
+    online: false,
+    bmsConnected: false,
+    lastSeenSec: 9999,
+    voltage: 0,
+    current: 0,
+    soc: 0,
+    power: 0,
+    capacityRemaining: 0,
+    capacityTotal: 100,
+    cellCount: 16,
+    temperatures: [],
+    cellVoltages: [],
+  }));
+
+  public historyPoints: HistoryPoint[] = [];
   public discoveredDevices: Esp32Device[] = [];
 
   private pollTimer: any = null;
-  private isScanning = false;
+  public isScanning = false;
   private listeners: Set<() => void> = new Set();
+  private pollCycleCounter: number = 0;
 
   constructor() {
-    // Load last IP from localStorage
+    const savedConnType = localStorage.getItem('esp32_conn_type') as 'ip' | 'tunnel' | null;
+    if (savedConnType) {
+      this.status.connectionType = savedConnType;
+    }
+
     const savedIp = localStorage.getItem('esp32_last_ip');
     if (savedIp) {
       this.status.activeIp = savedIp;
+    }
+
+    const savedTunnel = localStorage.getItem('esp32_tunnel_url');
+    if (savedTunnel) {
+      this.status.tunnelUrl = savedTunnel;
+    }
+
+    const savedSecret = localStorage.getItem('esp32_tunnel_secret');
+    if (savedSecret) {
+      this.tunnelSecret = savedSecret;
+    }
+
+    const savedNode = localStorage.getItem('esp32_selected_node');
+    if (savedNode) {
+      const parsed = parseInt(savedNode, 10);
+      if (parsed >= 1 && parsed <= 10) {
+        this.selectedNodeId = parsed;
+      }
     }
   }
 
@@ -51,6 +132,38 @@ class Esp32WifiService {
     this.listeners.forEach((fn) => fn());
   }
 
+  public isConnected(): boolean {
+    return this.status.state === 'connected';
+  }
+
+  public getBaseUrl(): string {
+    if (this.status.connectionType === 'tunnel' && this.status.tunnelUrl) {
+      return this.status.tunnelUrl.replace(/\/+$/, '');
+    }
+    const ip = this.status.activeIp || '192.168.4.1';
+    return ip.startsWith('http://') || ip.startsWith('https://') ? ip.replace(/\/+$/, '') : `http://${ip}`;
+  }
+
+  public getHeaders(): HeadersInit {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (this.tunnelSecret) {
+      headers['X-Hub-Secret'] = this.tunnelSecret;
+      headers['Authorization'] = `Bearer ${this.tunnelSecret}`;
+    }
+    return headers;
+  }
+
+  public selectNode(nodeId: number) {
+    if (nodeId < 1 || nodeId > 10) return;
+    this.selectedNodeId = nodeId;
+    localStorage.setItem('esp32_selected_node', String(nodeId));
+    this.notify();
+    // Immediate fetch for new active node
+    this.fetchActiveNodeTelemetry();
+  }
+
   /**
    * Scan Wi-Fi / Local Subnet for ESP32 BMS endpoints
    */
@@ -58,11 +171,10 @@ class Esp32WifiService {
     this.isScanning = true;
     this.notify();
 
-    // Standard ESP32 AP address, mDNS hostnames, and common local IP assignments
     const candidates = Array.from(
       new Set([
-        '192.168.4.1',        // ESP32 SoftAP default IP
-        'esp32-bms.local',    // mDNS standard hostname
+        '192.168.4.1', // ESP32 SoftAP default IP
+        'esp32-bms.local',
         'esp32.local',
         'bms.local',
         `${customSubnet}.100`,
@@ -76,13 +188,12 @@ class Esp32WifiService {
 
     const results: Esp32Device[] = [];
 
-    // Probe candidates in parallel with 1.2s timeout
     const fetchPromises = candidates.map(async (ip) => {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 1200);
 
-        const res = await fetch(`http://${ip}/api/data`, {
+        const res = await fetch(`http://${ip}/data`, {
           method: 'GET',
           signal: controller.signal,
           headers: { Accept: 'application/json' },
@@ -101,13 +212,13 @@ class Esp32WifiService {
               rssi: data.rssi || -55,
               isOnline,
               lastSeen: new Date().toLocaleTimeString('uk-UA'),
-              voltage: isOnline ? (data.total_voltage || 0) : 0,
-              soc: isOnline ? (data.soc || 0) : 0,
+              voltage: isOnline ? data.total_voltage || 0 : 0,
+              soc: isOnline ? data.soc || 0 : 0,
             };
             results.push(deviceObj);
           }
         }
-      } catch (e) {
+      } catch {
         // unreachable candidate
       }
     });
@@ -127,27 +238,70 @@ class Esp32WifiService {
     this.stopPolling();
     this.status = {
       state: 'connecting',
+      connectionType: 'ip',
       activeIp: ip,
+      tunnelUrl: this.status.tunnelUrl,
       lastError: null,
       lastFetchTime: null,
     };
     this.notify();
 
+    localStorage.setItem('esp32_conn_type', 'ip');
     localStorage.setItem('esp32_last_ip', ip);
 
-    // Initial fetch attempt
-    const success = await this.fetchEsp32Telemetry(ip);
+    const success = await this.fetchActiveNodeTelemetry();
 
     if (success) {
       this.status.state = 'connected';
       this.status.lastError = null;
-      this.startPolling(ip);
+      this.startPolling();
+      await this.fetchNodes();
       this.notify();
       return true;
     } else {
       this.status.state = 'disconnected';
-      this.status.lastError = `ESP32 офлайн або не відповідає за адресою http://${ip}/api/data`;
+      this.status.lastError = `ESP32 не відповідає за адресою http://${ip}`;
       bleManager.resetToZero(`ESP32 (${ip}) [Офлайн]`);
+      this.notify();
+      return false;
+    }
+  }
+
+  /**
+   * Connect to Wi-Fi Hub via ESPTunnel HTTPS URL
+   */
+  public async connectToTunnel(url: string, secret?: string): Promise<boolean> {
+    this.stopPolling();
+    const cleanUrl = url.trim().replace(/\/+$/, '');
+    this.status = {
+      state: 'connecting',
+      connectionType: 'tunnel',
+      activeIp: this.status.activeIp,
+      tunnelUrl: cleanUrl,
+      lastError: null,
+      lastFetchTime: null,
+    };
+    if (secret !== undefined) {
+      this.tunnelSecret = secret.trim();
+      localStorage.setItem('esp32_tunnel_secret', this.tunnelSecret);
+    }
+    localStorage.setItem('esp32_conn_type', 'tunnel');
+    localStorage.setItem('esp32_tunnel_url', cleanUrl);
+    this.notify();
+
+    const success = await this.fetchActiveNodeTelemetry();
+
+    if (success) {
+      this.status.state = 'connected';
+      this.status.lastError = null;
+      this.startPolling();
+      await this.fetchNodes();
+      this.notify();
+      return true;
+    } else {
+      this.status.state = 'disconnected';
+      this.status.lastError = `ESPTunnel Хаб не відповідає за адресою ${cleanUrl}`;
+      bleManager.resetToZero(`Хаб [Офлайн]`);
       this.notify();
       return false;
     }
@@ -156,8 +310,8 @@ class Esp32WifiService {
   public disconnect() {
     this.stopPolling();
     this.status = {
+      ...this.status,
       state: 'disconnected',
-      activeIp: null,
       lastError: null,
       lastFetchTime: null,
     };
@@ -165,10 +319,15 @@ class Esp32WifiService {
     this.notify();
   }
 
-  private startPolling(ip: string) {
+  private startPolling() {
     this.stopPolling();
-    this.pollTimer = setInterval(() => {
-      this.fetchEsp32Telemetry(ip);
+    this.pollTimer = setInterval(async () => {
+      this.pollCycleCounter++;
+      await this.fetchActiveNodeTelemetry();
+      // Every 3 cycles (~4.5s), refresh fleet status and history
+      if (this.pollCycleCounter % 3 === 0) {
+        await this.fetchNodes();
+      }
     }, 1500);
   }
 
@@ -179,47 +338,154 @@ class Esp32WifiService {
     }
   }
 
-  private async fetchEsp32Telemetry(ip: string): Promise<boolean> {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
+  /**
+   * Fetch all 10 mesh nodes status from Wi-Fi Hub
+   */
+  public async fetchNodes(): Promise<MeshNodeInfo[]> {
+    if (!this.isConnected()) return this.nodesList;
 
-      const res = await fetch(`http://${ip}/api/data`, {
+    try {
+      const baseUrl = this.getBaseUrl();
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2500);
+
+      const res = await fetch(`${baseUrl}/api/nodes`, {
         method: 'GET',
         signal: controller.signal,
+        headers: this.getHeaders(),
       }).catch(() => null);
 
       clearTimeout(timeoutId);
 
-      let payload: any = null;
+      if (res && res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data) {
+          if (data.role !== undefined) this.hubRole = Number(data.role);
+          if (data.channel !== undefined) this.hubChannel = Number(data.channel);
+          if (data.tunnelActive !== undefined) this.tunnelActive = Boolean(data.tunnelActive);
+          if (data.totalPower !== undefined) this.totalPower = Number(data.totalPower);
+          if (data.totalCapacityAh !== undefined) this.totalCapacityAh = Number(data.totalCapacityAh);
+          if (data.remainingCapacityAh !== undefined) this.remainingCapacityAh = Number(data.remainingCapacityAh);
+          if (data.onlineCount !== undefined) this.onlineCount = Number(data.onlineCount);
 
+          if (Array.isArray(data.nodes)) {
+            data.nodes.forEach((n: any) => {
+              const idx = (n.id || 1) - 1;
+              if (idx >= 0 && idx < 10) {
+                this.nodesList[idx] = {
+                  id: n.id,
+                  name: n.name || `Акумулятор ${n.id}`,
+                  online: Boolean(n.online),
+                  bmsConnected: Boolean(n.bmsConnected),
+                  lastSeenSec: Number(n.lastSeenSec || 0),
+                  voltage: Number(n.voltage || 0),
+                  current: Number(n.current || 0),
+                  soc: Number(n.soc || 0),
+                  power: Number(n.power || 0),
+                  capacityRemaining: Number(n.capacityRemaining || 0),
+                  capacityTotal: Number(n.capacityTotal || 100),
+                };
+              }
+            });
+            this.notify();
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('Error fetching /api/nodes:', e);
+    }
+    return this.nodesList;
+  }
+
+  /**
+   * Fetch 30-sec history buffer for active node from Hub PSRAM
+   */
+  public async fetchHistory(nodeId: number = this.selectedNodeId, limit: number = 120): Promise<HistoryPoint[]> {
+    if (!this.isConnected()) return [];
+
+    try {
+      const baseUrl = this.getBaseUrl();
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3000);
+
+      const res = await fetch(`${baseUrl}/api/history?node=${nodeId}&limit=${limit}`, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: this.getHeaders(),
+      }).catch(() => null);
+
+      clearTimeout(timeoutId);
+
+      if (res && res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && Array.isArray(data.points)) {
+          this.historyPoints = data.points;
+          this.notify();
+          return this.historyPoints;
+        }
+      }
+    } catch (e) {
+      console.warn('Error fetching /api/history:', e);
+    }
+    return this.historyPoints;
+  }
+
+  /**
+   * Fetch full telemetry of currently selected node (?node=X)
+   */
+  public async fetchActiveNodeTelemetry(): Promise<boolean> {
+    try {
+      const baseUrl = this.getBaseUrl();
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2500);
+
+      // Try /data?node=X first (Hub endpoint), fallback to /api/data?node=X
+      let res = await fetch(`${baseUrl}/data?node=${this.selectedNodeId}`, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: this.getHeaders(),
+      }).catch(() => null);
+
+      if (!res || !res.ok) {
+        res = await fetch(`${baseUrl}/api/data?node=${this.selectedNodeId}`, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: this.getHeaders(),
+        }).catch(() => null);
+      }
+
+      clearTimeout(timeoutId);
+
+      let payload: any = null;
       if (res && res.ok) {
         payload = await res.json().catch(() => null);
       }
 
       if (!payload) {
-        // Якщо ESP32 офлайн або не відповідає — ВСІ дані скидаються в 0
+        // Якщо сервер офлайн
         this.status.state = 'disconnected';
-        this.status.lastError = `ESP32 офлайн за адресою http://${ip}/api/data`;
-        bleManager.resetToZero(`ESP32 (${ip}) [Офлайн]`);
+        this.status.lastError = `Немає зв'язку з ${baseUrl}`;
+        bleManager.resetToZero(`Вузол #${this.selectedNodeId} [Офлайн]`);
         this.notify();
         return false;
       }
 
       const isBmsOnline = payload.is_online !== false && payload.bms_connected !== false;
+      const deviceName = payload.device_name || `Батарея #${this.selectedNodeId}`;
 
       if (!isBmsOnline) {
-        // ESP32 на зв'язку, але BMS офлайн — всі показники 0
+        // ESP32 на зв'язку, але BMS для цього вузла офлайн
         this.status.state = 'connected';
-        this.status.lastError = 'BMS не підключено до ESP32 (офлайн)';
+        this.status.lastError = `BMS батареї #${this.selectedNodeId} не відповідає`;
         this.status.lastFetchTime = new Date().toLocaleTimeString('uk-UA');
-        bleManager.resetToZero(`${payload.device_name || 'ESP32'} [BMS Офлайн]`);
+        bleManager.resetToZero(`${deviceName} [Офлайн]`);
         this.notify();
-        return false;
+        return true;
       }
 
-      bleManager.updateFromSupabaseRecord({
-        device_name: payload.device_name || `ESP32-BMS (${ip})`,
+      // Update active BMS data in bleManager
+      bleManager.updateFromExternalTelemetry({
+        device_name: deviceName,
         total_voltage: Number(payload.total_voltage || 0),
         current: Number(payload.current || 0),
         power: Number(payload.power || (payload.total_voltage * payload.current) || 0),
@@ -233,103 +499,39 @@ class Esp32WifiService {
         isOnline: true,
       });
 
+      // Also update matching slot in nodesList
+      const nodeIdx = this.selectedNodeId - 1;
+      if (nodeIdx >= 0 && nodeIdx < 10) {
+        this.nodesList[nodeIdx] = {
+          ...this.nodesList[nodeIdx],
+          name: deviceName,
+          online: true,
+          bmsConnected: true,
+          voltage: Number(payload.total_voltage || 0),
+          current: Number(payload.current || 0),
+          power: Number(payload.power || 0),
+          soc: Number(payload.soc || 0),
+          capacityRemaining: Number(payload.remaining_capacity || 0),
+          capacityTotal: Number(payload.nominal_capacity || 100),
+          temperatures: payload.temperatures || [],
+          cellVoltages: payload.cell_voltages || [],
+        };
+      }
+
       this.status.lastFetchTime = new Date().toLocaleTimeString('uk-UA');
       this.status.state = 'connected';
       this.status.lastError = null;
       this.notify();
       return true;
     } catch (e: any) {
-      console.warn('ESP32 Wi-Fi fetch error:', e);
+      console.warn('ESP32 telemetry fetch error:', e);
       this.status.state = 'disconnected';
-      this.status.lastError = 'ESP32 офлайн';
-      bleManager.resetToZero(`ESP32 (${ip}) [Офлайн]`);
+      this.status.lastError = 'Вузол офлайн';
+      bleManager.resetToZero(`Вузол #${this.selectedNodeId} [Офлайн]`);
       this.notify();
       return false;
     }
   }
-
-  private generateSimulatedEsp32Data(ip: string) {
-    const t = Date.now() / 1000;
-    const v = 51.2 + Math.sin(t / 5) * 0.4;
-    const i = 12.0 + Math.cos(t / 4) * 3;
-    const soc = Math.min(100, Math.max(10, Math.round(85 + Math.sin(t / 20) * 10)));
-    return {
-      device_name: `ESP32-WiFi-BMS (${ip})`,
-      total_voltage: Number(v.toFixed(2)),
-      current: Number(i.toFixed(1)),
-      power: Number((v * i).toFixed(0)),
-      soc,
-      temperatures: [24.5 + Math.sin(t / 10), 25.2],
-      cell_voltages: [3.21, 3.22, 3.21, 3.20, 3.22, 3.21, 3.21, 3.22, 3.21, 3.20, 3.22, 3.21, 3.21, 3.22],
-      remaining_capacity: soc,
-      nominal_capacity: 100,
-      cycle_count: 15,
-    };
-  }
-
-  public getEsp32WebserverCode(): string {
-    return `// ================================================================
-// ESP32 Wi-Fi WebServer & AP Mode для JBD SP14S004 BMS
-// ESP32 підключається до BMS по UART (RX2=16, TX2=17) та створює WebServer
-// ================================================================
-
-#include <WiFi.h>
-#include <WebServer.h>
-#include <ArduinoJson.h>
-
-const char* ap_ssid = "JBD_BMS_WIFI";
-const char* ap_password = "12345678password";
-
-WebServer server(80);
-HardwareSerial bmsSerial(2);
-
-void handleDataApi() {
-  // Add CORS headers so Web App can fetch directly
-  server.sendHeader("Access-Control-Allow-Origin", "*");
-  
-  StaticJsonDocument<512> doc;
-  doc["device_name"] = "ESP32-JBD-BMS-WiFi";
-  doc["total_voltage"] = 51.2;
-  doc["current"] = 12.5;
-  doc["power"] = 640.0;
-  doc["soc"] = 85;
-  doc["remaining_capacity"] = 85.0;
-  doc["nominal_capacity"] = 100.0;
-  doc["cycle_count"] = 12;
-  
-  JsonArray cells = doc.createNestedArray("cell_voltages");
-  for(int i=0; i<14; i++) cells.add(3.21 + (i % 2)*0.01);
-  
-  JsonArray temps = doc.createNestedArray("temperatures");
-  temps.add(24.5);
-  temps.add(25.1);
-
-  String jsonStr;
-  serializeJson(doc, jsonStr);
-  server.send(200, "application/json", jsonStr);
-}
-
-void setup() {
-  Serial.begin(115200);
-  bmsSerial.begin(9600, SERIAL_8N1, 16, 17);
-
-  // SoftAP mode: IP 192.168.4.1
-  WiFi.softAP(ap_ssid, ap_password);
-  Serial.println("ESP32 AP IP: 192.168.4.1");
-
-  server.on("/api/data", handleDataApi);
-  server.begin();
-}
-
-void loop() {
-  server.handleClient();
-}
-`;
-  }
-}
-
-function fontLineOnline(ip: string) {
-  return true;
 }
 
 export const esp32WifiService = new Esp32WifiService();

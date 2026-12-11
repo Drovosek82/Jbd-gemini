@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
-import { SupabaseSyncSettings } from './SupabaseSyncSettings';
 import { NotificationThresholds, AlertNotificationItem, AlertSeverity } from '../types/bms';
 import { playWarningBeep, playDangerAlarm } from '../lib/soundAlerts';
 import {
@@ -135,8 +134,7 @@ export const NotificationSettings: React.FC = () => {
         </div>
       </div>
 
-      {/* Supabase Database Cloud Sync Settings */}
-      <SupabaseSyncSettings />
+
 
       <form onSubmit={handleSave} className="space-y-6">
 

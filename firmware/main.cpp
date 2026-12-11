@@ -1,127 +1,123 @@
-// main.cpp - BMS Controller Local Monitor
-// ESP32-S3 Super Mini with JBD BMS, WiFi Manager, Web Interface
+// main.cpp - Distributed JBD BMS Mesh Controller
+// Supports 3 roles: ROLE_BMS_NODE (1), ROLE_REPEATER (2), ROLE_WIFI_HUB (3)
 
 #include <Arduino.h>
 #include "GLOBAL_STATE.h"
 #include "wifi_manager.h"
 #include "bms.h"
+#include "espnow_mesh.h"
 #include "display.h"
 #include "web_server.h"
-#include "api_client.h"
 
 void setup() {
-  // Initialize Serial
   Serial.begin(115200);
+  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+
   Serial.println("[Main] =========================================");
-  Serial.println("[Main] ESP32-C3 BMS Controller v2.0");
+  Serial.println("[Main] JBD BMS Distributed ESP-NOW Mesh v3.0");
   Serial.println("[Main] =========================================");
 
-  // Load saved preferences at startup
+  // Load persisted role, mesh, tunnel, BMS & WiFi settings
+  loadMeshConfig();
+  loadTunnelConfig();
   loadBMSConfig();
   loadWiFiConfig();
 
-  // Initialize Mutex for BMS data protection
+  // Initialize Mutex for BMS / Hub node data protection
   bmsDataMutex = xSemaphoreCreateMutex();
   if (bmsDataMutex == nullptr) {
     Serial.println("[Main] Помилка створення мутексу!");
   }
 
-  Serial.println("[Main] Крок 1: Ініціалізація BLE...");
-  // Initialize BMS BLE FIRST - must be before WiFi for proper radio initialization on ESP32-S3
-  initBMS();
-  Serial.println("[Main] BLE ініціалізовано");
-  Serial.println("[Main] Крок 2: Ініціалізація WiFi Manager...");
+  // Only ROLE_BMS_NODE uses BLE to talk directly to a JBD BMS
+  if (deviceRole == ROLE_BMS_NODE) {
+    Serial.println("[Main] Крок 1: Ініціалізація BLE (ROLE_BMS_NODE)...");
+    initBMS();
+  } else {
+    memset(&bmsData, 0, sizeof(bmsData));
+    Serial.printf("[Main] Крок 1: BLE пропущено (Role=%d)\n", deviceRole);
+  }
 
-  // Initialize WiFi Manager (after BLE for radio coexistence)
+  // Initialize WiFi (AP + optional STA on Hub)
+  Serial.println("[Main] Крок 2: Ініціалізація WiFi Manager...");
   initWiFiManager();
 
-  // Initialize PSRAM for external RAM access (2MB on Super Mini)
+  // Initialize PSRAM for Hub 10-node buffer & history
   psramInit();
-  Serial.println("[Main] PSRAM ініціалізовано");
 
-  Serial.println("[Main] Крок 3: Ініціалізація дисплея...");
+  // Initialize ESP-NOW Mesh & Hub PSRAM buffers
+  Serial.println("[Main] Крок 3: Ініціалізація ESP-NOW Mesh...");
+  initMesh();
 
-  // Initialize display
-  initDisplay();
-  Serial.println("[Main] Крок 4: Ініціалізація веб-сервера...");
+  // Initialize Display (Node & Hub)
+  if (deviceRole != ROLE_REPEATER) {
+    Serial.println("[Main] Крок 4: Ініціалізація дисплея...");
+    initDisplay();
+  }
 
-  // Initialize Web Server
+  // Initialize Web Server (always active at boot; Node/Repeater can auto-sleep later)
+  Serial.println("[Main] Крок 5: Ініціалізація веб-сервера...");
   initWebServer();
-  Serial.println("[Main] Крок 5: Завершення налаштувань...");
 
-  Serial.println("[Main] Ініціалізація завершена");
-
-  // Try to auto-connect to last BMS if configured
-  if (BMS_MAC.length() > 0 && !bmsConnected) {
+  // Auto-connect to saved BMS on Node
+  if (deviceRole == ROLE_BMS_NODE && BMS_MAC.length() > 0 && !bmsConnected) {
     Serial.println("[Main] Спроба автоматичного підключення до BMS...");
     if (connectToBMS(BMS_MAC, BMS_NAME)) {
       Serial.println("[Main] Автоматично підключено до BMS");
     }
   }
+
+  Serial.println("[Main] Запуск завершено!");
 }
 
 void loop() {
-  // Handle WiFi Manager (AP/STA mode switching)
-  handleWiFiManager();
+  // Hub WiFi STA connection manager
+  if (deviceRole == ROLE_WIFI_HUB) {
+    handleWiFiManager();
+  }
 
-  // Soft WiFi reconnect check (non-blocking)
-  if (WiFi.status() != WL_CONNECTED) {
-    static unsigned long lastWiFiReconnect = 0;
-    if (millis() - lastWiFiReconnect > 15000) {
-      lastWiFiReconnect = millis();
-      Serial.println("[Main] WiFi не підключено, неблокуюча спроба reconnect...");
-      if (wifiSSID.length() > 0) {
-        WiFi.disconnect();
-        WiFi.begin(wifiSSID.c_str(), wifiPassword.c_str());
-      } else {
-        Serial.println("[Main] Немає збереженої мережі Wi-Fi");
+  // Web Server client handling (only when active)
+  if (webServerActive) {
+    server.handleClient();
+  }
+
+  // Hybrid auto-sleep & GPIO 0 BOOT button wake handler
+  handleBootButtonAndPower();
+
+  // ESP-NOW mesh loop (Repeater relay / Node remote cmds / Hub heartbeat + PSRAM history)
+  handleMesh();
+
+  // Node BLE polling & ESP-NOW telemetry broadcast
+  if (deviceRole == ROLE_BMS_NODE) {
+    if (millis() - lastBMSUpdate > BMS_UPDATE_INTERVAL) {
+      if (bmsConnected) {
+        updateBMSData();
+      }
+      meshBroadcastTelemetry();
+      lastBMSUpdate = millis();
+    }
+
+    // Auto-reconnect BLE if disconnected
+    static unsigned long lastBMSReconnect = 0;
+    if (BMS_MAC.length() > 0 && !bmsConnected &&
+        millis() - lastBMSReconnect > 25000) {
+      lastBMSReconnect = millis();
+      if (connectToBMS(BMS_MAC, BMS_NAME)) {
+        Serial.println("[Main] Автоматично перепідключено до BMS");
       }
     }
   }
 
-  // Handle Web Server clients
-  server.handleClient();
-
-  // Update BMS data every 5 seconds (reduced frequency)
-  if (millis() - lastBMSUpdate > BMS_UPDATE_INTERVAL) {
-    if (bmsConnected) {
-      updateBMSData();
-    }
-    lastBMSUpdate = millis();
-  }
-
-  // Update display every 1 second
+  // Display update (Node, Hub, Repeater)
   handleDisplay();
 
-  // Handle API data sending
-  handleAPIData();
-
-  // Auto-reconnect to BMS if configured and disconnected
-  static unsigned long lastBMSReconnect = 0;
-  if (BMS_MAC.length() > 0 && !bmsConnected &&
-      millis() - lastBMSReconnect > 25000) {
-    Serial.println("[Main] Спроба автоматичного перепідключення до BMS...");
-    if (connectToBMS(BMS_MAC, BMS_NAME)) {
-      Serial.println("[Main] Автоматично перепідключено до BMS");
-    }
-    lastBMSReconnect = millis();
-  }
-
-  // Handle restart request
+  // Handle requested restart (e.g. role/WiFi/channel update)
   if (shouldRestart) {
     Serial.println("[Main] Перезапуск за запитом...");
-    delay(1000);
+    delay(800);
     ESP.restart();
   }
 
-  // Yield to allow background WiFi/BLE processing
   yield();
-
-  // Non-blocking delay for CPU load reduction
-  static unsigned long lastLoopDelay = 0;
-  if (millis() - lastLoopDelay > 50) {
-    lastLoopDelay = millis();
-  }
-
   delay(5);
 }

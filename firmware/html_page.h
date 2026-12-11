@@ -145,6 +145,17 @@ button:disabled{opacity:.4;cursor:not-allowed;transform:none}
 .toast.wn{border-color:var(--warn);color:var(--warn)}
 .strow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
 .rinfo{font-size:10px;color:var(--mut);display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.nbar{background:var(--sur);border:1px solid var(--brd);border-radius:8px;padding:10px 12px;margin-bottom:14px}
+.nsum{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:10px;color:var(--mut);margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--brd)}
+.ngrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:6px}
+.nbtn{background:var(--sur2);border:1px solid var(--brd);border-radius:6px;padding:6px 8px;cursor:pointer;text-align:left;transition:all .15s;color:var(--txt)}
+.nbtn:hover{border-color:var(--ac)}
+.nbtn.on{border-color:var(--ac);background:rgba(0,212,255,.12)}
+.nbtn.off{opacity:.55}
+.nhdr{display:flex;align-items:center;justify-content:space-between;font-size:10px;font-weight:bold;margin-bottom:2px}
+.ndot{width:6px;height:6px;border-radius:50%;background:var(--err)}
+.ndot.ok{background:var(--ac2)}
+.nsub{font-size:9px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border-top:1px solid var(--brd);letter-spacing:1px}
 @media(max-width:420px){.grid{grid-template-columns:1fr 1fr}.frow{grid-template-columns:1fr}.fet-row{flex-direction:column}}
 </style>
@@ -155,7 +166,7 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
 <nav>
   <div class="tab on" onclick="gNav('dash',this)">📊 Монітор</div>
   <div class="tab"    onclick="gNav('net',this)">📡 Мережа</div>
-  <div class="tab"    onclick="gNav('cloud',this)">☁ Хмара</div>
+  <div class="tab"    onclick="gNav('tunnel',this)">🌐 Тунель та Мережа</div>
   <div class="tab"    onclick="gNav('eeprom',this)">⚙ EEPROM</div>
 </nav>
 
@@ -166,13 +177,23 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
 
   <!-- Header / connection status -->
   <div class="phdr">
-    <div class="logo">JBD <b>BMS</b></div>
+    <div class="logo">JBD <b>BMS</b> <span class="chip" id="roleChip" style="vertical-align:middle;margin-left:6px">NODE #1</span></div>
     <div class="srow">
       <div class="dot" id="wifiDot"></div>
       <span class="chip" id="wifiChip">WiFi --</span>
       <div class="dot" id="bmsDot"></div>
       <span class="chip" id="bmsChip">BMS --</span>
+      <span class="chip" id="tunnelChip" style="display:none">Tunnel --</span>
     </div>
+  </div>
+
+  <!-- 10-Battery Node Switcher -->
+  <div class="nbar" id="nodeBar">
+    <div class="nsum">
+      <span>Мережа батарей (<b id="hubOnlineCnt" style="color:var(--ac2)">0</b>/10 онлайн · Ch <b id="hubChLbl" style="color:var(--ac)">6</b>)</span>
+      <span>Сума: <b id="hubTotPwr" style="color:var(--ac)">0 Вт</b> · <b id="hubTotCap" style="color:var(--ac2)">0.0 / 0.0 Аг</b></span>
+    </div>
+    <div class="ngrid" id="nodeGrid"></div>
   </div>
 
   <!-- SOC -->
@@ -288,6 +309,25 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
     <div class="fgrid" id="flagGrid"></div>
   </div>
 
+  <!-- PSRAM History Chart (Hub) -->
+  <div class="box" id="histBox">
+    <div class="stitle">
+      <span>Історія батареї <b id="histNodeLbl" style="color:var(--ac)">Node 1</b> (PSRAM, крок 30с)</span>
+      <div style="display:flex;gap:6px;align-items:center">
+        <select id="histMetric" onchange="renderHistoryChart()" style="background:var(--sur2);border:1px solid var(--brd);color:var(--txt);font-size:10px;padding:3px 6px;border-radius:4px">
+          <option value="v">Напруга (В)</option>
+          <option value="i">Струм (А)</option>
+          <option value="p">Потужність (Вт)</option>
+          <option value="soc">Заряд (SOC %)</option>
+        </select>
+        <button onclick="loadHistory()" style="padding:3px 8px;font-size:10px">⟳</button>
+      </div>
+    </div>
+    <div id="histSvgWrap" style="width:100%;height:125px;background:var(--sur2);border:1px solid var(--brd);border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:10px">
+      Очікування даних історії...
+    </div>
+  </div>
+
   <!-- ESP32 System Info -->
   <div class="card" style="margin-bottom:14px">
     <h3>⚙️ Системна інформація ESP32-S3</h3>
@@ -359,35 +399,72 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
 </div>
 
 <!-- ═══════════════════════════════════════════ -->
-<!--  PAGE 3 — CLOUD SERVER                      -->
+<!--  PAGE 3 — TUNNEL & ESP-NOW MESH             -->
 <!-- ═══════════════════════════════════════════ -->
-<div class="pg" id="pg-cloud">
+<div class="pg" id="pg-tunnel">
   <div class="sg">
-    <h3>☁️ Cloud Relay — відправка даних</h3>
-    <div class="field">
-      <label>Device ID</label>
-      <input id="cDeviceId" type="text" placeholder="bms_001">
+    <h3>🔀 Роль пристрою та ESP-NOW Mesh</h3>
+    <div class="frow">
+      <div class="field">
+        <label>Роль у мережі</label>
+        <select id="tRole">
+          <option value="1">1 — Вузол батареї (BLE + ESP-NOW)</option>
+          <option value="2">2 — Репітер ESP-NOW (Ретранслятор)</option>
+          <option value="3">3 — Центральний Wi-Fi Хаб (PSRAM + ESPTunnel)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Wi-Fi / ESP-NOW канал (1–13)</label>
+        <input id="tChannel" type="number" min="1" max="13" placeholder="6">
+      </div>
+    </div>
+    <div class="frow">
+      <div class="field">
+        <label>Node ID (1–10 для вузла)</label>
+        <input id="tNodeId" type="number" min="1" max="10" placeholder="1">
+      </div>
+      <div class="field">
+        <label>Назва батареї (Node Name)</label>
+        <input id="tNodeName" type="text" maxlength="23" placeholder="Battery-1">
+      </div>
+    </div>
+    <div class="hint">Зміна ролі, каналу або Node ID автоматично перезапустить ESP32 для застосування налаштувань.</div>
+  </div>
+
+  <div class="sg">
+    <h3>🌐 ESPTunnel — Віддалений доступ (для Wi-Fi Хаба)</h3>
+    <div class="strow">
+      <span class="chip" id="tStatusChip">Статус: --</span>
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="tEnabled"> Увімкнути ESPTunnel</label>
     </div>
     <div class="field">
-      <label>Client ID</label>
-      <input id="cClientId" type="text" placeholder="Користувач">
+      <label>Tunnel Domain</label>
+      <input id="tDomain" type="text" placeholder="tunnel.example.com">
     </div>
-    <div class="field">
-      <label>Статус</label>
-      <label style="font-size:11px"><input type="checkbox" id="cEnabled"> Увімкнути</label>
-    </div>
-    <div class="field">
-      <label>Server URL</label>
-      <input id="cServer" type="text" placeholder="https://...">
-    </div>
-    <div class="field">
-      <label>API Key</label>
-      <input id="cApiKey" type="password" placeholder="...">
+    <div class="frow">
+      <div class="field">
+        <label>Device ID</label>
+        <input id="tDevice" type="text" placeholder="jbd-hub">
+      </div>
+      <div class="field">
+        <label>Secret Key</label>
+        <input id="tSecret" type="password" placeholder="secret">
+      </div>
     </div>
     <hr class="hr">
     <div class="btns">
-      <button class="bac2" onclick="cloudSave()">💾 Зберегти</button>
+      <button class="bac2" onclick="saveTunnelConfig()">💾 Зберегти тунель і мережу</button>
+      <button onclick="loadTunnelConfig()">⟳ Оновити</button>
     </div>
+  </div>
+
+  <div class="sg">
+    <h3>⬆ OTA Оновлення прошивки (.bin)</h3>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input type="file" id="otaFile" accept=".bin" style="font-size:11px;color:var(--txt)">
+      <button class="bwn" onclick="otaUpload()">🚀 Зашити OTA</button>
+    </div>
+    <div class="hint" id="otaStat" style="margin-top:6px">Оберіть скомпільований .bin файл прошивки</div>
   </div>
 </div>
 
@@ -396,7 +473,7 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
 <!-- ═══════════════════════════════════════════ -->
 <div class="pg" id="pg-eeprom">
   <div class="phdr">
-    <div class="logo">EEPROM <b>Налаштування та Аварії</b></div>
+    <div class="logo">EEPROM <b>Налаштування та Аварії</b> <span class="chip" id="eepromNodeLbl" style="vertical-align:middle;margin-left:6px">Node 1</span></div>
     <div class="srow">
       <button class="bac" onclick="loadEEPROM()"><span class="spin" id="eLoadSpin" style="display:none"></span>⟳ Зчитати з BMS</button>
       <button class="bac2" onclick="saveEEPROM()">💾 Записати в BMS</button>
@@ -773,6 +850,226 @@ const FLAGS = [
 document.getElementById('flagGrid').innerHTML =
   FLAGS.map(f => `<div class="flag" id="fl_${f.k}"><div class="fdot"></div>${f.l}</div>`).join('');
 
+let selectedNode = 1;
+let currentRole = 1;
+let cachedHistory = [];
+
+function selectNode(n) {
+  selectedNode = n;
+  const eLbl = document.getElementById('eepromNodeLbl');
+  if (eLbl) eLbl.textContent = 'Node ' + n;
+  const hLbl = document.getElementById('histNodeLbl');
+  if (hLbl) hLbl.textContent = 'Node ' + n;
+  document.querySelectorAll('.nbtn').forEach(b => {
+    b.classList.toggle('on', Number(b.dataset.node) === n);
+  });
+  pollData();
+  loadHistory();
+}
+
+function loadNodes() {
+  fetch('/api/nodes')
+    .then(r => r.json())
+    .then(d => {
+      currentRole = d.role || 1;
+      const rc = document.getElementById('roleChip');
+      if (rc) {
+        rc.textContent = currentRole === 3 ? 'WIFI HUB' : currentRole === 2 ? 'REPEATER' : ('NODE #' + (d.selectedNode || 1));
+      }
+      document.getElementById('hubOnlineCnt').textContent = d.onlineCount ?? 0;
+      document.getElementById('hubChLbl').textContent = d.channel ?? 6;
+      document.getElementById('hubTotPwr').textContent = (d.totalPower ?? 0).toFixed(0) + ' Вт';
+      document.getElementById('hubTotCap').textContent = (d.remainingCapacityAh ?? 0).toFixed(1) + ' / ' + (d.totalCapacityAh ?? 0).toFixed(1) + ' Аг';
+
+      const tc = document.getElementById('tunnelChip');
+      if (tc) {
+        tc.style.display = currentRole === 3 ? '' : 'none';
+        tc.className = 'chip ' + (d.tunnelActive ? 'ok' : '');
+        tc.textContent = d.tunnelActive ? 'Tunnel ON' : 'Tunnel OFF';
+      }
+
+      const grid = document.getElementById('nodeGrid');
+      if (!grid) return;
+      if (currentRole === 2) {
+        grid.innerHTML = `<div style="grid-column:1/-1;font-size:10px;color:var(--mut)">Репітер: ретрансльовано <b>${d.relayedCount||0}</b> · відфільтровано дублів <b>${d.dedupCount||0}</b></div>`;
+        return;
+      }
+
+      const nodes = d.nodes || [];
+      if (currentRole === 1 && nodes.length === 1) {
+        selectedNode = nodes[0].id || 1;
+      }
+      grid.innerHTML = nodes.map(n => {
+        const active = Number(n.id) === Number(selectedNode);
+        const cls = 'nbtn' + (active ? ' on' : '') + (n.online ? '' : ' off');
+        const sub = n.online
+          ? `${(n.voltage||0).toFixed(1)}V · ${n.soc||0}%`
+          : 'Офлайн';
+        return `<div class="${cls}" data-node="${n.id}" onclick="selectNode(${n.id})">
+          <div class="nhdr"><span>N${n.id}</span><span class="ndot ${n.online?'ok':''}"></span></div>
+          <div class="nsub">${n.name || ('Node-'+n.id)}</div>
+          <div class="nsub" style="color:${n.online?'var(--ac2)':'var(--mut)'}">${sub}</div>
+        </div>`;
+      }).join('');
+    })
+    .catch(() => {});
+}
+
+function loadHistory() {
+  if (currentRole !== 3) {
+    const hb = document.getElementById('histBox');
+    if (hb) hb.style.display = 'none';
+    return;
+  }
+  const hb = document.getElementById('histBox');
+  if (hb) hb.style.display = '';
+  fetch('/api/history?node=' + selectedNode + '&limit=120')
+    .then(r => r.json())
+    .then(d => {
+      cachedHistory = d.points || [];
+      renderHistoryChart();
+    })
+    .catch(() => {});
+}
+
+function renderHistoryChart() {
+  const wrap = document.getElementById('histSvgWrap');
+  if (!wrap) return;
+  if (!cachedHistory.length) {
+    wrap.innerHTML = '<span>Немає записів історії для Node ' + selectedNode + ' (оновлюється кожні 30 с)</span>';
+    return;
+  }
+  const key = document.getElementById('histMetric')?.value || 'v';
+  const vals = cachedHistory.map(p => Number(p[key] ?? 0));
+  const mn = Math.min(...vals), mx = Math.max(...vals);
+  const rng = (mx - mn) || 1;
+  const w = 600, h = 100, pad = 8;
+  const pts = vals.map((v, idx) => {
+    const x = vals.length === 1 ? w / 2 : (idx / (vals.length - 1)) * (w - pad * 2) + pad;
+    const y = h - pad - ((v - mn) / rng) * (h - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  const col = key === 'soc' ? '#00ff88' : key === 'i' ? '#ffaa00' : '#00d4ff';
+  wrap.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:100%">
+    <polyline fill="none" stroke="${col}" stroke-width="2" points="${pts}"/>
+    <text x="8" y="14" fill="#94a3b8" font-size="11">max ${mx.toFixed(2)}</text>
+    <text x="8" y="${h-4}" fill="#94a3b8" font-size="11">min ${mn.toFixed(2)} (${vals.length} точок)</text>
+  </svg>`;
+}
+
+function loadTunnelConfig() {
+  fetch('/api/tunnel')
+    .then(r => r.json())
+    .then(d => {
+      if (document.getElementById('tRole')) document.getElementById('tRole').value = String(d.role || 1);
+      if (document.getElementById('tNodeId')) document.getElementById('tNodeId').value = d.nodeId || 1;
+      if (document.getElementById('tNodeName')) document.getElementById('tNodeName').value = d.nodeName || '';
+      if (document.getElementById('tChannel')) document.getElementById('tChannel').value = d.channel || 6;
+      if (document.getElementById('tDomain')) document.getElementById('tDomain').value = d.domain || '';
+      if (document.getElementById('tDevice')) document.getElementById('tDevice').value = d.device || '';
+      if (document.getElementById('tSecret')) document.getElementById('tSecret').value = d.secret || '';
+      if (document.getElementById('tEnabled')) document.getElementById('tEnabled').checked = !!d.enabled;
+      const sc = document.getElementById('tStatusChip');
+      if (sc) {
+        sc.className = 'chip ' + (d.active ? 'ok' : (d.enabled ? 'wn' : ''));
+        sc.textContent = d.active ? 'Статус: Підключено' : (d.enabled ? 'Статус: Очікування Wi-Fi' : 'Статус: Вимкнено');
+      }
+    })
+    .catch(() => {});
+}
+
+function saveTunnelConfig() {
+  const payload = {
+    role: parseInt(document.getElementById('tRole').value || '1', 10),
+    nodeId: parseInt(document.getElementById('tNodeId').value || '1', 10),
+    nodeName: document.getElementById('tNodeName').value.trim(),
+    channel: parseInt(document.getElementById('tChannel').value || '6', 10),
+    domain: document.getElementById('tDomain').value.trim(),
+    device: document.getElementById('tDevice').value.trim(),
+    secret: document.getElementById('tSecret').value,
+    enabled: document.getElementById('tEnabled').checked
+  };
+  toast('Збереження конфігурації...', 'wn');
+  fetch('/api/tunnel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (d.status === 'ok') {
+        toast(d.restarting ? '✓ Збережено! Перезапуск ESP32...' : '✓ Налаштування тунелю збережено!', 'ok');
+      } else {
+        toast('Помилка: ' + (d.error || 'невідома'), 'er');
+      }
+    })
+    .catch(() => toast('ESP32 не відповідає', 'er'));
+}
+
+function wifiScan() {
+  const btn = document.getElementById('wScanBtn');
+  if (btn) btn.disabled = true;
+  toast('Сканування Wi-Fi мереж...', 'wn');
+  fetch(EP_WIFISCAN)
+    .then(r => r.json())
+    .then(d => {
+      if (btn) btn.disabled = false;
+      const list = document.getElementById('wList');
+      const nets = d.networks || [];
+      if (!nets.length) {
+        list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mut);font-size:11px">Мереж не знайдено</div>';
+        return;
+      }
+      list.innerHTML = nets.map(n => `<div class="witem" onclick="document.getElementById('wSsid').value='${(n.ssid||'').replace(/'/g,"\\'")}'">
+        <div><div class="wssid">${n.ssid}</div><div class="wmeta">${n.open ? 'Відкрита' : 'Захищена'}</div></div>
+        <div class="chip">${n.rssi} dBm</div>
+      </div>`).join('');
+    })
+    .catch(() => {
+      if (btn) btn.disabled = false;
+      toast('Помилка сканування Wi-Fi', 'er');
+    });
+}
+
+function wifiSave() {
+  const ssid = document.getElementById('wSsid').value.trim();
+  const password = document.getElementById('wPass').value;
+  if (!ssid) { toast('Введіть SSID мережі', 'er'); return; }
+  toast('Збереження Wi-Fi...', 'wn');
+  fetch(EP_WIFICONNECT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ssid, password })
+  })
+    .then(r => r.json())
+    .then(d => {
+      toast(d.status === 'ok' ? '✓ Wi-Fi збережено, перезапуск...' : 'Помилка збереження Wi-Fi', d.status === 'ok' ? 'ok' : 'er');
+    })
+    .catch(() => toast('ESP32 не відповідає', 'er'));
+}
+
+function otaUpload() {
+  const inp = document.getElementById('otaFile');
+  const file = inp && inp.files && inp.files[0];
+  if (!file) { toast('Оберіть .bin файл прошивки', 'er'); return; }
+  const stat = document.getElementById('otaStat');
+  if (stat) stat.textContent = 'Завантаження прошивки (' + (file.size / 1024).toFixed(0) + ' КБ)...';
+  const fd = new FormData();
+  fd.append('update', file, file.name);
+  fetch(EP_UPDATE, { method: 'POST', body: fd })
+    .then(r => r.json())
+    .then(d => {
+      if (d.status === 'ok') {
+        if (stat) stat.textContent = '✓ Прошивку оновлено! Перезавантаження...';
+        toast('✓ OTA успішне, перезапуск...', 'ok');
+      } else {
+        if (stat) stat.textContent = 'Помилка: ' + (d.message || 'OTA failed');
+        toast('Помилка OTA', 'er');
+      }
+    })
+    .catch(() => toast('Помилка з’єднання під час OTA', 'er'));
+}
+
 let updatingMosfet = false;
 
 function updateMosfetState() {
@@ -784,8 +1081,8 @@ function updateMosfetState() {
   if (!chg) mask |= 1;
   if (!dsg) mask |= 2;
 
-  toast('Зміна стану MOSFET...', 'wn');
-  fetch('/api/bms/mosfet', {
+  toast('Зміна стану MOSFET (Node ' + selectedNode + ')...', 'wn');
+  fetch('/api/bms/mosfet?node=' + selectedNode, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ mask })
@@ -795,7 +1092,7 @@ function updateMosfetState() {
       if (d.status === 'ok') {
         toast('✓ MOSFET оновлено', 'ok');
       } else {
-        toast('Помилка керування MOSFET', 'er');
+        toast('Помилка: ' + (d.error || 'MOSFET'), 'er');
       }
     })
     .catch(() => toast('ESP32 не відповідає', 'er'));
@@ -1035,9 +1332,9 @@ function collectEEPROMPayload() {
 function loadEEPROM() {
   const spin = document.getElementById('eLoadSpin');
   spin.style.display = 'inline-block';
-  toast('Читання EEPROM з BMS...', 'wn');
+  toast('Читання EEPROM з BMS (Node ' + selectedNode + ')...', 'wn');
 
-  fetch('/api/bms/eeprom')
+  fetch('/api/bms/eeprom?node=' + selectedNode)
     .then(r => r.json())
     .then(d => {
       spin.style.display = 'none';
@@ -1070,8 +1367,8 @@ function saveEEPROM() {
     return;
   }
 
-  toast('Запис в EEPROM...', 'wn');
-  fetch('/api/bms/eeprom', {
+  toast('Запис в EEPROM (Node ' + selectedNode + ')...', 'wn');
+  fetch('/api/bms/eeprom?node=' + selectedNode, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
@@ -1126,6 +1423,12 @@ function renderWifiStatus(d) {
   document.getElementById('wifiChip').className = 'chip' + (ok?' ok':' er');
   document.getElementById('wifiChip').textContent = ok ? ('WiFi '+d.wifiInfo) : 'WiFi відключено';
   document.getElementById('wifiIp').textContent = ok ? d.wifiInfo : '--';
+  const wd = document.getElementById('wDot');
+  const wt = document.getElementById('wTxt');
+  const wi = document.getElementById('wCurIp');
+  if (wd) wd.className = 'dot' + (ok ? ' ok' : '');
+  if (wt) wt.textContent = ok ? 'Підключено' : 'Лише AP / не підключено';
+  if (wi) wi.textContent = ok ? d.wifiInfo : '';
 }
 
 function renderBmsStatus(d) {
@@ -1276,13 +1579,14 @@ function render(d) {
 }
 
 let pollInterval = null;
+let histInterval = null;
 let isPolling = false;
 
 function pollData() {
   if (isPolling) return;
   isPolling = true;
 
-  fetch(EP_DATA)
+  fetch(EP_DATA + '?node=' + selectedNode)
     .then(r => {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
@@ -1298,8 +1602,18 @@ function pollData() {
 
 document.addEventListener('DOMContentLoaded', () => {
   try {
+    loadTunnelConfig();
+    loadNodes();
+    pollData();
+    setTimeout(loadHistory, 800);
     if (!pollInterval) {
-      pollInterval = setInterval(pollData, 2000);
+      pollInterval = setInterval(() => {
+        pollData();
+        loadNodes();
+      }, 2000);
+    }
+    if (!histInterval) {
+      histInterval = setInterval(loadHistory, 30000);
     }
   } catch(e) {
     console.error('Poll interval error:', e);

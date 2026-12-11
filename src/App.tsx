@@ -2,7 +2,6 @@ import { useState, useEffect } from 'react';
 import { Header } from './components/Header';
 import { Dashboard } from './components/Dashboard';
 import { FleetDashboard } from './components/FleetDashboard';
-import { SupabaseDashboard } from './components/SupabaseDashboard';
 import { CellVoltages } from './components/CellVoltages';
 import { LiveCharts } from './components/LiveCharts';
 import { NotificationSettings } from './components/NotificationSettings';
@@ -59,16 +58,6 @@ export default function App() {
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {activeTab === 'dashboard' && <Dashboard />}
-        {activeTab === 'supabase' && (
-          <SupabaseDashboard
-            onSelectBms={() => {
-              setActiveTab('dashboard');
-            }}
-            onChangeTab={(tab) => {
-              setActiveTab(tab);
-            }}
-          />
-        )}
         {activeTab === 'fleet' && (
           <FleetDashboard
             onSelectBms={() => {
