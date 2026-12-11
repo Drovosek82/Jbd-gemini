@@ -220,6 +220,127 @@ class EspWebFlasherService {
   }
 
   /**
+   * Direct raw GitHub URLs for the committed merged binary (supports CORS without redirects)
+   */
+  private readonly githubRawCandidates = [
+    'https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/main/public/firmware/jbd_bms_esp32s3.merged.bin',
+    'https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/master/public/firmware/jbd_bms_esp32s3.merged.bin',
+  ];
+
+  /**
+   * Check whether jbd_bms_esp32s3.merged.bin is available (200 OK) directly on GitHub Raw
+   */
+  public async checkGitHubRawAvailability(): Promise<{
+    available: boolean;
+    url: string | null;
+    sizeBytes: number | null;
+    error?: string;
+  }> {
+    for (const baseUrl of this.githubRawCandidates) {
+      const checkUrl = `${baseUrl}?t=${Date.now()}`;
+      try {
+        let res = await fetch(checkUrl, {
+          method: 'HEAD',
+          cache: 'no-store',
+        });
+
+        // Some proxies reject HEAD with 405; verify via 1-byte Range GET if needed
+        if (res.status === 405) {
+          res = await fetch(checkUrl, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-0' },
+            cache: 'no-store',
+          });
+        }
+
+        if (res.status === 200 || res.status === 206) {
+          const contentType = res.headers.get('content-type') || '';
+          if (contentType.includes('text/html')) continue;
+          const lenHeader = res.headers.get('content-length');
+          const sizeBytes = lenHeader ? parseInt(lenHeader, 10) : null;
+          if (sizeBytes !== null && sizeBytes < 1024) continue;
+          return {
+            available: true,
+            url: baseUrl,
+            sizeBytes: Number.isFinite(sizeBytes as number) ? sizeBytes : null,
+          };
+        }
+      } catch {
+        // Try next branch candidate
+      }
+    }
+
+    return {
+      available: false,
+      url: null,
+      sizeBytes: null,
+      error:
+        'Файл jbd_bms_esp32s3.merged.bin ще не знайдено на GitHub (очікується завершення GitHub Actions або завантажте .bin вручну).',
+    };
+  }
+
+  /**
+   * Download prebuilt jbd_bms_esp32s3.merged.bin directly from GitHub Raw into Uint8Array
+   */
+  public async loadGitHubRawBinary(
+    preferredUrl?: string | null
+  ): Promise<{ name: string; data: Uint8Array; url: string }> {
+    const releasePageUrl = 'https://github.com/Drovosek82/Jbd-gemini/releases/tag/firmware-latest';
+    const releaseDirectUrl =
+      'https://github.com/Drovosek82/Jbd-gemini/releases/download/firmware-latest/jbd_bms_esp32s3.merged.bin';
+
+    const makeError = (message: string) => {
+      const err = new Error(message) as Error & { releaseUrl?: string; directUrl?: string };
+      err.releaseUrl = releasePageUrl;
+      err.directUrl = releaseDirectUrl;
+      return err;
+    };
+
+    const candidates = preferredUrl
+      ? [preferredUrl, ...this.githubRawCandidates.filter((u) => u !== preferredUrl)]
+      : this.githubRawCandidates;
+
+    let lastStatus: number | null = null;
+    for (const baseUrl of candidates) {
+      const fetchUrl = `${baseUrl}?t=${Date.now()}`;
+      this.appendLog(`[GitHub] Завантаження jbd_bms_esp32s3.merged.bin з ${baseUrl}...`);
+      try {
+        const res = await fetch(fetchUrl, { cache: 'no-store' });
+        lastStatus = res.status;
+        if (res.status !== 200) {
+          continue;
+        }
+
+        const contentType = res.headers.get('content-type') || '';
+        const buf = await res.arrayBuffer();
+        const data = new Uint8Array(buf);
+
+        const headerAscii = String.fromCharCode(...data.slice(0, Math.min(15, data.length))).toLowerCase();
+        if (
+          contentType.includes('text/html') ||
+          headerAscii.startsWith('<!doctype') ||
+          headerAscii.startsWith('<html') ||
+          data.length < 1024
+        ) {
+          continue;
+        }
+
+        const name = 'jbd_bms_esp32s3.merged.bin';
+        this.appendLog(`[GitHub] ✅ Завантажено ${name} (${(data.length / 1024).toFixed(1)} KB)`);
+        return { name, data, url: baseUrl };
+      } catch {
+        // try next candidate
+      }
+    }
+
+    throw makeError(
+      lastStatus
+        ? `Не вдалося завантажити jbd_bms_esp32s3.merged.bin з GitHub (HTTP ${lastStatus}). Скористайтеся GitHub Releases або виберіть .bin файл з диска.`
+        : 'Не вдалося завантажити jbd_bms_esp32s3.merged.bin з GitHub. Перевірте інтернет або виберіть .bin файл з диска.'
+    );
+  }
+
+  /**
    * Fetch prebuilt merged .bin firmware locally from public/firmware/ (same-origin, no CORS).
    * Falls back with GitHub Releases links if the binary hasn't been generated yet.
    */

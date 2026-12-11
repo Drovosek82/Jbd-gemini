@@ -38,6 +38,10 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const [flashAddress, setFlashAddress] = useState<number>(0x0);
   const [baudrate, setBaudrate] = useState<921600 | 460800>(921600);
   const [eraseAll, setEraseAll] = useState<boolean>(false);
+  const [isCheckingGithubBin, setIsCheckingGithubBin] = useState<boolean>(true);
+  const [githubBinAvailable, setGithubBinAvailable] = useState<boolean>(false);
+  const [githubBinUrl, setGithubBinUrl] = useState<string | null>(null);
+  const [githubBinSizeKb, setGithubBinSizeKb] = useState<number | null>(null);
   const [isLoadingRepoBin, setIsLoadingRepoBin] = useState<boolean>(false);
   const [binLoadError, setBinLoadError] = useState<string | null>(null);
   const [binLoadReleaseUrl, setBinLoadReleaseUrl] = useState<string | null>(null);
@@ -78,18 +82,55 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
     flashState.status === 'flashing' ||
     flashState.status === 'resetting';
 
+  const checkGithubAvailability = async () => {
+    setIsCheckingGithubBin(true);
+    setBinLoadError(null);
+    setBinLoadReleaseUrl(null);
+    setBinLoadDirectUrl(null);
+    try {
+      const check = await espWebFlasher.checkGitHubRawAvailability();
+      if (check.available && check.url) {
+        setGithubBinAvailable(true);
+        setGithubBinUrl(check.url);
+        setGithubBinSizeKb(check.sizeBytes ? Math.round(check.sizeBytes / 1024) : null);
+        setBinLoadError(null);
+      } else {
+        setGithubBinAvailable(false);
+        setGithubBinUrl(null);
+        setGithubBinSizeKb(null);
+        setBinLoadError(
+          check.error ||
+            'Готовий файл jbd_bms_esp32s3.merged.bin наразі недоступний на GitHub. Використайте ручний вибір .bin файлу з диска або GitHub Releases.'
+        );
+        setBinLoadReleaseUrl('https://github.com/Drovosek82/Jbd-gemini/releases/tag/firmware-latest');
+        setBinLoadDirectUrl(
+          'https://github.com/Drovosek82/Jbd-gemini/releases/download/firmware-latest/jbd_bms_esp32s3.merged.bin'
+        );
+      }
+    } finally {
+      setIsCheckingGithubBin(false);
+    }
+  };
+
+  useEffect(() => {
+    void checkGithubAvailability();
+  }, []);
+
   const handleLoadRepoBin = async () => {
     setIsLoadingRepoBin(true);
     setBinLoadError(null);
     setBinLoadReleaseUrl(null);
     setBinLoadDirectUrl(null);
     try {
-      const result = await espWebFlasher.loadRepoBinary('/firmware/jbd_bms_esp32s3.merged.bin');
+      const result = await espWebFlasher.loadGitHubRawBinary(githubBinUrl);
       setSelectedBinName(result.name);
       setSelectedBinData(result.data);
       setFlashAddress(0x0); // Merged full image (0x0000)
+      setGithubBinAvailable(true);
+      setGithubBinUrl(result.url);
+      setGithubBinSizeKb(Math.round(result.data.length / 1024));
     } catch (e: any) {
-      setBinLoadError(e?.message || 'Помилка завантаження .bin файлу з репозиторію');
+      setBinLoadError(e?.message || 'Помилка завантаження .bin файлу з GitHub');
       setBinLoadReleaseUrl(
         e?.releaseUrl || 'https://github.com/Drovosek82/Jbd-gemini/releases/tag/firmware-latest'
       );
@@ -266,15 +307,21 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                 <button
                   type="button"
                   onClick={handleLoadRepoBin}
-                  disabled={isLoadingRepoBin || isFlashing}
-                  className="flex-1 min-w-[200px] px-4 py-2.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 text-xs font-bold flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50"
+                  disabled={isCheckingGithubBin || !githubBinAvailable || isLoadingRepoBin || isFlashing}
+                  className="flex-1 min-w-[230px] px-4 py-2.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 text-xs font-bold flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {isLoadingRepoBin ? (
+                  {isCheckingGithubBin || isLoadingRepoBin ? (
                     <RefreshCw className="w-4 h-4 animate-spin" />
                   ) : (
                     <HardDrive className="w-4 h-4" />
                   )}
-                  <span>Вибрати готовий .bin (з репозиторію)</span>
+                  <span>
+                    {isCheckingGithubBin
+                      ? 'Перевірка файлу на GitHub...'
+                      : isLoadingRepoBin
+                      ? 'Завантаження з GitHub...'
+                      : `Завантажити jbd_bms_esp32s3.merged.bin (1 клік)${githubBinSizeKb ? ` • ${githubBinSizeKb} KB` : ''}`}
+                  </span>
                 </button>
 
                 <button
@@ -311,7 +358,9 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                 </div>
               ) : (
                 <div className="bg-slate-900/60 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-400">
-                  Файл прошивки ще не вибрано. Завантажте зібраний <code>jbd_bms_esp32s3.merged.bin</code> з GitHub Actions або Arduino IDE.
+                  {githubBinAvailable
+                    ? 'Готовий образ jbd_bms_esp32s3.merged.bin знайдено на GitHub (200 OK). Натисніть кнопку вище для завантаження в 1 клік або виберіть локальний .bin файл.'
+                    : 'Файл прошивки ще не вибрано. Завантажте зібраний jbd_bms_esp32s3.merged.bin з GitHub або виберіть локальний файл з диска.'}
                 </div>
               )}
 
@@ -320,19 +369,28 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                   <div className="space-y-2 flex-1 min-w-0">
                     <span className="block leading-relaxed">{binLoadError}</span>
-                    {binLoadReleaseUrl && (
-                      <div className="flex flex-wrap gap-2">
-                        {binLoadDirectUrl && (
-                          <a
-                            href={binLoadDirectUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/40 font-bold transition-colors"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Завантажити jbd_bms_esp32s3.merged.bin (1 клік)</span>
-                          </a>
-                        )}
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void checkGithubAvailability()}
+                        disabled={isCheckingGithubBin}
+                        className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-semibold transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isCheckingGithubBin ? 'animate-spin' : ''}`} />
+                        <span>Перевірити знову</span>
+                      </button>
+                      {binLoadDirectUrl && (
+                        <a
+                          href={binLoadDirectUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/40 font-bold transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Завантажити з GitHub Releases</span>
+                        </a>
+                      )}
+                      {binLoadReleaseUrl && (
                         <a
                           href={binLoadReleaseUrl}
                           target="_blank"
@@ -340,10 +398,10 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                           className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-600 font-semibold transition-colors"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
-                          <span>Сторінка релізу GitHub (firmware-latest)</span>
+                          <span>Сторінка релізу (firmware-latest)</span>
                         </a>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
