@@ -27,8 +27,8 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install pyserial for esptool
-        run: pip install pyserial
+      - name: Install pyserial & esptool
+        run: pip install pyserial esptool
 
       - name: Setup Arduino CLI
         uses: arduino/setup-arduino-cli@v2
@@ -66,7 +66,23 @@ jobs:
             --output-dir build_output \
             firmware
 
-          cp build_output/firmware.ino.merged.bin build_output/jbd_bms_esp32s3.merged.bin
+          ESPTOOL_PY=$(find ~/.arduino15/packages/esp32/tools/esptool_py -name "esptool.py" 2>/dev/null | head -n 1)
+          if [ -n "$ESPTOOL_PY" ]; then
+            python3 "$ESPTOOL_PY" --chip esp32s3 merge_bin \
+              -o build_output/jbd_bms_esp32s3.merged.bin \
+              --flash_size 4MB \
+              0x0000 build_output/firmware.ino.bootloader.bin \
+              0x8000 build_output/firmware.ino.partitions.bin \
+              0x10000 build_output/firmware.ino.bin
+          else
+            python3 -m esptool --chip esp32s3 merge_bin \
+              -o build_output/jbd_bms_esp32s3.merged.bin \
+              --flash_size 4MB \
+              0x0000 build_output/firmware.ino.bootloader.bin \
+              0x8000 build_output/firmware.ino.partitions.bin \
+              0x10000 build_output/firmware.ino.bin
+          fi
+
           cp build_output/firmware.ino.bin build_output/jbd_bms_esp32s3.app.bin
           ls -lh build_output/
 
