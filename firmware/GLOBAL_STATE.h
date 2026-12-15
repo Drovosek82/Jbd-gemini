@@ -248,3 +248,6 @@ void handleMOSFETPost();
 void handleApiNodes();
 void handleApiHistory();
 void handleApiCloud();
+bool validateEepromJson(const JsonDocument& doc, String& outError);
+void eepromRegsToJson(const uint16_t regs[MESH_EEPROM_REGS], const uint16_t errs[MESH_ERROR_CNTS], JsonDocument& doc);
+void jsonToEepromRegs(const JsonDocument& doc, uint16_t regs[MESH_EEPROM_REGS], uint64_t& writeMask);

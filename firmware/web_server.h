@@ -376,6 +376,7 @@ inline void handleApiCloud() {
     doc["mqttPrefix"] = mqttPrefix;
     doc["allowMosfet"] = mqttAllowMosfet;
     doc["allowOta"] = mqttAllowOta;
+    doc["allowEeprom"] = mqttAllowEeprom;
     doc["mqttConnected"] = mqttConnected;
     doc["mqttLastError"] = mqttLastError;
     doc["fwVersion"] = FW_VERSION;
@@ -434,7 +435,8 @@ inline void handleApiCloud() {
 
   if (doc.containsKey("mqttEnabled") || doc.containsKey("mqttHost") || doc.containsKey("mqttPort") ||
       doc.containsKey("mqttUser") || doc.containsKey("mqttPass") || doc.containsKey("clearPass") ||
-      doc.containsKey("mqttPrefix") || doc.containsKey("allowMosfet") || doc.containsKey("allowOta")) {
+      doc.containsKey("mqttPrefix") || doc.containsKey("allowMosfet") || doc.containsKey("allowOta") ||
+      doc.containsKey("allowEeprom")) {
     bool en          = doc.containsKey("mqttEnabled") ? doc["mqttEnabled"].as<bool>() : mqttEnabled;
     String host      = doc.containsKey("mqttHost") ? doc["mqttHost"].as<String>() : mqttHost;
     uint16_t port    = doc.containsKey("mqttPort") ? (uint16_t)doc["mqttPort"].as<int>() : mqttPort;
@@ -446,8 +448,9 @@ inline void handleApiCloud() {
     String prefix    = doc.containsKey("mqttPrefix") ? doc["mqttPrefix"].as<String>() : mqttPrefix;
     bool allowMos    = doc.containsKey("allowMosfet") ? doc["allowMosfet"].as<bool>() : mqttAllowMosfet;
     bool allowOta    = doc.containsKey("allowOta") ? doc["allowOta"].as<bool>() : mqttAllowOta;
+    bool allowEep    = doc.containsKey("allowEeprom") ? doc["allowEeprom"].as<bool>() : mqttAllowEeprom;
 
-    saveMqttConfig(en, host, port, user, pass, updatePass, prefix, allowMos, allowOta);
+    saveMqttConfig(en, host, port, user, pass, updatePass, prefix, allowMos, allowOta, allowEep);
     if (!restartRequired) {
       resetMqttConnection();
     }
@@ -984,6 +987,40 @@ inline void jsonToEepromRegs(const JsonDocument& doc, uint16_t regs[MESH_EEPROM_
   setU16(53, "cap_100");
 }
 
+// ─── Shared EEPROM Validation (used by HTTP POST and MQTT /cmd) ──
+inline bool validateEepromJson(const JsonDocument& doc, String& outError) {
+  if (doc.containsKey("covp")) {
+    uint16_t covp = doc["covp"];
+    if (covp < 2500 || covp > 4500) {
+      outError = "COVP must be between 2500 and 4500 mV";
+      return false;
+    }
+  }
+  if (doc.containsKey("cuvp")) {
+    uint16_t cuvp = doc["cuvp"];
+    if (cuvp < 2000 || cuvp > 3500) {
+      outError = "CUVP must be between 2000 and 3500 mV";
+      return false;
+    }
+  }
+  if (doc.containsKey("covp") && doc.containsKey("cuvp")) {
+    uint16_t covp = doc["covp"];
+    uint16_t cuvp = doc["cuvp"];
+    if (covp <= cuvp) {
+      outError = "COVP must be greater than CUVP";
+      return false;
+    }
+  }
+  if (doc.containsKey("cell_cnt")) {
+    uint8_t cell_cnt = doc["cell_cnt"];
+    if (cell_cnt < 3 || cell_cnt > 32) {
+      outError = "Cell count must be between 3 and 32";
+      return false;
+    }
+  }
+  return true;
+}
+
 // ─── RAII Guard for Local EEPROM Operations ───────────────
 class EEPROMAutoExit {
   bool saveOnExit;
@@ -1101,27 +1138,10 @@ inline void handleBMSPostEEPROM() {
     return;
   }
 
-  // Validation
-  if (doc.containsKey("covp")) {
-    uint16_t covp = doc["covp"];
-    if (covp < 2500 || covp > 4500) {
-      server.send(400, "application/json", "{\"error\":\"COVP must be between 2500 and 4500 mV\"}");
-      return;
-    }
-  }
-  if (doc.containsKey("cuvp")) {
-    uint16_t cuvp = doc["cuvp"];
-    if (cuvp < 2000 || cuvp > 3500) {
-      server.send(400, "application/json", "{\"error\":\"CUVP must be between 2000 and 3500 mV\"}");
-      return;
-    }
-  }
-  if (doc.containsKey("cell_cnt")) {
-    uint8_t cell_cnt = doc["cell_cnt"];
-    if (cell_cnt < 3 || cell_cnt > 32) {
-      server.send(400, "application/json", "{\"error\":\"Cell count must be between 3 and 32\"}");
-      return;
-    }
+  String validationErr;
+  if (!validateEepromJson(doc, validationErr)) {
+    server.send(400, "application/json", "{\"error\":\"" + validationErr + "\"}");
+    return;
   }
 
   if (deviceRole == ROLE_WIFI_HUB) {

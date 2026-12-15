@@ -20,6 +20,7 @@ inline String mqttPass = "";
 inline String mqttPrefix = "";
 inline bool mqttAllowMosfet = false;
 inline bool mqttAllowOta = false;
+inline bool mqttAllowEeprom = false;
 
 inline bool mqttConnected = false;
 inline String mqttLastError = "";
@@ -46,6 +47,7 @@ inline void loadMqttConfig() {
   mqttPrefix      = p.getString("prefix", "");
   mqttAllowMosfet = p.getBool("allow_mos", false);
   mqttAllowOta    = p.getBool("allow_ota", false);
+  mqttAllowEeprom = p.getBool("allow_eep", false);
   p.end();
 
   if (mqttPrefix.length() == 0) {
@@ -65,7 +67,8 @@ inline bool saveMqttConfig(
   bool updatePass,
   const String& prefix,
   bool allowMosfet,
-  bool allowOta
+  bool allowOta,
+  bool allowEeprom = false
 ) {
   String cleanHost = host;
   cleanHost.trim();
@@ -87,6 +90,7 @@ inline bool saveMqttConfig(
   p.putString("prefix", cleanPrefix);
   p.putBool("allow_mos", allowMosfet);
   p.putBool("allow_ota", allowOta);
+  p.putBool("allow_eep", allowEeprom);
   p.end();
 
   mqttEnabled     = enabled;
@@ -97,6 +101,7 @@ inline bool saveMqttConfig(
   mqttPrefix      = cleanPrefix;
   mqttAllowMosfet = allowMosfet;
   mqttAllowOta    = allowOta;
+  mqttAllowEeprom = allowEeprom;
   return true;
 }
 
@@ -199,6 +204,7 @@ inline void mqttPublishState() {
   doc["fwVersion"] = FW_VERSION;
   doc["allowMosfet"] = mqttAllowMosfet;
   doc["allowOta"] = mqttAllowOta;
+  doc["allowEeprom"] = mqttAllowEeprom;
   doc["otaState"] = mqttOtaState;
   doc["otaMessage"] = mqttOtaMessage;
   doc["wifiConnected"] = wifiConnected;
@@ -238,6 +244,7 @@ inline void mqttPublishState() {
       o["capacityRemaining"] = st.capacityRemaining;
       o["capacityTotal"] = st.capacityTotal;
       o["cellCount"] = st.cellCount;
+      o["fetStatus"] = online && st.bmsConnected ? st.fetStatus : 0;
       JsonArray tArr = o.createNestedArray("temperatures");
       for (uint8_t t = 0; t < st.tempSensorCount && t < 6; t++) {
         tArr.add(st.temperatures[t]);
@@ -298,49 +305,349 @@ inline void performRemoteHubOta() {
   }
 }
 
+// ─── Command Protection, Verification & Audit Ring Buffers ─
+static const uint8_t MQTT_DEDUP_SIZE = 16;
+static const uint8_t MQTT_AUDIT_SIZE = 20;
+static const unsigned long MQTT_EEPROM_RATE_LIMIT_MS = 30000UL;
+static const long MQTT_CMD_MAX_AGE_SEC = 60L;
+
+struct MqttAuditEntry {
+  uint32_t ts;
+  char id[40];
+  char cmd[20];
+  uint8_t node;
+  bool ok;
+  bool verified;
+  char error[64];
+};
+
+inline String mqttSeenIds[MQTT_DEDUP_SIZE];
+inline uint8_t mqttSeenHead = 0;
+inline unsigned long mqttLastEepromWriteMs[MESH_MAX_NODES] = {0};
+
+inline MqttAuditEntry mqttAuditBuf[MQTT_AUDIT_SIZE];
+inline uint8_t mqttAuditHead = 0;
+inline uint8_t mqttAuditCount = 0;
+
+inline bool mqttPendingCmd = false;
+inline String mqttPendingCmdPayload = "";
+
+inline bool isMqttCmdDuplicate(const String& id) {
+  if (id.length() == 0) return false;
+  for (uint8_t i = 0; i < MQTT_DEDUP_SIZE; i++) {
+    if (mqttSeenIds[i] == id) return true;
+  }
+  return false;
+}
+
+inline void rememberMqttCmdId(const String& id) {
+  if (id.length() == 0) return;
+  mqttSeenIds[mqttSeenHead] = id;
+  mqttSeenHead = (mqttSeenHead + 1) % MQTT_DEDUP_SIZE;
+}
+
+inline void mqttPublishAudit(const String& id, const char* cmd, int node, bool ok, bool verified, const String& err) {
+  time_t nowSec = time(nullptr);
+  uint32_t ts = (nowSec > 1700000000) ? (uint32_t)nowSec : (uint32_t)(millis() / 1000UL);
+
+  MqttAuditEntry& e = mqttAuditBuf[mqttAuditHead];
+  e.ts = ts;
+  strncpy(e.id, id.c_str(), sizeof(e.id) - 1);
+  e.id[sizeof(e.id) - 1] = '\0';
+  strncpy(e.cmd, cmd, sizeof(e.cmd) - 1);
+  e.cmd[sizeof(e.cmd) - 1] = '\0';
+  e.node = (node >= 0 && node <= 255) ? (uint8_t)node : 0;
+  e.ok = ok;
+  e.verified = verified;
+  strncpy(e.error, err.c_str(), sizeof(e.error) - 1);
+  e.error[sizeof(e.error) - 1] = '\0';
+
+  mqttAuditHead = (mqttAuditHead + 1) % MQTT_AUDIT_SIZE;
+  if (mqttAuditCount < MQTT_AUDIT_SIZE) mqttAuditCount++;
+
+  Serial.printf("[AUDIT] id=%s cmd=%s node=%d ok=%d verified=%d err=%s\n",
+                e.id, e.cmd, e.node, e.ok, e.verified, e.error);
+
+  if (!mqttClient.connected()) return;
+  DynamicJsonDocument doc(3072);
+  JsonArray arr = doc.to<JsonArray>();
+  uint8_t start = (mqttAuditHead + MQTT_AUDIT_SIZE - mqttAuditCount) % MQTT_AUDIT_SIZE;
+  for (uint8_t i = 0; i < mqttAuditCount; i++) {
+    uint8_t idx = (start + i) % MQTT_AUDIT_SIZE;
+    const MqttAuditEntry& item = mqttAuditBuf[idx];
+    JsonObject o = arr.createNestedObject();
+    o["ts"] = item.ts;
+    o["id"] = item.id;
+    o["cmd"] = item.cmd;
+    o["node"] = item.node;
+    o["ok"] = item.ok;
+    o["verified"] = item.verified;
+    if (item.error[0] != '\0') o["error"] = item.error;
+  }
+  String out;
+  serializeJson(doc, out);
+  mqttClient.publish(mqttTopic("audit").c_str(), out.c_str(), true);
+}
+
+inline void mqttPublishCmdResult(const String& id, const char* cmd, int node, bool ok, bool verified, const String& err, JsonDocument* extraRegs = nullptr) {
+  if (mqttClient.connected()) {
+    DynamicJsonDocument doc(extraRegs ? 3584 : 512);
+    doc["id"] = id;
+    doc["cmd"] = cmd;
+    doc["node"] = node;
+    doc["ok"] = ok;
+    doc["verified"] = verified;
+    doc["error"] = err;
+    if (extraRegs != nullptr) {
+      doc["regs"] = extraRegs->as<JsonObjectConst>();
+    }
+    String out;
+    serializeJson(doc, out);
+    // Non-retained command result
+    mqttClient.publish(mqttTopic("result").c_str(), out.c_str(), false);
+  }
+  mqttPublishAudit(id, cmd, node, ok, verified, err);
+}
+
 inline void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   String t = String(topic);
   if (t != mqttTopic("cmd")) return;
-  if (length == 0 || length > 256) return;
+  if (length == 0 || length > 3072) return;
 
-  char buf[257];
+  // Defer execution out of PubSubClient callback to keep loop() safe and allow ESP-NOW waits
+  char* buf = (char*)malloc(length + 1);
+  if (!buf) return;
   memcpy(buf, payload, length);
   buf[length] = '\0';
+  mqttPendingCmdPayload = String(buf);
+  free(buf);
+  mqttPendingCmd = true;
+}
 
-  StaticJsonDocument<256> doc;
-  if (deserializeJson(doc, buf)) {
+inline void processPendingMqttCommand() {
+  if (!mqttPendingCmd) return;
+  mqttPendingCmd = false;
+  String raw = mqttPendingCmdPayload;
+  mqttPendingCmdPayload = "";
+
+  DynamicJsonDocument doc(3072);
+  if (deserializeJson(doc, raw)) {
     Serial.println("[MQTT] Invalid JSON in /cmd");
+    mqttPublishCmdResult("", "unknown", 0, false, false, "invalid_json");
     return;
   }
 
-  // Command 1: Remote MOSFET control (same validation as POST /api/bms/mosfet)
-  if (doc.containsKey("node") && doc.containsKey("mask")) {
-    if (!mqttAllowMosfet) {
-      Serial.println("[MQTT] MOSFET cmd ignored (remote control disabled)");
-      return;
-    }
-    int n = doc["node"].as<int>();
-    int mask = doc["mask"].as<int>();
-    if (n < 1 || n > MESH_MAX_NODES || mask < 0 || mask > 3) {
-      Serial.printf("[MQTT] Invalid MOSFET cmd: node=%d mask=%d\n", n, mask);
-      return;
-    }
-    uint8_t st = 0;
-    bool ok = sendMeshMosfetAndWait((uint8_t)n, (uint8_t)mask, st);
-    Serial.printf("[MQTT] MOSFET cmd node=%d mask=%d ok=%d status=%d\n", n, mask, ok, st);
-    mqttPublishState();
+  String cmdId = doc.containsKey("id") ? doc["id"].as<String>() : "";
+  cmdId.trim();
+
+  // Replay protection (last 16 command IDs)
+  if (cmdId.length() > 0 && isMqttCmdDuplicate(cmdId)) {
+    Serial.printf("[MQTT] Duplicate cmd ignored: id=%s\n", cmdId.c_str());
     return;
   }
 
-  // Command 2: Remote Hub OTA update (no URL accepted!)
+  // Staleness check (reject if ts provided and older than 60s)
+  if (doc.containsKey("ts")) {
+    time_t nowSec = time(nullptr);
+    if (nowSec >= 1700000000) {
+      long long tsVal = doc["ts"].as<long long>();
+      if (tsVal > 10000000000LL) tsVal /= 1000LL; // handle ms timestamps
+      long age = (long)((long long)nowSec - tsVal);
+      if (age > MQTT_CMD_MAX_AGE_SEC) {
+        rememberMqttCmdId(cmdId);
+        mqttPublishCmdResult(cmdId, "expired", doc["node"] | 0, false, false, "expired");
+        return;
+      }
+    }
+  }
+
+  // Command 1: Remote Hub OTA update (no URL accepted!)
   if (doc.containsKey("ota") && String(doc["ota"].as<const char*>()) == "update") {
+    rememberMqttCmdId(cmdId);
     if (!mqttAllowOta) {
       mqttPublishOtaStatus("error", "Remote OTA disabled in Hub settings");
+      mqttPublishCmdResult(cmdId, "ota", 0, false, false, "disabled");
       return;
     }
+    mqttPublishAudit(cmdId, "ota", 0, true, false, "started");
     mqttOtaRequested = true;
     return;
   }
+
+  int n = doc["node"] | 0;
+
+  // Command 2: Remote MOSFET control
+  // Supports both new {"id":"...","node":N,"mosfet":{"mask":0..3}} and legacy {"node":N,"mask":0..3}
+  bool isMosfet = doc.containsKey("mosfet") || (doc.containsKey("node") && doc.containsKey("mask"));
+  if (isMosfet) {
+    rememberMqttCmdId(cmdId);
+    if (!mqttAllowMosfet) {
+      mqttPublishCmdResult(cmdId, "mosfet", n, false, false, "disabled");
+      return;
+    }
+    if (n < 1 || n > MESH_MAX_NODES) {
+      mqttPublishCmdResult(cmdId, "mosfet", n, false, false, "invalid_node");
+      return;
+    }
+    if (hubNodes == nullptr || !isHubNodeOnline(n - 1) || !hubNodes[n - 1].bmsConnected) {
+      mqttPublishCmdResult(cmdId, "mosfet", n, false, false, "node_offline");
+      return;
+    }
+    int mask = -1;
+    if (doc.containsKey("mosfet") && doc["mosfet"].is<JsonObjectConst>() && doc["mosfet"].containsKey("mask")) {
+      mask = doc["mosfet"]["mask"].as<int>();
+    } else if (doc.containsKey("mask")) {
+      mask = doc["mask"].as<int>();
+    }
+    if (mask < 0 || mask > 3) {
+      mqttPublishCmdResult(cmdId, "mosfet", n, false, false, "invalid_mask");
+      return;
+    }
+
+    unsigned long prevSeen = hubNodes[n - 1].lastSeenMs;
+    uint8_t st = 0;
+    bool ackOk = sendMeshMosfetAndWait((uint8_t)n, (uint8_t)mask, st);
+    if (!ackOk) {
+      mqttPublishCmdResult(cmdId, "mosfet", n, false, false, st == 255 ? "espnow_timeout" : "node_error");
+      return;
+    }
+
+    // Confirm new MOSFET state from updated telemetry packet (JBD 0xE1 mask is inverted vs fetStatus)
+    uint8_t expectedFet = (~((uint8_t)mask)) & 0x03;
+    unsigned long waitStart = millis();
+    while (millis() - waitStart < 3500) {
+      mqttClient.loop();
+      if (hubNodes[n - 1].lastSeenMs != prevSeen) break;
+      delay(50);
+      yield();
+    }
+    bool verified = ((hubNodes[n - 1].fetStatus & 0x03) == expectedFet);
+    mqttPublishState();
+    mqttPublishCmdResult(cmdId, "mosfet", n, true, verified, verified ? "" : "state_unconfirmed");
+    return;
+  }
+
+  // Command 3: Remote EEPROM read / write
+  if (doc.containsKey("eeprom")) {
+    rememberMqttCmdId(cmdId);
+    String action = doc["eeprom"].as<String>();
+    if (n < 1 || n > MESH_MAX_NODES) {
+      mqttPublishCmdResult(cmdId, action == "write" ? "eeprom_write" : "eeprom_read", n, false, false, "invalid_node");
+      return;
+    }
+    if (hubNodes == nullptr || !isHubNodeOnline(n - 1) || !hubNodes[n - 1].bmsConnected) {
+      mqttPublishCmdResult(cmdId, action == "write" ? "eeprom_write" : "eeprom_read", n, false, false, "node_offline");
+      return;
+    }
+
+    if (action == "read") {
+      uint16_t regs[MESH_EEPROM_REGS] = {0};
+      uint16_t errs[MESH_ERROR_CNTS] = {0};
+      uint8_t status = 0;
+      if (!sendMeshEepromReadAndWait((uint8_t)n, regs, errs, status)) {
+        String errMsg = (status == 1) ? "bms_disconnected" :
+                        (status == 2) ? "factory_mode_failed" : "espnow_timeout";
+        mqttPublishCmdResult(cmdId, "eeprom_read", n, false, false, errMsg);
+        return;
+      }
+      StaticJsonDocument<2560> regsDoc;
+      eepromRegsToJson(regs, errs, regsDoc);
+      mqttPublishCmdResult(cmdId, "eeprom_read", n, true, true, "", &regsDoc);
+      return;
+    }
+
+    if (action == "write") {
+      if (!mqttAllowEeprom) {
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, "disabled");
+        return;
+      }
+      unsigned long now = millis();
+      if (mqttLastEepromWriteMs[n - 1] > 0 && (now - mqttLastEepromWriteMs[n - 1]) < MQTT_EEPROM_RATE_LIMIT_MS) {
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, "rate_limited_30s");
+        return;
+      }
+      if (!doc.containsKey("regs") || !doc["regs"].is<JsonObjectConst>()) {
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, "missing_regs");
+        return;
+      }
+
+      // Copy regs object into a JsonDocument and validate using the EXACT same validator as POST /api/bms/eeprom
+      StaticJsonDocument<2048> regsDoc;
+      regsDoc.set(doc["regs"].as<JsonObjectConst>());
+      String valErr;
+      if (!validateEepromJson(regsDoc, valErr)) {
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, valErr);
+        return;
+      }
+
+      // Read current registers first (required for partial packed delay bytes & covp>cuvp against existing value)
+      uint16_t curRegs[MESH_EEPROM_REGS] = {0};
+      uint16_t curErrs[MESH_ERROR_CNTS] = {0};
+      uint8_t rSt = 0;
+      if (!sendMeshEepromReadAndWait((uint8_t)n, curRegs, curErrs, rSt)) {
+        String errMsg = (rSt == 1) ? "bms_disconnected" :
+                        (rSt == 2) ? "factory_mode_failed" : "pre_read_timeout";
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, errMsg);
+        return;
+      }
+
+      // Also enforce covp > cuvp even when only one of them was supplied
+      uint16_t effCovp = regsDoc.containsKey("covp") ? regsDoc["covp"].as<uint16_t>() : curRegs[20];
+      uint16_t effCuvp = regsDoc.containsKey("cuvp") ? regsDoc["cuvp"].as<uint16_t>() : curRegs[22];
+      if (effCovp <= effCuvp) {
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, "COVP must be greater than CUVP");
+        return;
+      }
+
+      uint16_t targetRegs[MESH_EEPROM_REGS];
+      memcpy(targetRegs, curRegs, sizeof(curRegs));
+      uint64_t writeMask = 0;
+      jsonToEepromRegs(regsDoc, targetRegs, writeMask);
+      if (writeMask == 0) {
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, "no_valid_regs");
+        return;
+      }
+
+      mqttLastEepromWriteMs[n - 1] = millis();
+      uint8_t wSt = 0;
+      if (!sendMeshEepromWriteAndWait((uint8_t)n, targetRegs, writeMask, wSt)) {
+        String errMsg = (wSt == 1) ? "bms_disconnected" :
+                        (wSt == 3) ? "write_failed_locked" : "espnow_timeout";
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, errMsg);
+        return;
+      }
+
+      // Read back registers and verify every written register matches
+      delay(120);
+      uint16_t verifyRegs[MESH_EEPROM_REGS] = {0};
+      uint16_t verifyErrs[MESH_ERROR_CNTS] = {0};
+      uint8_t vSt = 0;
+      if (!sendMeshEepromReadAndWait((uint8_t)n, verifyRegs, verifyErrs, vSt)) {
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, true, false, "verify_read_failed");
+        return;
+      }
+
+      bool allMatch = true;
+      for (int i = 0; i < MESH_EEPROM_REGS; i++) {
+        if ((writeMask >> i) & 1ULL) {
+          if (MESH_REG_ADDRS[i] == REG_MFG_DATE || MESH_REG_ADDRS[i] == REG_SERIAL_NUM) continue;
+          if (verifyRegs[i] != targetRegs[i]) {
+            Serial.printf("[MQTT] EEPROM verify mismatch reg[%d]=0x%02X: wrote=%u read=%u\n",
+                          i, MESH_REG_ADDRS[i], targetRegs[i], verifyRegs[i]);
+            allMatch = false;
+          }
+        }
+      }
+      mqttPublishCmdResult(cmdId, "eeprom_write", n, true, allMatch, allMatch ? "" : "verify_mismatch");
+      return;
+    }
+
+    mqttPublishCmdResult(cmdId, "eeprom", n, false, false, "unknown_action");
+    return;
+  }
+
+  rememberMqttCmdId(cmdId);
+  mqttPublishCmdResult(cmdId, "unknown", n, false, false, "unknown_command");
 }
 
 inline void mqttReconnectNonBlocking() {
@@ -376,9 +683,7 @@ inline void mqttReconnectNonBlocking() {
     mqttLastError = "";
     Serial.println("[MQTT] Connected (TLS verified)");
     mqttClient.publish(willTopic.c_str(), "online", true);
-    if (mqttAllowMosfet || mqttAllowOta) {
-      mqttClient.subscribe(mqttTopic("cmd").c_str());
-    }
+    mqttClient.subscribe(mqttTopic("cmd").c_str());
     mqttPublishOtaStatus(mqttOtaState.c_str(), mqttOtaMessage.length() > 0 ? mqttOtaMessage : "Ready");
     mqttPublishState();
     lastMqttPublishMs = millis();
@@ -433,6 +738,11 @@ inline void handleMqttCloud() {
 
   mqttConnected = true;
   mqttClient.loop();
+
+  if (mqttPendingCmd) {
+    processPendingMqttCommand();
+    return;
+  }
 
   if (mqttOtaRequested) {
     mqttOtaRequested = false;

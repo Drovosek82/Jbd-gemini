@@ -10,6 +10,26 @@ export interface MqttCloudConfig {
   prefix: string;
 }
 
+export interface MqttCommandResult {
+  id: string;
+  cmd: string;
+  node: number;
+  ok: boolean;
+  verified: boolean;
+  error: string;
+  regs?: Record<string, any>;
+}
+
+export interface MqttAuditEntry {
+  ts: number;
+  id: string;
+  cmd: string;
+  node: number;
+  ok: boolean;
+  verified: boolean;
+  error?: string;
+}
+
 const LS_HOST = 'jbd_mqtt_host';
 const LS_PORT = 'jbd_mqtt_ws_port';
 const LS_USER = 'jbd_mqtt_user';
@@ -48,8 +68,18 @@ class MqttCloudService {
   public otaMessage: string = '';
   public allowMosfet: boolean = false;
   public allowOta: boolean = false;
+  public allowEeprom: boolean = false;
+  public auditLog: MqttAuditEntry[] = [];
+  public lastResult: MqttCommandResult | null = null;
+
+  // Separate Control account state (ONLY in page memory — NEVER persisted to localStorage!)
+  public ctrlState: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
+  public ctrlError: string | null = null;
+  public ctrlUsername: string = '';
 
   private client: MqttClient | null = null;
+  private ctrlClient: MqttClient | null = null;
+  private pendingWaiters: Map<string, (res: MqttCommandResult) => void> = new Map();
   private listeners: Set<() => void> = new Set();
 
   constructor() {
@@ -230,6 +260,35 @@ class MqttCloudService {
       return;
     }
 
+    if (topic === `${prefix}/result`) {
+      try {
+        const d = JSON.parse(text) as MqttCommandResult;
+        this.lastResult = d;
+        const waiter = d.id ? this.pendingWaiters.get(d.id) : undefined;
+        if (waiter) {
+          this.pendingWaiters.delete(d.id);
+          waiter(d);
+        }
+      } catch {
+        // ignore malformed json
+      }
+      this.notify();
+      return;
+    }
+
+    if (topic === `${prefix}/audit`) {
+      try {
+        const arr = JSON.parse(text);
+        if (Array.isArray(arr)) {
+          this.auditLog = arr.slice(-20);
+        }
+      } catch {
+        // ignore malformed json
+      }
+      this.notify();
+      return;
+    }
+
     if (topic === `${prefix}/state`) {
       try {
         const d = JSON.parse(text);
@@ -238,6 +297,7 @@ class MqttCloudService {
         if (typeof d.fwVersion === 'string') this.fwVersion = d.fwVersion;
         if (typeof d.allowMosfet === 'boolean') this.allowMosfet = d.allowMosfet;
         if (typeof d.allowOta === 'boolean') this.allowOta = d.allowOta;
+        if (typeof d.allowEeprom === 'boolean') this.allowEeprom = d.allowEeprom;
         if (typeof d.otaState === 'string') this.otaState = d.otaState;
         if (typeof d.otaMessage === 'string') this.otaMessage = d.otaMessage;
 
@@ -265,6 +325,7 @@ class MqttCloudService {
             capacityRemaining: Number(n.capacityRemaining || 0),
             capacityTotal: Number(n.capacityTotal || 100),
             cellCount: Number(n.cellCount || 16),
+            fetStatus: typeof n.fetStatus === 'number' ? n.fetStatus : undefined,
             temperatures: Array.isArray(n.temperatures) ? n.temperatures : [],
             cellVoltages: Array.isArray(n.cellVoltages) ? n.cellVoltages : [],
           }));
@@ -296,16 +357,173 @@ class MqttCloudService {
     }
   }
 
+  // ─── In-memory Control Client (publish-only to <prefix>/cmd) ──
+  public connectControl(username: string, password: string) {
+    this.disconnectControl();
+    const host = sanitizeMqttHost(this.config.host);
+    const prefix = sanitizeMqttPrefix(this.config.prefix);
+    if (!host || !prefix || !username.trim()) {
+      this.ctrlState = 'error';
+      this.ctrlError = 'Host, prefix, and control username are required';
+      this.notify();
+      return;
+    }
+
+    this.ctrlUsername = username.trim();
+    this.ctrlState = 'connecting';
+    this.ctrlError = null;
+    this.notify();
+
+    const url = this.buildUrl({ ...this.config, host, prefix });
+    const client = mqtt.connect(url, {
+      username: username.trim(),
+      password: password || undefined,
+      clientId: `jbd-ctrl-${Math.random().toString(16).slice(2, 10)}`,
+      clean: true,
+      reconnectPeriod: 0,
+      connectTimeout: 8000,
+    });
+    this.ctrlClient = client;
+
+    client.on('connect', () => {
+      if (this.ctrlClient !== client) return;
+      this.ctrlState = 'connected';
+      this.ctrlError = null;
+      this.notify();
+    });
+
+    client.on('error', (err) => {
+      if (this.ctrlClient !== client) return;
+      this.ctrlState = 'error';
+      this.ctrlError = err.message || 'Control auth/connection error';
+      this.notify();
+    });
+
+    client.on('close', () => {
+      if (this.ctrlClient === client && this.ctrlState === 'connected') {
+        this.ctrlState = 'disconnected';
+        this.notify();
+      }
+    });
+  }
+
+  public disconnectControl() {
+    if (this.ctrlClient) {
+      try {
+        this.ctrlClient.end(true);
+      } catch {
+        // ignore
+      }
+      this.ctrlClient = null;
+    }
+    this.ctrlState = 'disconnected';
+    this.ctrlError = null;
+    this.ctrlUsername = '';
+    this.notify();
+  }
+
+  private nextCmdId(tag: string): string {
+    return `${tag}-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 7)}`;
+  }
+
+  private sendCommandAndWait(payload: Record<string, any>, timeoutMs = 15000): Promise<MqttCommandResult> {
+    return new Promise((resolve) => {
+      const publisher = this.ctrlClient?.connected ? this.ctrlClient : null;
+      const id = String(payload.id || this.nextCmdId('cmd'));
+      if (!publisher) {
+        resolve({
+          id,
+          cmd: String(payload.eeprom ? `eeprom_${payload.eeprom}` : payload.mosfet ? 'mosfet' : 'cmd'),
+          node: Number(payload.node || 0),
+          ok: false,
+          verified: false,
+          error: 'control_not_connected',
+        });
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        this.pendingWaiters.delete(id);
+        resolve({
+          id,
+          cmd: String(payload.eeprom ? `eeprom_${payload.eeprom}` : payload.mosfet ? 'mosfet' : 'cmd'),
+          node: Number(payload.node || 0),
+          ok: false,
+          verified: false,
+          error: 'timeout',
+        });
+      }, timeoutMs);
+
+      this.pendingWaiters.set(id, (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      });
+
+      const body = JSON.stringify({
+        ...payload,
+        id,
+        ts: Math.floor(Date.now() / 1000),
+      });
+      publisher.publish(`${this.config.prefix}/cmd`, body, { qos: 1 }, (err) => {
+        if (err) {
+          clearTimeout(timer);
+          this.pendingWaiters.delete(id);
+          resolve({
+            id,
+            cmd: String(payload.eeprom ? `eeprom_${payload.eeprom}` : payload.mosfet ? 'mosfet' : 'cmd'),
+            node: Number(payload.node || 0),
+            ok: false,
+            verified: false,
+            error: err.message || 'publish_failed',
+          });
+        }
+      });
+    });
+  }
+
+  public sendMosfetCommand(node: number, mask: number): Promise<MqttCommandResult> {
+    return this.sendCommandAndWait({
+      id: this.nextCmdId('mos'),
+      node,
+      mosfet: { mask },
+    }, 12000);
+  }
+
+  public sendEepromReadCommand(node: number): Promise<MqttCommandResult> {
+    return this.sendCommandAndWait({
+      id: this.nextCmdId('er'),
+      node,
+      eeprom: 'read',
+    }, 15000);
+  }
+
+  public sendEepromWriteCommand(node: number, regs: Record<string, number>): Promise<MqttCommandResult> {
+    return this.sendCommandAndWait({
+      id: this.nextCmdId('ew'),
+      node,
+      eeprom: 'write',
+      regs,
+    }, 25000);
+  }
+
   public publishMosfet(node: number, mask: number): boolean {
-    if (!this.client || !this.client.connected || !this.allowMosfet) return false;
+    const pub = this.ctrlClient?.connected ? this.ctrlClient : (this.client?.connected ? this.client : null);
+    if (!pub || !this.allowMosfet) return false;
     if (node < 1 || node > 10 || mask < 0 || mask > 3) return false;
-    this.client.publish(`${this.config.prefix}/cmd`, JSON.stringify({ node, mask }));
+    pub.publish(
+      `${this.config.prefix}/cmd`,
+      JSON.stringify({ id: this.nextCmdId('mos'), ts: Math.floor(Date.now() / 1000), node, mosfet: { mask } })
+    );
     return true;
   }
 
   public publishOtaUpdate(): boolean {
-    if (!this.client || !this.client.connected || !this.allowOta) return false;
-    this.client.publish(`${this.config.prefix}/cmd`, JSON.stringify({ ota: 'update' }));
+    const pub = this.ctrlClient?.connected ? this.ctrlClient : (this.client?.connected ? this.client : null);
+    if (!pub || !this.allowOta) return false;
+    pub.publish(
+      `${this.config.prefix}/cmd`,
+      JSON.stringify({ id: this.nextCmdId('ota'), ts: Math.floor(Date.now() / 1000), ota: 'update' })
+    );
     return true;
   }
 

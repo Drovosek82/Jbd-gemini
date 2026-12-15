@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { mqttCloudService, sanitizeMqttHost, sanitizeMqttPrefix } from '../lib/mqttCloudService';
 import { langManager } from '../lib/i18n';
+import { MqttCloudControlPanel } from './MqttCloudControlPanel';
 
 interface MqttCloudTabProps {
   boardIp: string;
@@ -367,6 +368,9 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
         </div>
       )}
 
+      {/* Remote Control Panel (separate in-memory credentials, MOSFET & EEPROM) */}
+      <MqttCloudControlPanel isDark={isDark} />
+
       {/* Setup Guide */}
       <div className={`rounded-2xl border p-5 space-y-3 ${cardClass}`}>
         <h3 className="text-sm font-bold flex items-center gap-2">
@@ -375,12 +379,26 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
         </h3>
         <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm leading-relaxed opacity-90">
           <li>{uk ? 'Створіть безкоштовний кластер на HiveMQ Cloud (serverless).' : 'Create a free cluster on HiveMQ Cloud (serverless).'}</li>
-          <li>{uk ? 'Створіть два облікові записи: для плати (публікація та підписка на cmd) і для додатка (лише читання).' : 'Create two credentials: one for the board (publish + subscribe to cmd) and one for the app (read-only).'}</li>
-          <li>{uk ? 'Впишіть host, порт (8883) і облікові дані плати на сторінці плати (192.168.4.1 → «Мережа та Хмара»), увімкніть MQTT, за потреби дозволи керування MOSFET й оновлення.' : 'Enter host, port (8883), and board credentials on the board page (192.168.4.1 → "Мережа та Хмара"), enable MQTT, and optionally toggle remote MOSFET/OTA permissions.'}</li>
-          <li>{uk ? 'Впишіть host, порт WebSocket (зазвичай 8884) і облікові дані додатка у цій вкладці.' : 'Enter host, WebSocket port (usually 8884), and app credentials in this tab.'}</li>
-          <li>{uk ? 'Натисніть «Перевірити підключення» — має з’явитися статус online.' : 'Click "Test connection" — hub status should show online.'}</li>
-          <li>{uk ? 'Перед від’їздом перевірте: оновлення прошивки на столі, поведінку після збою/відкату та автоматичний перезапуск після відключення світла.' : 'Before deploying remotely, verify: bench OTA update, failure/rollback recovery, and automatic reboot after power loss.'}</li>
+          <li>
+            {uk
+              ? 'Створіть облікові записи брокера: для плати (публікація та підписка на cmd) і для додатка (лише читання).'
+              : 'Create broker credentials: one for the board (publish + subscribe to cmd) and one for the app (read-only).'}
+          </li>
+          <li>
+            {uk
+              ? 'Для віддаленого керування MOSFET / EEPROM створіть третій обліковий запис «керування» з правом публікації ЛИШЕ в <префікс>/cmd. Акаунти плати та додатка (лише читання) залиште без змін.'
+              : 'For remote MOSFET / EEPROM control, create a third "control" credential with publish-only permission on <prefix>/cmd. Keep the board and app (read-only) accounts unchanged.'}
+          </li>
+          <li>{uk ? 'Впишіть host, порт (8883) і облікові дані плати на сторінці плати (192.168.4.1 → «Мережа та Хмара»), увімкніть MQTT, за потреби окремі дозволи MOSFET, OTA та EEPROM.' : 'Enter host, port (8883), and board credentials on the board page (192.168.4.1 → "Мережа та Хмара"), enable MQTT, and optionally toggle separate MOSFET, OTA, and EEPROM permissions.'}</li>
+          <li>{uk ? 'Впишіть host, порт WebSocket (зазвичай 8884) і облікові дані додатка у цій вкладці, а дані акаунта «керування» вводьте вручну в блоці «Керування» (вони не зберігаються в localStorage).' : 'Enter host, WebSocket port (usually 8884), and app credentials in this tab. Enter the "control" account manually inside the Control section (never saved to localStorage).'}</li>
+          <li>{uk ? 'Натисніть «Перевірити підключення» — має з’явитися статус online. Перед від’їздом перевірте оновлення прошивки на столі та автоматичний перезапуск після зникнення живлення.' : 'Click "Test connection" — hub status should show online. Before deploying remotely, verify bench OTA updates and auto-reboot after power loss.'}</li>
         </ol>
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 p-3 text-xs leading-relaxed">
+          <b>{uk ? 'Застереження щодо EEPROM:' : 'EEPROM warning:'}</b>{' '}
+          {uk
+            ? 'Помилкові пороги COVP/CUVP або струму захисту можуть пошкодити акумулятор або вивести BMS із ладу. Завжди перевіряйте список змін «було → стало» перед підтвердженням запису та тримайте перемикач EEPROM вимкненим, коли він не потрібен.'
+            : 'Incorrect COVP/CUVP or over-current thresholds can damage the battery or brick the BMS. Always review the "old → new" diff before confirming writes and leave remote EEPROM disabled when not needed.'}
+        </div>
       </div>
 
       {/* Troubleshooting */}

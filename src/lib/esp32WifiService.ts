@@ -13,6 +13,7 @@ export interface MeshNodeInfo {
   capacityRemaining: number;
   capacityTotal: number;
   cellCount?: number;
+  fetStatus?: number;
   temperatures?: number[];
   cellVoltages?: number[];
 }

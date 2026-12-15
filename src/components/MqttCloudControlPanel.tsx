@@ -1,0 +1,593 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  ShieldAlert,
+  Lock,
+  Unlock,
+  CheckCircle2,
+  AlertTriangle,
+  RefreshCw,
+  Sliders,
+  Power,
+  Eye,
+  EyeOff,
+  History,
+} from 'lucide-react';
+import { mqttCloudService, MqttCommandResult } from '../lib/mqttCloudService';
+import { esp32WifiService } from '../lib/esp32WifiService';
+import { langManager } from '../lib/i18n';
+
+interface MqttCloudControlPanelProps {
+  isDark: boolean;
+}
+
+interface EepromFieldDef {
+  key: string;
+  uk: string;
+  en: string;
+  unit: string;
+  step?: number;
+  min?: number;
+  max?: number;
+}
+
+const EEPROM_FIELDS: EepromFieldDef[] = [
+  { key: 'design_cap', uk: 'Номінальна ємність', en: 'Design capacity', unit: '10mAh', min: 100, max: 65000 },
+  { key: 'cycle_cap', uk: 'Ємність циклу', en: 'Cycle capacity', unit: '10mAh', min: 100, max: 65000 },
+  { key: 'cell_cnt', uk: 'Кількість комірок', en: 'Cell count', unit: 'S', min: 3, max: 32 },
+  { key: 'covp', uk: 'COVP (перенапруга комірки)', en: 'COVP (cell over-voltage)', unit: 'mV', min: 2500, max: 4500 },
+  { key: 'covp_rel', uk: 'COVP відновлення', en: 'COVP release', unit: 'mV', min: 2500, max: 4500 },
+  { key: 'cuvp', uk: 'CUVP (перерозряд комірки)', en: 'CUVP (cell under-voltage)', unit: 'mV', min: 2000, max: 3500 },
+  { key: 'cuvp_rel', uk: 'CUVP відновлення', en: 'CUVP release', unit: 'mV', min: 2000, max: 3500 },
+  { key: 'povp', uk: 'POVP (перенапруга пака)', en: 'POVP (pack over-voltage)', unit: '10mV', min: 100, max: 65000 },
+  { key: 'povp_rel', uk: 'POVP відновлення', en: 'POVP release', unit: '10mV', min: 100, max: 65000 },
+  { key: 'puvp', uk: 'PUVP (перерозряд пака)', en: 'PUVP (pack under-voltage)', unit: '10mV', min: 100, max: 65000 },
+  { key: 'puvp_rel', uk: 'PUVP відновлення', en: 'PUVP release', unit: '10mV', min: 100, max: 65000 },
+  { key: 'chgoc', uk: 'CHGOC (струм заряду)', en: 'CHGOC (charge over-current)', unit: '10mA', min: 100, max: 65000 },
+  { key: 'dsgoc', uk: 'DSGOC (струм розряду)', en: 'DSGOC (discharge over-current)', unit: '10mA', min: 100, max: 65000 },
+  { key: 'chgot', uk: 'CHGOT (перегрів заряд)', en: 'CHGOT (charge over-temp)', unit: '°C', step: 0.1, min: -40, max: 120 },
+  { key: 'chgot_rel', uk: 'CHGOT відновлення', en: 'CHGOT release', unit: '°C', step: 0.1, min: -40, max: 120 },
+  { key: 'chgut', uk: 'CHGUT (переохолодж. заряд)', en: 'CHGUT (charge under-temp)', unit: '°C', step: 0.1, min: -40, max: 120 },
+  { key: 'chgut_rel', uk: 'CHGUT відновлення', en: 'CHGUT release', unit: '°C', step: 0.1, min: -40, max: 120 },
+  { key: 'dsgot', uk: 'DSGOT (перегрів розряд)', en: 'DSGOT (discharge over-temp)', unit: '°C', step: 0.1, min: -40, max: 120 },
+  { key: 'dsgot_rel', uk: 'DSGOT відновлення', en: 'DSGOT release', unit: '°C', step: 0.1, min: -40, max: 120 },
+  { key: 'dsgut', uk: 'DSGUT (переохолодж. розряд)', en: 'DSGUT (discharge under-temp)', unit: '°C', step: 0.1, min: -40, max: 120 },
+  { key: 'dsgut_rel', uk: 'DSGUT відновлення', en: 'DSGUT release', unit: '°C', step: 0.1, min: -40, max: 120 },
+  { key: 'bal_start', uk: 'Початок балансування', en: 'Balance start voltage', unit: 'mV', min: 2000, max: 4500 },
+  { key: 'bal_window', uk: 'Поріг балансування (ΔV)', en: 'Balance window (ΔV)', unit: 'mV', min: 1, max: 500 },
+];
+
+export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ isDark }) => {
+  const [, setTick] = useState(0);
+
+  // Control credentials — ONLY in component/service memory (never localStorage!)
+  const [ctrlUser, setCtrlUser] = useState('');
+  const [ctrlPass, setCtrlPass] = useState('');
+  const [showCtrlPass, setShowCtrlPass] = useState(false);
+
+  const [selectedNode, setSelectedNode] = useState<number>(1);
+  const [mosBusy, setMosBusy] = useState(false);
+  const [mosResult, setMosResult] = useState<MqttCommandResult | null>(null);
+
+  const [eepromBusy, setEepromBusy] = useState(false);
+  const [originalRegs, setOriginalRegs] = useState<Record<string, number> | null>(null);
+  const [draftRegs, setDraftRegs] = useState<Record<string, string>>({});
+  const [eepromResult, setEepromResult] = useState<MqttCommandResult | null>(null);
+  const [confirmDiffOpen, setConfirmDiffOpen] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
+    const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
+    const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
+    return () => {
+      unsubMqtt();
+      unsubLang();
+      unsubWifi();
+    };
+  }, []);
+
+  const uk = langManager.lang === 'uk';
+  const cardClass = isDark
+    ? 'bg-slate-900/80 border-slate-800 text-slate-100'
+    : 'bg-white border-slate-200 text-slate-900 shadow-sm';
+  const subtleClass = isDark
+    ? 'bg-slate-950/60 border-slate-800 text-slate-200'
+    : 'bg-slate-50 border-slate-200 text-slate-800';
+  const inputClass = isDark
+    ? 'bg-slate-950 border-slate-700 text-slate-100 placeholder-slate-500 focus:border-cyan-500'
+    : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400 focus:border-cyan-600';
+
+  const isReaderConn = mqttCloudService.connectionState === 'connected';
+  const isCtrlConn = mqttCloudService.ctrlState === 'connected';
+  const allowMosfet = mqttCloudService.allowMosfet;
+  const allowEeprom = mqttCloudService.allowEeprom;
+
+  const nodeInfo = esp32WifiService.nodesList.find((n) => n.id === selectedNode);
+  const nodeOnline = Boolean(nodeInfo?.online && nodeInfo?.bmsConnected);
+  const curFet = nodeInfo?.fetStatus ?? 0;
+  const curChgOn = (curFet & 1) === 1;
+  const curDsgOn = (curFet & 2) === 2;
+
+  const handleConnectCtrl = () => {
+    mqttCloudService.connectControl(ctrlUser, ctrlPass);
+  };
+
+  const handleDisconnectCtrl = () => {
+    mqttCloudService.disconnectControl();
+    setCtrlPass('');
+  };
+
+  const handleMosfetToggle = async (nextChg: boolean, nextDsg: boolean) => {
+    if (!isCtrlConn || !allowMosfet || !nodeOnline) return;
+    const msg = uk
+      ? `Вузол ${selectedNode}: змінити MOSFET на CHG=${nextChg ? 'УВІМК' : 'ВИМК'}, DSG=${nextDsg ? 'УВІМК' : 'ВИМК'}?`
+      : `Node ${selectedNode}: set MOSFET to CHG=${nextChg ? 'ON' : 'OFF'}, DSG=${nextDsg ? 'ON' : 'OFF'}?`;
+    if (!window.confirm(msg)) return;
+
+    // JBD 0xE1 mask is inverted: bit0=1 disables CHG, bit1=1 disables DSG
+    let mask = 0;
+    if (!nextChg) mask |= 1;
+    if (!nextDsg) mask |= 2;
+
+    setMosBusy(true);
+    setMosResult(null);
+    const res = await mqttCloudService.sendMosfetCommand(selectedNode, mask);
+    setMosResult(res);
+    setMosBusy(false);
+  };
+
+  const handleReadEeprom = async () => {
+    if (!isCtrlConn || !nodeOnline) return;
+    setEepromBusy(true);
+    setEepromResult(null);
+    setValidationError(null);
+    setConfirmDiffOpen(false);
+    const res = await mqttCloudService.sendEepromReadCommand(selectedNode);
+    setEepromResult(res);
+    if (res.ok && res.regs) {
+      const nextOrig: Record<string, number> = {};
+      const nextDraft: Record<string, string> = {};
+      for (const f of EEPROM_FIELDS) {
+        const val = res.regs[f.key];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          nextOrig[f.key] = val;
+          nextDraft[f.key] = String(val);
+        }
+      }
+      setOriginalRegs(nextOrig);
+      setDraftRegs(nextDraft);
+    }
+    setEepromBusy(false);
+  };
+
+  const changes = useMemo(() => {
+    if (!originalRegs) return [];
+    const list: { key: string; label: string; unit: string; oldVal: number; newVal: number }[] = [];
+    for (const f of EEPROM_FIELDS) {
+      const oldVal = originalRegs[f.key];
+      const raw = draftRegs[f.key];
+      if (oldVal === undefined || raw === undefined || raw.trim() === '') continue;
+      const newVal = Number(raw);
+      if (!Number.isFinite(newVal)) continue;
+      if (newVal !== oldVal) {
+        list.push({
+          key: f.key,
+          label: uk ? f.uk : f.en,
+          unit: f.unit,
+          oldVal,
+          newVal,
+        });
+      }
+    }
+    return list;
+  }, [originalRegs, draftRegs, uk]);
+
+  const validateChanges = (): string | null => {
+    if (!originalRegs) return uk ? 'Спочатку прочитайте EEPROM з BMS.' : 'Read EEPROM from BMS first.';
+    if (changes.length === 0) return uk ? 'Немає змін для запису.' : 'No changes to write.';
+
+    const effCovp = draftRegs.covp !== undefined ? Number(draftRegs.covp) : originalRegs.covp;
+    const effCuvp = draftRegs.cuvp !== undefined ? Number(draftRegs.cuvp) : originalRegs.cuvp;
+    const effCell = draftRegs.cell_cnt !== undefined ? Number(draftRegs.cell_cnt) : originalRegs.cell_cnt;
+
+    if (effCovp < 2500 || effCovp > 4500) {
+      return uk ? 'COVP має бути в межах 2500–4500 mV.' : 'COVP must be between 2500 and 4500 mV.';
+    }
+    if (effCuvp < 2000 || effCuvp > 3500) {
+      return uk ? 'CUVP має бути в межах 2000–3500 mV.' : 'CUVP must be between 2000 and 3500 mV.';
+    }
+    if (effCovp <= effCuvp) {
+      return uk ? 'COVP має бути більшим за CUVP.' : 'COVP must be greater than CUVP.';
+    }
+    if (effCell < 3 || effCell > 32) {
+      return uk ? 'Кількість комірок має бути 3–32.' : 'Cell count must be between 3 and 32.';
+    }
+    return null;
+  };
+
+  const handlePrepareWrite = () => {
+    const err = validateChanges();
+    if (err) {
+      setValidationError(err);
+      return;
+    }
+    setValidationError(null);
+    setConfirmDiffOpen(true);
+  };
+
+  const handleConfirmWrite = async () => {
+    if (!allowEeprom || !isCtrlConn || !nodeOnline) return;
+    const payload: Record<string, number> = {};
+    for (const c of changes) payload[c.key] = c.newVal;
+
+    setConfirmDiffOpen(false);
+    setEepromBusy(true);
+    setEepromResult(null);
+    const res = await mqttCloudService.sendEepromWriteCommand(selectedNode, payload);
+    setEepromResult(res);
+    if (res.ok && res.verified) {
+      setOriginalRegs((prev) => ({ ...(prev || {}), ...payload }));
+    }
+    setEepromBusy(false);
+  };
+
+  return (
+    <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-base font-bold flex items-center gap-2">
+          <Sliders className="w-4 h-4 text-amber-400" />
+          <span>{uk ? 'Керування (MOSFET та EEPROM)' : 'Control (MOSFET & EEPROM)'}</span>
+        </h3>
+        <span
+          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+            isCtrlConn
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+              : 'border-slate-500/30 bg-slate-500/10 opacity-70'
+          }`}
+        >
+          {isCtrlConn
+            ? (uk ? `Керування: ${mqttCloudService.ctrlUsername}` : `Control: ${mqttCloudService.ctrlUsername}`)
+            : (uk ? 'Керування: не підключено' : 'Control: disconnected')}
+        </span>
+      </div>
+
+      {/* In-memory Control Credentials */}
+      <div className={`rounded-xl border p-4 space-y-3 ${subtleClass}`}>
+        <div className="flex items-start gap-2 text-xs opacity-85">
+          {isCtrlConn ? <Unlock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" /> : <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />}
+          <span>
+            {uk
+              ? 'Окремий акаунт брокера з правом публікації в <префікс>/cmd. Облікові дані зберігаються ЛИШЕ в пам’яті цієї сторінки (не в localStorage) — після закриття або оновлення вкладки їх потрібно ввести знову.'
+              : 'Separate broker account with publish-only access to <prefix>/cmd. Credentials live ONLY in page memory (never localStorage) and must be re-entered after reload.'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <input
+            type="text"
+            value={ctrlUser}
+            onChange={(e) => setCtrlUser(e.target.value)}
+            placeholder={uk ? 'Логін керування (напр. jbd-ctrl)' : 'Control username (e.g. jbd-ctrl)'}
+            autoComplete="off"
+            className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+          />
+          <div className="relative">
+            <input
+              type={showCtrlPass ? 'text' : 'password'}
+              value={ctrlPass}
+              onChange={(e) => setCtrlPass(e.target.value)}
+              placeholder={uk ? 'Пароль керування' : 'Control password'}
+              autoComplete="off"
+              className={`w-full px-3 py-2 pr-9 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowCtrlPass((v) => !v)}
+              className="absolute right-2.5 top-2 opacity-60 hover:opacity-100 cursor-pointer"
+              aria-label={uk ? 'Показати пароль' : 'Toggle password'}
+            >
+              {showCtrlPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!isCtrlConn ? (
+            <button
+              type="button"
+              onClick={handleConnectCtrl}
+              disabled={!isReaderConn || !ctrlUser.trim()}
+              className="px-4 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+            >
+              {mqttCloudService.ctrlState === 'connecting'
+                ? (uk ? 'Підключення...' : 'Connecting...')
+                : (uk ? 'Увійти для керування' : 'Unlock control')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleDisconnectCtrl}
+              className="px-4 py-1.5 rounded-xl border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs font-bold cursor-pointer"
+            >
+              {uk ? 'Заблокувати (вийти)' : 'Lock (disconnect)'}
+            </button>
+          )}
+          {!isReaderConn && (
+            <span className="text-[11px] opacity-70">
+              {uk ? 'Спочатку підключіть хмару (читання) вище.' : 'Connect the read-only cloud session above first.'}
+            </span>
+          )}
+        </div>
+
+        {mqttCloudService.ctrlError && (
+          <p className="text-xs text-rose-400">{mqttCloudService.ctrlError}</p>
+        )}
+      </div>
+
+      {/* Node Selector */}
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        <label className="font-semibold opacity-80">{uk ? 'Цільовий вузол:' : 'Target node:'}</label>
+        <select
+          value={selectedNode}
+          onChange={(e) => {
+            setSelectedNode(Number(e.target.value));
+            setOriginalRegs(null);
+            setDraftRegs({});
+            setConfirmDiffOpen(false);
+            setEepromResult(null);
+            setMosResult(null);
+          }}
+          className={`px-3 py-1.5 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+        >
+          {Array.from({ length: 10 }, (_, i) => i + 1).map((id) => {
+            const n = esp32WifiService.nodesList.find((x) => x.id === id);
+            const st = n?.online && n?.bmsConnected ? (uk ? 'онлайн' : 'online') : (uk ? 'офлайн' : 'offline');
+            return (
+              <option key={id} value={id}>
+                Node {id} {n?.name ? `(${n.name})` : ''} — {st}
+              </option>
+            );
+          })}
+        </select>
+        {!nodeOnline && (
+          <span className="text-amber-400">
+            {uk ? 'Вузол офлайн або BMS не підключено.' : 'Node offline or BMS disconnected.'}
+          </span>
+        )}
+      </div>
+
+      {/* MOSFET Section */}
+      <div className={`rounded-xl border p-4 space-y-3 ${subtleClass}`}>
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-sm font-bold flex items-center gap-2">
+            <Power className="w-4 h-4 text-cyan-400" />
+            <span>MOSFET (Charge / Discharge)</span>
+          </h4>
+          {nodeOnline && (
+            <span className="text-[11px] font-mono opacity-80">
+              CHG: {curChgOn ? 'ON' : 'OFF'} · DSG: {curDsgOn ? 'ON' : 'OFF'}
+            </span>
+          )}
+        </div>
+
+        {!allowMosfet && (
+          <p className="text-xs text-amber-400 flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {uk
+                ? 'На платі вимкнено «Дозволити віддалене керування MOSFET» — кнопки неактивні.'
+                : 'Remote MOSFET control is disabled on the hub — buttons are disabled.'}
+            </span>
+          </p>
+        )}
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={!isCtrlConn || !allowMosfet || !nodeOnline || mosBusy}
+            onClick={() => handleMosfetToggle(!curChgOn, curDsgOn)}
+            className="px-3.5 py-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
+          >
+            {uk ? `Заряд (CHG): ${curChgOn ? 'вимкнути' : 'увімкнути'}` : `Charge (CHG): turn ${curChgOn ? 'OFF' : 'ON'}`}
+          </button>
+          <button
+            type="button"
+            disabled={!isCtrlConn || !allowMosfet || !nodeOnline || mosBusy}
+            onClick={() => handleMosfetToggle(curChgOn, !curDsgOn)}
+            className="px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
+          >
+            {uk ? `Розряд (DSG): ${curDsgOn ? 'вимкнути' : 'увімкнути'}` : `Discharge (DSG): turn ${curDsgOn ? 'OFF' : 'ON'}`}
+          </button>
+        </div>
+
+        {mosBusy && (
+          <p className="text-xs opacity-75 flex items-center gap-1.5">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            <span>{uk ? 'Очікування відповіді від хаба...' : 'Waiting for hub response...'}</span>
+          </p>
+        )}
+
+        {mosResult && (
+          <div
+            className={`rounded-lg border p-2.5 text-xs flex items-center gap-2 ${
+              mosResult.ok && mosResult.verified
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                : mosResult.ok
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                : 'border-rose-500/40 bg-rose-500/10 text-rose-400'
+            }`}
+          >
+            {mosResult.ok && mosResult.verified ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+            <span>
+              {mosResult.ok && mosResult.verified
+                ? (uk ? 'MOSFET перемкнено й підтверджено телеметрією.' : 'MOSFET updated and confirmed by telemetry.')
+                : mosResult.ok
+                ? (uk ? `Команду виконано, але стан ще не підтверджено (${mosResult.error || 'unconfirmed'}).` : `Command sent, state not yet confirmed (${mosResult.error || 'unconfirmed'}).`)
+                : (uk ? `Помилка: ${mosResult.error}` : `Error: ${mosResult.error}`)}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* EEPROM Section */}
+      <div className={`rounded-xl border p-4 space-y-3 ${subtleClass}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-sm font-bold flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-rose-400" />
+            <span>EEPROM BMS</span>
+          </h4>
+          <button
+            type="button"
+            disabled={!isCtrlConn || !nodeOnline || eepromBusy}
+            onClick={handleReadEeprom}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${eepromBusy ? 'animate-spin' : ''}`} />
+            <span>{uk ? 'Прочитати з BMS' : 'Read from BMS'}</span>
+          </button>
+        </div>
+
+        {!allowEeprom && (
+          <p className="text-xs text-amber-400 flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {uk
+                ? 'На платі вимкнено «Дозволити віддалений запис в EEPROM BMS» — запис заблоковано (читання доступне).'
+                : 'Remote EEPROM write is disabled on the hub — writing is disabled (reading is allowed).'}
+            </span>
+          </p>
+        )}
+
+        {originalRegs && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {EEPROM_FIELDS.map((f) => {
+                if (originalRegs[f.key] === undefined) return null;
+                const changed = draftRegs[f.key] !== String(originalRegs[f.key]);
+                return (
+                  <div key={f.key} className="space-y-0.5">
+                    <label className="block text-[11px] opacity-80">
+                      {uk ? f.uk : f.en} <span className="opacity-60">({f.unit})</span>
+                    </label>
+                    <input
+                      type="number"
+                      step={f.step ?? 1}
+                      min={f.min}
+                      max={f.max}
+                      value={draftRegs[f.key] ?? ''}
+                      onChange={(e) => {
+                        setDraftRegs((prev) => ({ ...prev, [f.key]: e.target.value }));
+                        setConfirmDiffOpen(false);
+                      }}
+                      className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono outline-none ${inputClass} ${
+                        changed ? 'border-amber-500 ring-1 ring-amber-500/40' : ''
+                      }`}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {validationError && (
+              <p className="text-xs text-rose-400 font-semibold">{validationError}</p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={!allowEeprom || !isCtrlConn || !nodeOnline || eepromBusy || changes.length === 0}
+                onClick={handlePrepareWrite}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
+              >
+                {uk
+                  ? `Записати зміни (${changes.length})`
+                  : `Write changes (${changes.length})`}
+              </button>
+              <span className="text-[11px] opacity-65">
+                {uk ? 'Ліміт хаба: 1 запис на вузол раз на 30 с.' : 'Hub limit: 1 write per node every 30s.'}
+              </span>
+            </div>
+
+            {confirmDiffOpen && changes.length > 0 && (
+              <div className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-3.5 space-y-2.5 text-xs">
+                <p className="font-bold text-amber-300">
+                  {uk
+                    ? `Підтвердьте запис у EEPROM (Вузол ${selectedNode}): було → стало`
+                    : `Confirm EEPROM write (Node ${selectedNode}): old → new`}
+                </p>
+                <ul className="space-y-1 font-mono text-[11px]">
+                  {changes.map((c) => (
+                    <li key={c.key}>
+                      {c.label}: <span className="opacity-70">{c.oldVal}</span> → <b className="text-amber-300">{c.newVal}</b> {c.unit}
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleConfirmWrite}
+                    className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                  >
+                    {uk ? 'Підтвердити і записати' : 'Confirm & write'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDiffOpen(false)}
+                    className="px-3.5 py-1.5 rounded-lg border border-slate-500/40 font-semibold cursor-pointer"
+                  >
+                    {uk ? 'Скасувати' : 'Cancel'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {eepromResult && (
+          <div
+            className={`rounded-lg border p-2.5 text-xs flex items-center gap-2 ${
+              eepromResult.ok && eepromResult.verified
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                : eepromResult.ok
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                : 'border-rose-500/40 bg-rose-500/10 text-rose-400'
+            }`}
+          >
+            {eepromResult.ok && eepromResult.verified ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+            <span>
+              {eepromResult.cmd === 'eeprom_read'
+                ? (eepromResult.ok ? (uk ? 'EEPROM зчитано.' : 'EEPROM read successfully.') : (uk ? `Помилка читання: ${eepromResult.error}` : `Read failed: ${eepromResult.error}`))
+                : (eepromResult.ok && eepromResult.verified
+                    ? (uk ? 'Записано й перевірено (зворотне зчитування збіглося).' : 'Written and verified (readback matched).')
+                    : eepromResult.ok
+                    ? (uk ? `Записано, але перевірка не пройшла (${eepromResult.error}).` : `Written, but verification failed (${eepromResult.error}).`)
+                    : (uk ? `Помилка: ${eepromResult.error}` : `Error: ${eepromResult.error}`))}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Audit Log */}
+      {mqttCloudService.auditLog.length > 0 && (
+        <div className={`rounded-xl border p-4 space-y-2 ${subtleClass}`}>
+          <h4 className="text-xs font-bold flex items-center gap-1.5 opacity-85">
+            <History className="w-3.5 h-3.5 text-cyan-400" />
+            <span>{uk ? 'Журнал команд хаба (audit, останні 20)' : 'Hub command audit log (last 20)'}</span>
+          </h4>
+          <div className="max-h-40 overflow-y-auto space-y-1 font-mono text-[11px] opacity-85">
+            {[...mqttCloudService.auditLog].reverse().map((a, i) => (
+              <div key={`${a.id}-${i}`} className="flex flex-wrap items-center gap-2 border-b border-slate-500/15 pb-1">
+                <span className={a.ok ? (a.verified ? 'text-emerald-400' : 'text-amber-400') : 'text-rose-400'}>
+                  {a.ok ? (a.verified ? 'OK✓' : 'OK?') : 'ERR'}
+                </span>
+                <span>{a.cmd}</span>
+                <span className="opacity-70">node={a.node}</span>
+                {a.error && <span className="text-rose-400">{a.error}</span>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -513,7 +513,10 @@ function gNav(id, el) {
       <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mAllowMosfet"> Дозволити віддалене керування MOSFET</label>
       <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mAllowOta"> Дозволити віддалене оновлення хаба</label>
     </div>
-    <div class="hint" style="margin-top:6px">TLS-перевірка сертифіката (ISRG Root X1 + DigiCert Global Root G2) увімкнена завжди. Обидва дозволи керування за замовчуванням вимкнені.</div>
+    <div style="margin-top:6px">
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px;color:var(--wn)"><input type="checkbox" id="mAllowEeprom"> Дозволити віддалений запис в EEPROM BMS</label>
+    </div>
+    <div class="hint" style="margin-top:6px">TLS-перевірка сертифіката (ISRG Root X1 + DigiCert Global Root G2) увімкнена завжди. Усі дозволи віддаленого керування за замовчуванням вимкнені.</div>
     <hr class="hr">
     <div class="btns">
       <button class="bac2" onclick="saveCloudConfig()">💾 Зберегти хмару і мережу</button>
@@ -1099,6 +1102,7 @@ function loadCloudConfig() {
       if (document.getElementById('mPrefix')) document.getElementById('mPrefix').value = d.mqttPrefix || '';
       if (document.getElementById('mAllowMosfet')) document.getElementById('mAllowMosfet').checked = !!d.allowMosfet;
       if (document.getElementById('mAllowOta')) document.getElementById('mAllowOta').checked = !!d.allowOta;
+      if (document.getElementById('mAllowEeprom')) document.getElementById('mAllowEeprom').checked = !!d.allowEeprom;
 
       const sc = document.getElementById('mStatusChip');
       if (sc) {
@@ -1136,7 +1140,8 @@ function saveCloudConfig() {
     mqttUser: document.getElementById('mUser').value.trim(),
     mqttPrefix: document.getElementById('mPrefix').value.trim(),
     allowMosfet: document.getElementById('mAllowMosfet').checked,
-    allowOta: document.getElementById('mAllowOta').checked
+    allowOta: document.getElementById('mAllowOta').checked,
+    allowEeprom: document.getElementById('mAllowEeprom').checked
   };
   const passVal = document.getElementById('mPass').value;
   if (passVal && passVal.length > 0) {
