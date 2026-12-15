@@ -23,7 +23,11 @@
 #endif
 
 #ifndef BOOT_BUTTON_PIN
+#ifdef BOARD_C3
+#define BOOT_BUTTON_PIN 9
+#else
 #define BOOT_BUTTON_PIN 0
+#endif
 #endif
 
 // ─── Mesh Constants ───────────────────────────────────────

@@ -18,9 +18,47 @@
 
 #pragma once
 
-#include "lgfx_config.h"
 #include <WiFi.h>
 #include "GLOBAL_STATE.h"
+
+#ifdef NO_DISPLAY
+
+// ─── NO_DISPLAY Stubs (ESP32-S3 headless / ESP32-C3) ────
+inline bool initDisplay() {
+  displayDetected = false;
+  displayActive = false;
+  return false;
+}
+
+inline void handleDisplay() {}
+
+inline void nextDisplayPage() {}
+
+inline void nextHubNode() {
+  selectedHubNode = (selectedHubNode % MESH_MAX_NODES) + 1;
+}
+
+inline void selectHubNode(uint8_t id) {
+  if (id >= 1 && id <= MESH_MAX_NODES) {
+    selectedHubNode = id;
+  }
+}
+
+inline void setDisplayBrightness(uint8_t) {}
+
+inline void setDisplayPower(bool) {
+  displayActive = false;
+}
+
+inline void setPageInterval(uint32_t) {}
+
+inline void otaUpdateStart() {}
+inline void otaUpdateProgress(int) {}
+inline void otaUpdateComplete() {}
+
+#else
+
+#include "lgfx_config.h"
 #include "espnow_mesh.h"
 
 // ─── Color Palette (RGB565) ───────────────────────────
@@ -1269,3 +1307,5 @@ inline void otaUpdateComplete() {
   _tft.println("Перезавантаження пристрою...");
   delay(800);
 }
+
+#endif // NO_DISPLAY

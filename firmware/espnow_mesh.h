@@ -254,6 +254,9 @@ inline void loadMeshConfig() {
   p.begin("mesh_cfg", true);
   deviceRole = p.getUChar("role", DEFAULT_DEVICE_ROLE);
   if (deviceRole < ROLE_BMS_NODE || deviceRole > ROLE_WIFI_HUB) deviceRole = DEFAULT_DEVICE_ROLE;
+#ifdef BOARD_C3
+  if (deviceRole == ROLE_WIFI_HUB) deviceRole = ROLE_BMS_NODE;
+#endif
   nodeId = p.getUChar("node_id", 1);
   if (nodeId < 1 || nodeId > MESH_MAX_NODES) nodeId = 1;
   nodeName = p.getString("node_name", "Battery-" + String(nodeId));
@@ -267,6 +270,9 @@ inline void loadMeshConfig() {
 
 inline bool saveMeshConfig(uint8_t role, uint8_t id, const String& name, uint8_t channel) {
   if (role < ROLE_BMS_NODE || role > ROLE_WIFI_HUB) return false;
+#ifdef BOARD_C3
+  if (role == ROLE_WIFI_HUB) return false;
+#endif
   if (id < 1 || id > MESH_MAX_NODES) id = 1;
   if (channel < 1 || channel > 13) channel = MESH_DEFAULT_CH;
 

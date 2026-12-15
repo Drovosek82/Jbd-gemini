@@ -43,9 +43,13 @@ void setup() {
   initWiFiManager();
 
   // Initialize PSRAM for Hub 10-node buffer & history
+#ifndef BOARD_C3
   if (!psramInit()) {
     Serial.println("[Main] PSRAM недоступна або не виявлена (використано звичайну пам'ять)");
   }
+#else
+  Serial.println("[Main] ESP32-C3: PSRAM відсутня, роль ROLE_WIFI_HUB вимкнена");
+#endif
 
   // Initialize ESP-NOW Mesh & Hub PSRAM buffers
   Serial.println("[Main] Крок 3: Ініціалізація ESP-NOW Mesh...");

@@ -9,6 +9,67 @@ export type FlashStatus =
   | 'done'
   | 'error';
 
+export type FirmwareBoard = 's3' | 'c3';
+
+export interface FirmwareTargetConfig {
+  id: 's3_display' | 's3_nodisplay' | 'c3_nodisplay';
+  board: FirmwareBoard;
+  hasDisplay: boolean;
+  mergedFile: string;
+  appFile: string;
+  expectedChip: 'esp32s3' | 'esp32c3';
+  chipLabel: string;
+}
+
+export const GITHUB_REPO_URL = 'https://github.com/Drovosek82/Jbd-gemini';
+export const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases/tag/firmware-latest`;
+export const GITHUB_RELEASE_DOWNLOAD_BASE = `${GITHUB_REPO_URL}/releases/download/firmware-latest`;
+export const GITHUB_RAW_FIRMWARE_BASE =
+  'https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/main/public/firmware';
+
+export const FIRMWARE_TARGETS: Record<FirmwareTargetConfig['id'], FirmwareTargetConfig> = {
+  s3_display: {
+    id: 's3_display',
+    board: 's3',
+    hasDisplay: true,
+    mergedFile: 'jbd_bms_esp32s3.merged.bin',
+    appFile: 'jbd_bms_esp32s3.app.bin',
+    expectedChip: 'esp32s3',
+    chipLabel: 'ESP32-S3',
+  },
+  s3_nodisplay: {
+    id: 's3_nodisplay',
+    board: 's3',
+    hasDisplay: false,
+    mergedFile: 'jbd_bms_esp32s3_nodisplay.merged.bin',
+    appFile: 'jbd_bms_esp32s3_nodisplay.app.bin',
+    expectedChip: 'esp32s3',
+    chipLabel: 'ESP32-S3',
+  },
+  c3_nodisplay: {
+    id: 'c3_nodisplay',
+    board: 'c3',
+    hasDisplay: false,
+    mergedFile: 'jbd_bms_esp32c3_nodisplay.merged.bin',
+    appFile: 'jbd_bms_esp32c3_nodisplay.app.bin',
+    expectedChip: 'esp32c3',
+    chipLabel: 'ESP32-C3',
+  },
+};
+
+export function getFirmwareTarget(board: FirmwareBoard, hasDisplay: boolean): FirmwareTargetConfig {
+  if (board === 'c3') return FIRMWARE_TARGETS.c3_nodisplay;
+  return hasDisplay ? FIRMWARE_TARGETS.s3_display : FIRMWARE_TARGETS.s3_nodisplay;
+}
+
+export function getGitHubRawMergedUrl(target: FirmwareTargetConfig): string {
+  return `${GITHUB_RAW_FIRMWARE_BASE}/${target.mergedFile}`;
+}
+
+export function getGitHubReleaseAppUrl(target: FirmwareTargetConfig): string {
+  return `${GITHUB_RELEASE_DOWNLOAD_BASE}/${target.appFile}`;
+}
+
 export interface FlashState {
   status: FlashStatus;
   percent: number;
@@ -26,6 +87,7 @@ export interface FlashBinaryOptions {
   eraseAll?: boolean;
   fileName?: string;
   port?: SerialPort;
+  expectedChip?: 'esp32s3' | 'esp32c3';
 }
 
 export function isWebSerialSupported(): boolean {
@@ -128,23 +190,24 @@ class EspWebFlasherService {
   }
 
   /**
-   * Direct raw GitHub URLs for the committed merged binary (supports CORS without redirects)
+   * Build direct raw GitHub URLs (branch main) for the given merged binary
    */
-  private readonly githubRawCandidates = [
-    'https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/main/public/firmware/jbd_bms_esp32s3.merged.bin',
-    'https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/master/public/firmware/jbd_bms_esp32s3.merged.bin',
-  ];
+  private getGithubRawCandidates(mergedFileName: string): string[] {
+    return [`${GITHUB_RAW_FIRMWARE_BASE}/${mergedFileName}`];
+  }
 
   /**
-   * Check whether jbd_bms_esp32s3.merged.bin is available (200 OK) directly on GitHub Raw
+   * Check whether the selected merged.bin is available (200 OK) directly on GitHub Raw (branch main)
    */
-  public async checkGitHubRawAvailability(): Promise<{
+  public async checkGitHubRawAvailability(
+    mergedFileName: string = FIRMWARE_TARGETS.s3_display.mergedFile
+  ): Promise<{
     available: boolean;
     url: string | null;
     sizeBytes: number | null;
     error?: string;
   }> {
-    for (const baseUrl of this.githubRawCandidates) {
+    for (const baseUrl of this.getGithubRawCandidates(mergedFileName)) {
       const checkUrl = `${baseUrl}?t=${Date.now()}`;
       try {
         let res = await fetch(checkUrl, {
@@ -173,7 +236,7 @@ class EspWebFlasherService {
           };
         }
       } catch {
-        // Try next branch candidate
+        // Check failed
       }
     }
 
@@ -181,24 +244,27 @@ class EspWebFlasherService {
       available: false,
       url: null,
       sizeBytes: null,
-      error: 'Файл прошивки jbd_bms_esp32s3.merged.bin наразі недоступний на GitHub.',
+      error: `Файл прошивки ${mergedFileName} наразі недоступний на GitHub.`,
     };
   }
 
   /**
-   * Download prebuilt jbd_bms_esp32s3.merged.bin directly from GitHub Raw into Uint8Array
+   * Download prebuilt merged binary directly from GitHub Raw into Uint8Array
    */
   public async loadGitHubRawBinary(
+    mergedFileName: string = FIRMWARE_TARGETS.s3_display.mergedFile,
     preferredUrl?: string | null
   ): Promise<{ name: string; data: Uint8Array; url: string }> {
-    const candidates = preferredUrl
-      ? [preferredUrl, ...this.githubRawCandidates.filter((u) => u !== preferredUrl)]
-      : this.githubRawCandidates;
+    const defaultCandidates = this.getGithubRawCandidates(mergedFileName);
+    const candidates =
+      preferredUrl && preferredUrl.endsWith(`/${mergedFileName}`)
+        ? [preferredUrl, ...defaultCandidates.filter((u) => u !== preferredUrl)]
+        : defaultCandidates;
 
     let lastStatus: number | null = null;
     for (const baseUrl of candidates) {
       const fetchUrl = `${baseUrl}?t=${Date.now()}`;
-      this.appendLog(`[GitHub] Завантаження jbd_bms_esp32s3.merged.bin...`);
+      this.appendLog(`[GitHub] Завантаження ${mergedFileName}...`);
       try {
         const res = await fetch(fetchUrl, { cache: 'no-store' });
         lastStatus = res.status;
@@ -218,9 +284,8 @@ class EspWebFlasherService {
           continue;
         }
 
-        const name = 'jbd_bms_esp32s3.merged.bin';
-        this.appendLog(`[GitHub] Завантажено ${name} (${(data.length / 1024).toFixed(1)} KB)`);
-        return { name, data, url: baseUrl };
+        this.appendLog(`[GitHub] Завантажено ${mergedFileName} (${(data.length / 1024).toFixed(1)} KB)`);
+        return { name: mergedFileName, data, url: baseUrl };
       } catch {
         // try next candidate
       }
@@ -228,8 +293,8 @@ class EspWebFlasherService {
 
     throw new Error(
       lastStatus
-        ? `Не вдалося завантажити прошивку з GitHub (HTTP ${lastStatus}). Перевірте інтернет або виберіть .bin файл у «Додатково».`
-        : 'Не вдалося завантажити прошивку з GitHub. Перевірте інтернет або виберіть .bin файл у «Додатково».'
+        ? `Не вдалося завантажити ${mergedFileName} з GitHub (HTTP ${lastStatus}). Перевірте інтернет або виберіть .bin файл у «Додатково».`
+        : `Не вдалося завантажити ${mergedFileName} з GitHub. Перевірте інтернет або виберіть .bin файл у «Додатково».`
     );
   }
 
@@ -292,13 +357,14 @@ class EspWebFlasherService {
       throw new Error('Потрібен Google Chrome або Microsoft Edge на комп’ютері.');
     }
 
-    const {
+      const {
       data,
       address,
       baudrate = 921600,
       eraseAll = false,
       fileName = 'firmware.bin',
       port: providedPort,
+      expectedChip,
     } = options;
 
     this.isBusy = true;
@@ -383,6 +449,21 @@ class EspWebFlasherService {
 
       this.state.chipName = chipName;
       this.notify();
+
+      if (expectedChip) {
+        const normDetected = String(chipName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (!normDetected.includes(expectedChip)) {
+          const expectedLabel = expectedChip === 'esp32c3' ? 'ESP32-C3' : 'ESP32-S3';
+          const suggestedLabel = normDetected.includes('esp32c3')
+            ? 'ESP32-C3 Super Mini'
+            : normDetected.includes('esp32s3')
+            ? 'ESP32-S3 Super Mini'
+            : chipName;
+          throw new Error(
+            `Невідповідність плати: підключено чип «${chipName}», але обрано прошивку для ${expectedLabel}. Запис скасовано — оберіть плату «${suggestedLabel}» та спробуйте знову.`
+          );
+        }
+      }
 
       const detectedSize = await esploader.detectFlashSize();
       this.state.flashSize = detectedSize;

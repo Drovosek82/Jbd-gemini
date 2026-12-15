@@ -1,4 +1,4 @@
-name: Build ESP32-S3 Firmware
+name: Build ESP32 Firmware Matrix
 
 on:
   push:
@@ -14,9 +14,28 @@ permissions:
   contents: write
 
 jobs:
-  build-esp32s3:
-    name: Compile JBD BMS ESP32-S3 Firmware
+  build:
+    name: Build ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: jbd_bms_esp32s3
+            chip: esp32s3
+            fqbn: esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
+            extra_flags: ''
+            install_display_lib: true
+          - name: jbd_bms_esp32s3_nodisplay
+            chip: esp32s3
+            fqbn: esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
+            extra_flags: '-DNO_DISPLAY'
+            install_display_lib: false
+          - name: jbd_bms_esp32c3_nodisplay
+            chip: esp32c3
+            fqbn: esp32:esp32:esp32c3:FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
+            extra_flags: '-DNO_DISPLAY -DBOARD_C3'
+            install_display_lib: false
 
     steps:
       - name: Checkout repository
@@ -33,23 +52,27 @@ jobs:
       - name: Setup Arduino CLI
         uses: arduino/setup-arduino-cli@v2
 
-      - name: Configure Arduino CLI & Install ESP32 Core
+      - name: Configure Arduino CLI & Install ESP32 Core (2.0.17)
         run: |
           arduino-cli config init --overwrite
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@2.0.17
 
-      - name: Install Required Libraries (ArduinoJson, LovyanGFX, ESPTunnel)
+      - name: Install Required Libraries
         run: |
           arduino-cli lib install "ArduinoJson"
-          arduino-cli lib install "LovyanGFX"
+          if [ "${{ matrix.install_display_lib }}" = "true" ]; then
+            arduino-cli lib install "LovyanGFX"
+          fi
           mkdir -p ~/Arduino/libraries
           rm -rf ~/Arduino/libraries/ESPTunnel
           git clone --depth 1 https://github.com/bahr1k/esp-arduino-tunnel.git ~/Arduino/libraries/ESPTunnel
 
-      - name: Prepare & Compile Firmware (ESP32-S3 Super Mini — PSRAM=enabled, FlashSize=4M, huge_app, CDCOnBoot=cdc)
+      - name: Generate HTML & Compile ${{ matrix.name }}
         run: |
+          python3 firmware/generate_html.py
+
           mkdir -p build_output
           cp firmware/main.cpp firmware/firmware.ino
           mv firmware/main.cpp /tmp/main.cpp.orig
@@ -61,61 +84,107 @@ jobs:
           }
           trap cleanup EXIT
 
+          EXTRA_ARGS=()
+          if [ -n "${{ matrix.extra_flags }}" ]; then
+            EXTRA_ARGS+=(--build-property "compiler.cpp.extra_flags=${{ matrix.extra_flags }}")
+            EXTRA_ARGS+=(--build-property "compiler.c.extra_flags=${{ matrix.extra_flags }}")
+          fi
+
           arduino-cli compile \
-            --fqbn esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=4M,PartitionScheme=huge_app,CDCOnBoot=cdc \
+            --fqbn "${{ matrix.fqbn }}" \
+            "${EXTRA_ARGS[@]}" \
             --output-dir build_output \
             firmware
 
           ESPTOOL_PY=$(find ~/.arduino15/packages/esp32/tools/esptool_py -name "esptool.py" 2>/dev/null | head -n 1)
           if [ -n "$ESPTOOL_PY" ]; then
-            python3 "$ESPTOOL_PY" --chip esp32s3 merge_bin \
-              -o build_output/jbd_bms_esp32s3.merged.bin \
+            python3 "$ESPTOOL_PY" --chip "${{ matrix.chip }}" merge_bin \
+              -o "build_output/${{ matrix.name }}.merged.bin" \
               --flash_size 4MB \
               0x0000 build_output/firmware.ino.bootloader.bin \
               0x8000 build_output/firmware.ino.partitions.bin \
               0x10000 build_output/firmware.ino.bin
           else
-            python3 -m esptool --chip esp32s3 merge_bin \
-              -o build_output/jbd_bms_esp32s3.merged.bin \
+            python3 -m esptool --chip "${{ matrix.chip }}" merge_bin \
+              -o "build_output/${{ matrix.name }}.merged.bin" \
               --flash_size 4MB \
               0x0000 build_output/firmware.ino.bootloader.bin \
               0x8000 build_output/firmware.ino.partitions.bin \
               0x10000 build_output/firmware.ino.bin
           fi
 
-          cp build_output/firmware.ino.bin build_output/jbd_bms_esp32s3.app.bin
-          ls -lh build_output/
+          cp build_output/firmware.ino.bin "build_output/${{ matrix.name }}.app.bin"
+          ls -lh "build_output/${{ matrix.name }}.merged.bin" "build_output/${{ matrix.name }}.app.bin"
 
-      - name: Commit Prebuilt Binary to public/firmware
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        run: |
-          mkdir -p public/firmware
-          cp build_output/jbd_bms_esp32s3.merged.bin public/firmware/jbd_bms_esp32s3.merged.bin
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/firmware/jbd_bms_esp32s3.merged.bin
-          git diff --staged --quiet || (git commit -m "chore(firmware): update prebuilt merged.bin [skip ci]" && git push)
-
-      - name: Upload Firmware Artifact (.bin)
+      - name: Upload ${{ matrix.name }} Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: jbd-bms-esp32s3-firmware
+          name: firmware-${{ matrix.name }}
           path: |
-            build_output/jbd_bms_esp32s3.merged.bin
-            build_output/jbd_bms_esp32s3.app.bin
+            build_output/${{ matrix.name }}.merged.bin
+            build_output/${{ matrix.name }}.app.bin
           retention-days: 90
 
+  publish:
+    name: Commit Merged Bins & Publish GitHub Release
+    needs: build
+    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all built firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: release_files
+          merge-multiple: true
+
+      - name: List downloaded firmware files
+        run: |
+          mkdir -p release_files
+          ls -lh release_files/ || true
+          if ! ls release_files/*.bin >/dev/null 2>&1; then
+            echo "No firmware binaries produced by matrix builds."
+            exit 1
+          fi
+
+      - name: Commit Prebuilt Merged Binaries to public/firmware
+        run: |
+          mkdir -p public/firmware
+          for f in release_files/*.merged.bin; do
+            [ -f "$f" ] && cp "$f" public/firmware/
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/firmware/*.merged.bin
+          git diff --staged --quiet || (git commit -m "chore(firmware): update prebuilt merged.bin images [skip ci]" && git push)
+
       - name: Publish Firmware to GitHub Release
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: firmware-latest
-          name: JBD BMS ESP32-S3 Firmware (Latest)
+          name: JBD BMS ESP32 Firmware (Latest)
           body: |
-            Автоматична збірка прошивки для **ESP32-S3 Super Mini (FH4R2)** з опціями `PSRAM=enabled,FlashSize=4M,PartitionScheme=huge_app,CDCOnBoot=cdc`:
-            - `jbd_bms_esp32s3.merged.bin` — повний образ (записувати за адресою `0x0000` через Web Serial у вкладці «Прошивка ESP32»).
-            - `jbd_bms_esp32s3.app.bin` — лише додаток (адреса `0x10000`).
+            Автоматична збірка прошивки (core `esp32:esp32@2.0.17`, `PartitionScheme=min_spiffs` для OTA, `FlashSize=4M`, `CDCOnBoot=cdc`):
+
+            **Плати та файли:**
+            1. **ESP32-S3 Super Mini (FH4R2) — з дисплеєм (ST7789)**
+               - Опції: `PSRAM=enabled,FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc`
+               - `jbd_bms_esp32s3.merged.bin` — повний образ (запис по USB з адреси `0x0000`)
+               - `jbd_bms_esp32s3.app.bin` — оновлення по WiFi (OTA)
+            2. **ESP32-S3 Super Mini (FH4R2) — без дисплея**
+               - Опції: той самий fqbn + `-DNO_DISPLAY`
+               - `jbd_bms_esp32s3_nodisplay.merged.bin` — повний образ (запис по USB з адреси `0x0000`)
+               - `jbd_bms_esp32s3_nodisplay.app.bin` — оновлення по WiFi (OTA)
+            3. **ESP32-C3 Super Mini — без дисплея (лише ролі «Вузол» та «Репітер», без PSRAM/Hub)**
+               - Опції: `esp32:esp32:esp32c3:FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc` + `-DNO_DISPLAY -DBOARD_C3`
+               - `jbd_bms_esp32c3_nodisplay.merged.bin` — повний образ (запис по USB з адреси `0x0000`)
+               - `jbd_bms_esp32c3_nodisplay.app.bin` — оновлення по WiFi (OTA)
+
+            > Примітка: після переходу на таблицю розділів `min_spiffs` перше оновлення потрібно виконати по USB.
           files: |
-            build_output/jbd_bms_esp32s3.merged.bin
-            build_output/jbd_bms_esp32s3.app.bin
+            release_files/*.bin
           make_latest: true
