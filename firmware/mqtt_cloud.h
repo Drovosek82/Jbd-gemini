@@ -446,23 +446,35 @@ inline void processPendingMqttCommand() {
     return;
   }
 
-  // Staleness check (reject if ts provided and older than 60s)
-  if (doc.containsKey("ts")) {
-    time_t nowSec = time(nullptr);
-    if (nowSec >= 1700000000) {
-      long long tsVal = doc["ts"].as<long long>();
-      if (tsVal > 10000000000LL) tsVal /= 1000LL; // handle ms timestamps
-      long age = (long)((long long)nowSec - tsVal);
-      if (age > MQTT_CMD_MAX_AGE_SEC) {
-        rememberMqttCmdId(cmdId);
-        mqttPublishCmdResult(cmdId, "expired", doc["node"] | 0, false, false, "expired");
-        return;
-      }
+  // Helper: enforce mandatory id, ts, synced NTP clock, and max age (60s) on control commands only
+  auto checkControlEnvelope = [&](const char* cmdName, int nodeNum) -> bool {
+    if (cmdId.length() == 0) {
+      mqttPublishCmdResult("", cmdName, nodeNum, false, false, "missing_id");
+      return false;
     }
-  }
+    if (!doc.containsKey("ts")) {
+      mqttPublishCmdResult(cmdId, cmdName, nodeNum, false, false, "missing_ts");
+      return false;
+    }
+    time_t nowSec = time(nullptr);
+    if (nowSec < 1700000000) {
+      mqttPublishCmdResult(cmdId, cmdName, nodeNum, false, false, "clock_not_synced");
+      return false;
+    }
+    long long tsVal = doc["ts"].as<long long>();
+    if (tsVal > 10000000000LL) tsVal /= 1000LL; // handle ms timestamps
+    long age = (long)((long long)nowSec - tsVal);
+    if (age > MQTT_CMD_MAX_AGE_SEC) {
+      rememberMqttCmdId(cmdId);
+      mqttPublishCmdResult(cmdId, cmdName, nodeNum, false, false, "expired");
+      return false;
+    }
+    return true;
+  };
 
   // Command 1: Remote Hub OTA update (no URL accepted!)
   if (doc.containsKey("ota") && String(doc["ota"].as<const char*>()) == "update") {
+    if (!checkControlEnvelope("ota", 0)) return;
     rememberMqttCmdId(cmdId);
     if (!mqttAllowOta) {
       mqttPublishOtaStatus("error", "Remote OTA disabled in Hub settings");
@@ -480,6 +492,7 @@ inline void processPendingMqttCommand() {
   // Supports both new {"id":"...","node":N,"mosfet":{"mask":0..3}} and legacy {"node":N,"mask":0..3}
   bool isMosfet = doc.containsKey("mosfet") || (doc.containsKey("node") && doc.containsKey("mask"));
   if (isMosfet) {
+    if (!checkControlEnvelope("mosfet", n)) return;
     rememberMqttCmdId(cmdId);
     if (!mqttAllowMosfet) {
       mqttPublishCmdResult(cmdId, "mosfet", n, false, false, "disabled");
@@ -529,8 +542,11 @@ inline void processPendingMqttCommand() {
 
   // Command 3: Remote EEPROM read / write
   if (doc.containsKey("eeprom")) {
-    rememberMqttCmdId(cmdId);
     String action = doc["eeprom"].as<String>();
+    if (action == "write") {
+      if (!checkControlEnvelope("eeprom_write", n)) return;
+    }
+    rememberMqttCmdId(cmdId);
     if (n < 1 || n > MESH_MAX_NODES) {
       mqttPublishCmdResult(cmdId, action == "write" ? "eeprom_write" : "eeprom_read", n, false, false, "invalid_node");
       return;
