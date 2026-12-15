@@ -1010,6 +1010,49 @@ function renderHistoryChart() {
   </svg>`;
 }
 
+let _tunnelHashChecked = false;
+
+function applyTunnelHashAutofill() {
+  if (_tunnelHashChecked) return;
+  _tunnelHashChecked = true;
+  const hash = location.hash || '';
+  if (!hash.startsWith('#tunnel=')) return;
+  const raw = hash.slice(8);
+  try {
+    if (history && history.replaceState) {
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  } catch (e) {}
+  if (!raw || raw.length > 2048) return;
+  try {
+    const b64 = decodeURIComponent(raw).replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (b64.length % 4)) % 4;
+    const bin = atob(b64 + '='.repeat(padLen));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const text = (typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8').decode(bytes) : bin;
+    const obj = JSON.parse(text);
+    if (!obj || typeof obj !== 'object') return;
+    if (typeof obj.domain !== 'string' || obj.domain.length > 128 || /\s/.test(obj.domain)) return;
+    if (typeof obj.device !== 'string' || obj.device.length > 32) return;
+    if (typeof obj.secret !== 'string' || obj.secret.length > 128) return;
+    if (typeof obj.enabled !== 'boolean') return;
+
+    const dEl = document.getElementById('tDomain');
+    const devEl = document.getElementById('tDevice');
+    const sEl = document.getElementById('tSecret');
+    const eEl = document.getElementById('tEnabled');
+    if (dEl) dEl.value = obj.domain;
+    if (devEl) devEl.value = obj.device;
+    if (sEl) sEl.value = obj.secret;
+    if (eEl) eEl.checked = obj.enabled;
+
+    const tTab = document.querySelector('.tab[onclick*="tunnel"]');
+    if (typeof gNav === 'function') gNav('tunnel', tTab || null);
+    toast('Дані з додатка підставлено. Натисніть “Зберегти тунель і мережу”', 'ok');
+  } catch (e) {}
+}
+
 function loadTunnelConfig() {
   fetch('/api/tunnel')
     .then(r => r.json())
@@ -1037,7 +1080,8 @@ function loadTunnelConfig() {
         sc.textContent = d.active ? 'Статус: Підключено' : (d.enabled ? 'Статус: Очікування Wi-Fi' : 'Статус: Вимкнено');
       }
     })
-    .catch(() => {});
+    .catch(() => {})
+    .finally(() => applyTunnelHashAutofill());
 }
 
 function saveTunnelConfig() {
