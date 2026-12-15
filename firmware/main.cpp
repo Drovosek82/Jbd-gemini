@@ -6,6 +6,7 @@
 #include "wifi_manager.h"
 #include "bms.h"
 #include "espnow_mesh.h"
+#include "mqtt_cloud.h"
 #include "display.h"
 #include "web_server.h"
 
@@ -17,9 +18,9 @@ void setup() {
   Serial.println("[Main] JBD BMS Distributed ESP-NOW Mesh v3.0");
   Serial.println("[Main] =========================================");
 
-  // Load persisted role, mesh, tunnel, BMS & WiFi settings
+  // Load persisted role, mesh, MQTT cloud, BMS & WiFi settings
   loadMeshConfig();
-  loadTunnelConfig();
+  loadMqttConfig();
   loadBMSConfig();
   loadWiFiConfig();
 
@@ -92,6 +93,9 @@ void loop() {
 
   // ESP-NOW mesh loop (Repeater relay / Node remote cmds / Hub heartbeat + PSRAM history)
   handleMesh();
+
+  // MQTT Cloud & remote HTTPS OTA (ROLE_WIFI_HUB on ESP32-S3 only)
+  handleMqttCloud();
 
   // Node BLE polling & ESP-NOW telemetry broadcast
   if (deviceRole == ROLE_BMS_NODE) {

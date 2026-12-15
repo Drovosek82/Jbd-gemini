@@ -62,12 +62,10 @@ jobs:
       - name: Install Required Libraries
         run: |
           arduino-cli lib install "ArduinoJson"
+          arduino-cli lib install "PubSubClient"
           if [ "${{ matrix.install_display_lib }}" = "true" ]; then
             arduino-cli lib install "LovyanGFX"
           fi
-          mkdir -p ~/Arduino/libraries
-          rm -rf ~/Arduino/libraries/ESPTunnel
-          git clone --depth 1 https://github.com/bahr1k/esp-arduino-tunnel.git ~/Arduino/libraries/ESPTunnel
 
       - name: Generate HTML & Compile ${{ matrix.name }}
         run: |
@@ -84,11 +82,16 @@ jobs:
           }
           trap cleanup EXIT
 
-          EXTRA_ARGS=()
+          FW_DATE=$(date -u +%Y%m%d)
+          FW_SHA=$(git rev-parse --short HEAD)
+          FW_VER="${FW_DATE}-${FW_SHA}"
+          ALL_FLAGS="-DFW_VERSION=\"${FW_VER}\" -DFW_APP_BIN_NAME=\"${{ matrix.name }}.app.bin\""
           if [ -n "${{ matrix.extra_flags }}" ]; then
-            EXTRA_ARGS+=(--build-property "compiler.cpp.extra_flags=${{ matrix.extra_flags }}")
-            EXTRA_ARGS+=(--build-property "compiler.c.extra_flags=${{ matrix.extra_flags }}")
+            ALL_FLAGS="${ALL_FLAGS} ${{ matrix.extra_flags }}"
           fi
+          EXTRA_ARGS=()
+          EXTRA_ARGS+=(--build-property "compiler.cpp.extra_flags=${ALL_FLAGS}")
+          EXTRA_ARGS+=(--build-property "compiler.c.extra_flags=${ALL_FLAGS}")
 
           arduino-cli compile \
             --fqbn "${{ matrix.fqbn }}" \

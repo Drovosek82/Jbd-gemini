@@ -161,7 +161,7 @@ footer{text-align:center;font-size:10px;color:var(--mut);padding-top:12px;border
 <nav>
   <div class="tab on" onclick="gNav('dash',this)">📊 Монітор</div>
   <div class="tab"    onclick="gNav('net',this)">📡 Мережа</div>
-  <div class="tab"    onclick="gNav('tunnel',this)">🌐 Тунель та Мережа</div>
+  <div class="tab"    onclick="gNav('cloud',this)">☁ Мережа та Хмара</div>
   <div class="tab"    onclick="gNav('eeprom',this)">⚙ EEPROM</div>
 </nav>
 <script>
@@ -190,7 +190,7 @@ function gNav(id, el) {
       <span class="chip" id="wifiChip">WiFi --</span>
       <div class="dot" id="bmsDot"></div>
       <span class="chip" id="bmsChip">BMS --</span>
-      <span class="chip" id="tunnelChip" style="display:none">Tunnel --</span>
+      <span class="chip" id="mqttChip" style="display:none">MQTT --</span>
     </div>
   </div>
 
@@ -445,9 +445,9 @@ function gNav(id, el) {
 </div>
 
 <!-- ═══════════════════════════════════════════ -->
-<!--  PAGE 3 — TUNNEL & ESP-NOW MESH             -->
+<!--  PAGE 3 — NETWORK, MQTT CLOUD & MESH        -->
 <!-- ═══════════════════════════════════════════ -->
-<div class="pg" id="pg-tunnel">
+<div class="pg" id="pg-cloud">
   <div class="sg">
     <h3>🔀 Роль пристрою та ESP-NOW Mesh</h3>
     <div class="frow">
@@ -456,7 +456,7 @@ function gNav(id, el) {
         <select id="tRole">
           <option value="1">1 — Вузол батареї (BLE + ESP-NOW)</option>
           <option value="2">2 — Репітер ESP-NOW (Ретранслятор)</option>
-          <option value="3">3 — Центральний Wi-Fi Хаб (PSRAM + ESPTunnel)</option>
+          <option value="3">3 — Центральний Wi-Fi Хаб (PSRAM + MQTT)</option>
         </select>
       </div>
       <div class="field">
@@ -478,29 +478,46 @@ function gNav(id, el) {
   </div>
 
   <div class="sg">
-    <h3>🌐 ESPTunnel — Віддалений доступ (для Wi-Fi Хаба)</h3>
+    <h3>☁ Хмара MQTT (TLS, для Wi-Fi Хаба)</h3>
     <div class="strow">
-      <span class="chip" id="tStatusChip">Статус: --</span>
-      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="tEnabled"> Увімкнути ESPTunnel</label>
+      <span class="chip" id="mStatusChip">Статус: --</span>
+      <span class="chip" id="mFwChip">FW: --</span>
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mEnabled"> Увімкнути MQTT</label>
     </div>
-    <div class="field">
-      <label>Tunnel Domain</label>
-      <input id="tDomain" type="text" placeholder="tunnel.example.com">
+    <div class="hint" id="mErrHint" style="color:var(--er);display:none;margin-bottom:6px"></div>
+    <div class="frow">
+      <div class="field">
+        <label>Host брокера (наприклад HiveMQ Cloud)</label>
+        <input id="mHost" type="text" placeholder="xxxxxx.s1.eu.hivemq.cloud">
+      </div>
+      <div class="field">
+        <label>Порт TLS</label>
+        <input id="mPort" type="number" min="1" max="65535" placeholder="8883">
+      </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>Device ID</label>
-        <input id="tDevice" type="text" placeholder="jbd-hub">
+        <label>Логін MQTT</label>
+        <input id="mUser" type="text" placeholder="jbd-hub">
       </div>
       <div class="field">
-        <label>Secret Key</label>
-        <input id="tSecret" type="password" placeholder="secret">
+        <label>Пароль MQTT (не повертається в API)</label>
+        <input id="mPass" type="password" placeholder="Залиште порожнім, щоб не змінювати">
       </div>
     </div>
+    <div class="field">
+      <label>Префікс теми (за замовчуванням jbd/&lt;deviceId&gt;)</label>
+      <input id="mPrefix" type="text" placeholder="jbd/hub-xxxxxx">
+    </div>
+    <div class="frow" style="margin-top:6px">
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mAllowMosfet"> Дозволити віддалене керування MOSFET</label>
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mAllowOta"> Дозволити віддалене оновлення хаба</label>
+    </div>
+    <div class="hint" style="margin-top:6px">TLS-перевірка сертифіката (ISRG Root X1 + DigiCert Global Root G2) увімкнена завжди. Обидва дозволи керування за замовчуванням вимкнені.</div>
     <hr class="hr">
     <div class="btns">
-      <button class="bac2" onclick="saveTunnelConfig()">💾 Зберегти тунель і мережу</button>
-      <button onclick="loadTunnelConfig()">⟳ Оновити</button>
+      <button class="bac2" onclick="saveCloudConfig()">💾 Зберегти хмару і мережу</button>
+      <button onclick="loadCloudConfig()">⟳ Оновити</button>
     </div>
   </div>
 
@@ -934,11 +951,11 @@ function loadNodes() {
       document.getElementById('hubTotPwr').textContent = (d.totalPower ?? 0).toFixed(0) + ' Вт';
       document.getElementById('hubTotCap').textContent = (d.remainingCapacityAh ?? 0).toFixed(1) + ' / ' + (d.totalCapacityAh ?? 0).toFixed(1) + ' Аг';
 
-      const tc = document.getElementById('tunnelChip');
-      if (tc) {
-        tc.style.display = currentRole === 3 ? '' : 'none';
-        tc.className = 'chip ' + (d.tunnelActive ? 'ok' : '');
-        tc.textContent = d.tunnelActive ? 'Tunnel ON' : 'Tunnel OFF';
+      const mc = document.getElementById('mqttChip');
+      if (mc) {
+        mc.style.display = currentRole === 3 ? '' : 'none';
+        mc.className = 'chip ' + (d.mqttConnected ? 'ok' : '');
+        mc.textContent = d.mqttConnected ? 'MQTT ON' : 'MQTT OFF';
       }
 
       const grid = document.getElementById('nodeGrid');
@@ -1010,20 +1027,20 @@ function renderHistoryChart() {
   </svg>`;
 }
 
-let _tunnelHashChecked = false;
+let _mqttHashChecked = false;
 
-function applyTunnelHashAutofill() {
-  if (_tunnelHashChecked) return;
-  _tunnelHashChecked = true;
+function applyMqttHashAutofill() {
+  if (_mqttHashChecked) return;
+  _mqttHashChecked = true;
   const hash = location.hash || '';
-  if (!hash.startsWith('#tunnel=')) return;
-  const raw = hash.slice(8);
+  if (!hash.startsWith('#mqtt=')) return;
+  const raw = hash.slice(6);
   try {
     if (history && history.replaceState) {
       history.replaceState(null, '', location.pathname + location.search);
     }
   } catch (e) {}
-  if (!raw || raw.length > 2048) return;
+  if (!raw || raw.length > 1024) return;
   try {
     const b64 = decodeURIComponent(raw).replace(/-/g, '+').replace(/_/g, '/');
     const padLen = (4 - (b64.length % 4)) % 4;
@@ -1033,28 +1050,27 @@ function applyTunnelHashAutofill() {
     const text = (typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8').decode(bytes) : bin;
     const obj = JSON.parse(text);
     if (!obj || typeof obj !== 'object') return;
-    if (typeof obj.domain !== 'string' || obj.domain.length > 128 || /\s/.test(obj.domain)) return;
-    if (typeof obj.device !== 'string' || obj.device.length > 32) return;
-    if (typeof obj.secret !== 'string' || obj.secret.length > 128) return;
-    if (typeof obj.enabled !== 'boolean') return;
+    if (typeof obj.host === 'string' && obj.host.length <= 128 && !/\s/.test(obj.host)) {
+      const hEl = document.getElementById('mHost');
+      if (hEl) hEl.value = obj.host;
+    }
+    if (typeof obj.port === 'number' && obj.port >= 1 && obj.port <= 65535) {
+      const pEl = document.getElementById('mPort');
+      if (pEl) pEl.value = String(obj.port);
+    }
+    if (typeof obj.prefix === 'string' && obj.prefix.length <= 96 && !/\s/.test(obj.prefix)) {
+      const prEl = document.getElementById('mPrefix');
+      if (prEl) prEl.value = obj.prefix;
+    }
 
-    const dEl = document.getElementById('tDomain');
-    const devEl = document.getElementById('tDevice');
-    const sEl = document.getElementById('tSecret');
-    const eEl = document.getElementById('tEnabled');
-    if (dEl) dEl.value = obj.domain;
-    if (devEl) devEl.value = obj.device;
-    if (sEl) sEl.value = obj.secret;
-    if (eEl) eEl.checked = obj.enabled;
-
-    const tTab = document.querySelector('.tab[onclick*="tunnel"]');
-    if (typeof gNav === 'function') gNav('tunnel', tTab || null);
-    toast('Дані з додатка підставлено. Натисніть “Зберегти тунель і мережу”', 'ok');
+    const cTab = document.querySelector('.tab[onclick*="cloud"]');
+    if (typeof gNav === 'function') gNav('cloud', cTab || null);
+    toast('Host, порт і префікс підставлено. Введіть логін/пароль і натисніть “Зберегти хмару і мережу”.', 'ok');
   } catch (e) {}
 }
 
-function loadTunnelConfig() {
-  fetch('/api/tunnel')
+function loadCloudConfig() {
+  fetch('/api/cloud')
     .then(r => r.json())
     .then(d => {
       const roleSel = document.getElementById('tRole');
@@ -1070,33 +1086,64 @@ function loadTunnelConfig() {
       if (document.getElementById('tNodeId')) document.getElementById('tNodeId').value = d.nodeId || 1;
       if (document.getElementById('tNodeName')) document.getElementById('tNodeName').value = d.nodeName || '';
       if (document.getElementById('tChannel')) document.getElementById('tChannel').value = d.channel || 6;
-      if (document.getElementById('tDomain')) document.getElementById('tDomain').value = d.domain || '';
-      if (document.getElementById('tDevice')) document.getElementById('tDevice').value = d.device || '';
-      if (document.getElementById('tSecret')) document.getElementById('tSecret').value = d.secret || '';
-      if (document.getElementById('tEnabled')) document.getElementById('tEnabled').checked = !!d.enabled;
-      const sc = document.getElementById('tStatusChip');
+
+      if (document.getElementById('mEnabled')) document.getElementById('mEnabled').checked = !!d.mqttEnabled;
+      if (document.getElementById('mHost')) document.getElementById('mHost').value = d.mqttHost || '';
+      if (document.getElementById('mPort')) document.getElementById('mPort').value = d.mqttPort || 8883;
+      if (document.getElementById('mUser')) document.getElementById('mUser').value = d.mqttUser || '';
+      const passEl = document.getElementById('mPass');
+      if (passEl) {
+        passEl.value = '';
+        passEl.placeholder = d.hasPass ? 'Збережено (залиште порожнім, щоб не змінювати)' : 'Введіть пароль MQTT';
+      }
+      if (document.getElementById('mPrefix')) document.getElementById('mPrefix').value = d.mqttPrefix || '';
+      if (document.getElementById('mAllowMosfet')) document.getElementById('mAllowMosfet').checked = !!d.allowMosfet;
+      if (document.getElementById('mAllowOta')) document.getElementById('mAllowOta').checked = !!d.allowOta;
+
+      const sc = document.getElementById('mStatusChip');
       if (sc) {
-        sc.className = 'chip ' + (d.active ? 'ok' : (d.enabled ? 'wn' : ''));
-        sc.textContent = d.active ? 'Статус: Підключено' : (d.enabled ? 'Статус: Очікування Wi-Fi' : 'Статус: Вимкнено');
+        sc.className = 'chip ' + (d.mqttConnected ? 'ok' : (d.mqttEnabled ? 'wn' : ''));
+        sc.textContent = d.mqttConnected ? 'MQTT: Підключено' : (d.mqttEnabled ? 'MQTT: Очікування...' : 'MQTT: Вимкнено');
+      }
+      const fc = document.getElementById('mFwChip');
+      if (fc) {
+        fc.textContent = 'FW: ' + (d.fwVersion || 'dev');
+      }
+      const eh = document.getElementById('mErrHint');
+      if (eh) {
+        if (d.mqttEnabled && !d.mqttConnected && d.mqttLastError) {
+          eh.style.display = 'block';
+          eh.textContent = 'Помилка: ' + d.mqttLastError;
+        } else {
+          eh.style.display = 'none';
+          eh.textContent = '';
+        }
       }
     })
     .catch(() => {})
-    .finally(() => applyTunnelHashAutofill());
+    .finally(() => applyMqttHashAutofill());
 }
 
-function saveTunnelConfig() {
+function saveCloudConfig() {
   const payload = {
     role: parseInt(document.getElementById('tRole').value || '1', 10),
     nodeId: parseInt(document.getElementById('tNodeId').value || '1', 10),
     nodeName: document.getElementById('tNodeName').value.trim(),
     channel: parseInt(document.getElementById('tChannel').value || '6', 10),
-    domain: document.getElementById('tDomain').value.trim(),
-    device: document.getElementById('tDevice').value.trim(),
-    secret: document.getElementById('tSecret').value,
-    enabled: document.getElementById('tEnabled').checked
+    mqttEnabled: document.getElementById('mEnabled').checked,
+    mqttHost: document.getElementById('mHost').value.trim(),
+    mqttPort: parseInt(document.getElementById('mPort').value || '8883', 10),
+    mqttUser: document.getElementById('mUser').value.trim(),
+    mqttPrefix: document.getElementById('mPrefix').value.trim(),
+    allowMosfet: document.getElementById('mAllowMosfet').checked,
+    allowOta: document.getElementById('mAllowOta').checked
   };
+  const passVal = document.getElementById('mPass').value;
+  if (passVal && passVal.length > 0) {
+    payload.mqttPass = passVal;
+  }
   toast('Збереження конфігурації...', 'wn');
-  fetch('/api/tunnel', {
+  fetch('/api/cloud', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
@@ -1104,7 +1151,8 @@ function saveTunnelConfig() {
     .then(r => r.json())
     .then(d => {
       if (d.status === 'ok') {
-        toast(d.restarting ? '✓ Збережено! Перезапуск ESP32...' : '✓ Налаштування тунелю збережено!', 'ok');
+        toast(d.restarting ? '✓ Збережено! Перезапуск ESP32...' : '✓ Налаштування MQTT збережено!', 'ok');
+        setTimeout(loadCloudConfig, 600);
       } else {
         toast('Помилка: ' + (d.error || 'невідома'), 'er');
       }
@@ -1927,7 +1975,7 @@ function pollData() {
 document.addEventListener('DOMContentLoaded', () => {
   try {
     initFlagGrid();
-    loadTunnelConfig();
+    loadCloudConfig();
     loadAutoPollStatus();
     loadNodes();
     pollData();

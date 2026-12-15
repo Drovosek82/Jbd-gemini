@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { esp32WifiService, MeshNodeInfo } from '../lib/esp32WifiService';
+import { mqttCloudService } from '../lib/mqttCloudService';
 import { bleManager } from '../lib/bleManager';
 import {
   Layers,
@@ -94,13 +95,35 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({ onSelectBms }) =
               <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               <span>
                 Хаб ESP32-S3 • Канал: {esp32WifiService.hubChannel} •{' '}
-                {esp32WifiService.status.connectionType === 'tunnel' ? 'ESPTunnel (HTTPS)' : 'Локальний Wi-Fi (HTTP)'}
+                {mqttCloudService.connectionState === 'connected'
+                  ? (mqttCloudService.isHubOnline ? 'Хмара: підключено' : 'Хмара: офлайн')
+                  : 'Локальний Wi-Fi (HTTP)'}
+                {mqttCloudService.fwVersion ? ` • FW: ${mqttCloudService.fwVersion}` : ''}
               </span>
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {mqttCloudService.connectionState === 'connected' && (
+            <button
+              onClick={() => {
+                if (!mqttCloudService.allowOta) return;
+                if (window.confirm('Оновити прошивку хаба? Хаб перезавантажиться.')) {
+                  mqttCloudService.publishOtaUpdate();
+                }
+              }}
+              disabled={!mqttCloudService.allowOta}
+              title={
+                mqttCloudService.allowOta
+                  ? 'Надіслати команду {"ota":"update"} хабу'
+                  : 'Увімкніть дозвіл віддаленого оновлення у налаштуваннях хаба'
+              }
+              className="px-3 py-2 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 disabled:opacity-40 disabled:cursor-not-allowed text-amber-300 border border-amber-500/40 text-xs font-semibold flex items-center space-x-2 transition-all cursor-pointer"
+            >
+              <span>Оновити прошивку хаба</span>
+            </button>
+          )}
           <button
             onClick={handleManualRefresh}
             disabled={isRefreshing}

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService, Esp32Device } from '../lib/esp32WifiService';
+import { mqttCloudService } from '../lib/mqttCloudService';
 import {
   Bluetooth,
   Wifi,
@@ -24,7 +25,7 @@ interface BleConnectModalProps {
 }
 
 export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClose }) => {
-  const [activeTab, setActiveTab] = useState<'ble' | 'wifi' | 'tunnel' | 'demo'>('ble');
+  const [activeTab, setActiveTab] = useState<'ble' | 'wifi' | 'cloud' | 'demo'>('ble');
   const [isConnecting, setIsConnecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -33,11 +34,12 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
   const [discoveredWifi, setDiscoveredWifi] = useState<Esp32Device[]>(esp32WifiService.discoveredDevices);
   const [isScanningWifi, setIsScanningWifi] = useState(false);
 
-  // ESPTunnel State
-  const [tunnelUrl, setTunnelUrl] = useState(
-    esp32WifiService.status.tunnelUrl || 'https://bms.myserver.com/device1'
-  );
-  const [tunnelSecret, setTunnelSecret] = useState(esp32WifiService.tunnelSecret || '');
+  // MQTT Cloud State
+  const [mqttHost, setMqttHost] = useState(mqttCloudService.config.host);
+  const [mqttPort, setMqttPort] = useState(String(mqttCloudService.config.wsPort || 8884));
+  const [mqttUser, setMqttUser] = useState(mqttCloudService.config.username);
+  const [mqttPass, setMqttPass] = useState(mqttCloudService.config.password);
+  const [mqttPrefix, setMqttPrefix] = useState(mqttCloudService.config.prefix || 'jbd/jbd-hub');
 
   useEffect(() => {
     const unsubWifi = esp32WifiService.subscribe(() => {
@@ -79,22 +81,24 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
     }
   };
 
-  const handleConnectTunnel = async () => {
-    if (!tunnelUrl) {
-      setErrorMsg('Будь ласка, введіть URL ESPTunnel Хаба');
+  const handleConnectMqtt = async () => {
+    if (!mqttHost.trim() || !mqttPrefix.trim()) {
+      setErrorMsg('Вкажіть Host брокера та префікс теми');
       return;
     }
     setIsConnecting(true);
     setErrorMsg(null);
     try {
-      const ok = await esp32WifiService.connectToTunnel(tunnelUrl, tunnelSecret);
-      if (ok) {
-        onClose();
-      } else {
-        setErrorMsg(esp32WifiService.status.lastError || 'Не вдалося встановити зв’язок із Хабом через ESPTunnel');
-      }
+      mqttCloudService.connect({
+        host: mqttHost.trim(),
+        wsPort: Number(mqttPort) || 8884,
+        username: mqttUser.trim(),
+        password: mqttPass,
+        prefix: mqttPrefix.trim(),
+      });
+      onClose();
     } catch (e: any) {
-      setErrorMsg(e.message || 'Помилка підключення до тунелю');
+      setErrorMsg(e.message || 'Помилка підключення до MQTT Cloud');
     } finally {
       setIsConnecting(false);
     }
@@ -163,13 +167,13 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
           </button>
 
           <button
-            onClick={() => setActiveTab('tunnel')}
+            onClick={() => setActiveTab('cloud')}
             className={`flex-1 py-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer ${
-              activeTab === 'tunnel' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'
+              activeTab === 'cloud' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Globe className="w-3.5 h-3.5" />
-            <span className="truncate">Хаб (ESPTunnel)</span>
+            <Cloud className="w-3.5 h-3.5" />
+            <span className="truncate">Хмара (MQTT)</span>
           </button>
 
           <button
@@ -285,64 +289,91 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
           </div>
         )}
 
-        {/* TAB 3: ESPTunnel / Central Wi-Fi Hub */}
-        {activeTab === 'tunnel' && (
+        {/* TAB 3: MQTT Cloud (WSS) */}
+        {activeTab === 'cloud' && (
           <div className="space-y-4">
             <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 space-y-3">
               <div className="flex items-center space-x-2 text-cyan-400 text-sm font-semibold">
-                <Globe className="w-4 h-4" />
-                <span>Віддалений тунель до Wi-Fi Хаба (ESPTunnel)</span>
+                <Cloud className="w-4 h-4" />
+                <span>Віддалений моніторинг через Хмару (MQTT WSS)</span>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Дозволяє контролювати до 10 акумуляторів через центральний хаб ESP32-S3 з будь-якої точки світу через безпечний тунель без білої IP адреси.
+                Підключення до HiveMQ Cloud або іншого MQTT-брокера по захищеному WebSocket (wss://host:8884/mqtt).
               </p>
 
-              <div className="space-y-2 pt-1">
-                <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                    ESPTunnel URL або Endpoint Хаба:
-                  </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                <div className="sm:col-span-2">
+                  <label className="text-[11px] font-bold text-slate-300 block mb-1">Host брокера:</label>
                   <input
                     type="text"
-                    value={tunnelUrl}
-                    onChange={(e) => setTunnelUrl(e.target.value)}
-                    placeholder="https://your-domain.com/device-hub"
+                    value={mqttHost}
+                    onChange={(e) => setMqttHost(e.target.value)}
+                    placeholder="xxxxxx.s1.eu.hivemq.cloud"
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
                   />
                 </div>
-
                 <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                    Ключ доступу Хаба (X-Hub-Secret, опціонально):
-                  </label>
+                  <label className="text-[11px] font-bold text-slate-300 block mb-1">Порт WSS:</label>
+                  <input
+                    type="number"
+                    value={mqttPort}
+                    onChange={(e) => setMqttPort(e.target.value)}
+                    placeholder="8884"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold text-slate-300 block mb-1">Логін (лише читання):</label>
+                  <input
+                    type="text"
+                    value={mqttUser}
+                    onChange={(e) => setMqttUser(e.target.value)}
+                    placeholder="jbd-app"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-slate-300 block mb-1">Пароль:</label>
                   <div className="relative">
                     <input
                       type="password"
-                      value={tunnelSecret}
-                      onChange={(e) => setTunnelSecret(e.target.value)}
-                      placeholder="Секретний токен або пароль..."
+                      value={mqttPass}
+                      onChange={(e) => setMqttPass(e.target.value)}
+                      placeholder="••••••"
                       className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500 pr-8"
                     />
                     <Lock className="w-3.5 h-3.5 text-slate-500 absolute right-3 top-2.5" />
                   </div>
                 </div>
               </div>
+              <div>
+                <label className="text-[11px] font-bold text-slate-300 block mb-1">Префікс теми:</label>
+                <input
+                  type="text"
+                  value={mqttPrefix}
+                  onChange={(e) => setMqttPrefix(e.target.value)}
+                  placeholder="jbd/jbd-hub"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                />
+              </div>
             </div>
 
             <button
-              onClick={handleConnectTunnel}
+              onClick={handleConnectMqtt}
               disabled={isConnecting}
               className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-sm shadow-lg shadow-emerald-950/50 flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50"
             >
               {isConnecting ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Встановлення тунелю з Хабом...</span>
+                  <span>Підключення до MQTT Cloud...</span>
                 </>
               ) : (
                 <>
                   <Server className="w-4 h-4" />
-                  <span>Підключитися до Хаба мережі 10 BMS</span>
+                  <span>Підключитися до Хмари (MQTT)</span>
                 </>
               )}
             </button>

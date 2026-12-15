@@ -30,9 +30,8 @@ export interface Esp32Device {
 
 export interface Esp32WifiStatus {
   state: 'disconnected' | 'connecting' | 'connected' | 'error';
-  connectionType: 'ip' | 'tunnel';
+  connectionType: 'ip' | 'mqtt';
   activeIp: string | null;
-  tunnelUrl: string;
   lastError: string | null;
   lastFetchTime: string | null;
 }
@@ -50,16 +49,13 @@ class Esp32WifiService {
     state: 'disconnected',
     connectionType: 'ip',
     activeIp: null,
-    tunnelUrl: '',
     lastError: null,
     lastFetchTime: null,
   };
 
-  public tunnelSecret: string = '';
   public selectedNodeId: number = 1;
   public hubRole: number = 3; // 1=Node, 2=Repeater, 3=Hub
   public hubChannel: number = 1;
-  public tunnelActive: boolean = false;
   public totalPower: number = 0;
   public totalCapacityAh: number = 0;
   public remainingCapacityAh: number = 0;
@@ -93,24 +89,14 @@ class Esp32WifiService {
   private pollCycleCounter: number = 0;
 
   constructor() {
-    const savedConnType = localStorage.getItem('esp32_conn_type') as 'ip' | 'tunnel' | null;
-    if (savedConnType) {
+    const savedConnType = localStorage.getItem('esp32_conn_type') as 'ip' | 'mqtt' | null;
+    if (savedConnType === 'ip' || savedConnType === 'mqtt') {
       this.status.connectionType = savedConnType;
     }
 
     const savedIp = localStorage.getItem('esp32_last_ip');
     if (savedIp) {
       this.status.activeIp = savedIp;
-    }
-
-    const savedTunnel = localStorage.getItem('esp32_tunnel_url');
-    if (savedTunnel) {
-      this.status.tunnelUrl = savedTunnel;
-    }
-
-    const savedSecret = localStorage.getItem('esp32_tunnel_secret');
-    if (savedSecret) {
-      this.tunnelSecret = savedSecret;
     }
 
     const savedNode = localStorage.getItem('esp32_selected_node');
@@ -133,27 +119,23 @@ class Esp32WifiService {
     this.listeners.forEach((fn) => fn());
   }
 
+  public notifyExternal() {
+    this.notify();
+  }
+
   public isConnected(): boolean {
     return this.status.state === 'connected';
   }
 
   public getBaseUrl(): string {
-    if (this.status.connectionType === 'tunnel' && this.status.tunnelUrl) {
-      return this.status.tunnelUrl.replace(/\/+$/, '');
-    }
     const ip = this.status.activeIp || '192.168.4.1';
     return ip.startsWith('http://') || ip.startsWith('https://') ? ip.replace(/\/+$/, '') : `http://${ip}`;
   }
 
   public getHeaders(): HeadersInit {
-    const headers: Record<string, string> = {
+    return {
       Accept: 'application/json',
     };
-    if (this.tunnelSecret) {
-      headers['X-Hub-Secret'] = this.tunnelSecret;
-      headers['Authorization'] = `Bearer ${this.tunnelSecret}`;
-    }
-    return headers;
   }
 
   public startDemoFleet() {
@@ -163,7 +145,6 @@ class Esp32WifiService {
       state: 'disconnected',
       connectionType: 'ip',
       activeIp: null,
-      tunnelUrl: '',
       lastError: null,
       lastFetchTime: new Date().toLocaleTimeString('uk-UA'),
     };
@@ -369,7 +350,6 @@ class Esp32WifiService {
       state: 'connecting',
       connectionType: 'ip',
       activeIp: ip,
-      tunnelUrl: this.status.tunnelUrl,
       lastError: null,
       lastFetchTime: null,
     };
@@ -391,46 +371,6 @@ class Esp32WifiService {
       this.status.state = 'disconnected';
       this.status.lastError = `ESP32 не відповідає за адресою http://${ip}`;
       bleManager.resetToZero(`ESP32 (${ip}) [Офлайн]`);
-      this.notify();
-      return false;
-    }
-  }
-
-  /**
-   * Connect to Wi-Fi Hub via ESPTunnel HTTPS URL
-   */
-  public async connectToTunnel(url: string, secret?: string): Promise<boolean> {
-    this.stopPolling();
-    const cleanUrl = url.trim().replace(/\/+$/, '');
-    this.status = {
-      state: 'connecting',
-      connectionType: 'tunnel',
-      activeIp: this.status.activeIp,
-      tunnelUrl: cleanUrl,
-      lastError: null,
-      lastFetchTime: null,
-    };
-    if (secret !== undefined) {
-      this.tunnelSecret = secret.trim();
-      localStorage.setItem('esp32_tunnel_secret', this.tunnelSecret);
-    }
-    localStorage.setItem('esp32_conn_type', 'tunnel');
-    localStorage.setItem('esp32_tunnel_url', cleanUrl);
-    this.notify();
-
-    const success = await this.fetchActiveNodeTelemetry();
-
-    if (success) {
-      this.status.state = 'connected';
-      this.status.lastError = null;
-      this.startPolling();
-      await this.fetchNodes();
-      this.notify();
-      return true;
-    } else {
-      this.status.state = 'disconnected';
-      this.status.lastError = `ESPTunnel Хаб не відповідає за адресою ${cleanUrl}`;
-      bleManager.resetToZero(`Хаб [Офлайн]`);
       this.notify();
       return false;
     }
@@ -491,7 +431,6 @@ class Esp32WifiService {
         if (data) {
           if (data.role !== undefined) this.hubRole = Number(data.role);
           if (data.channel !== undefined) this.hubChannel = Number(data.channel);
-          if (data.tunnelActive !== undefined) this.tunnelActive = Boolean(data.tunnelActive);
           if (data.totalPower !== undefined) this.totalPower = Number(data.totalPower);
           if (data.totalCapacityAh !== undefined) this.totalCapacityAh = Number(data.totalCapacityAh);
           if (data.remainingCapacityAh !== undefined) this.remainingCapacityAh = Number(data.remainingCapacityAh);

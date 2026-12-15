@@ -1141,7 +1141,7 @@ export class BmsBleManager {
       return;
     }
 
-    // Mode A: ESP32 Wi-Fi HTTP API / ESPTunnel
+    // Mode A: ESP32 Wi-Fi HTTP API / MQTT Cloud
     if (esp32WifiService.isConnected()) {
       try {
         const baseUrl = esp32WifiService.getBaseUrl();
@@ -1666,7 +1666,7 @@ export class BmsBleManager {
    * Supports Mode A (ESP32 HTTP GET /api/bms/eeprom) and Mode B (Direct BLE Factory Mode)
    */
   public async readAllEEPROM(): Promise<BmsParameters> {
-    // Mode A: ESP32 Wi-Fi HTTP / ESPTunnel
+    // Mode A: ESP32 Wi-Fi HTTP / MQTT Cloud
     if (esp32WifiService.isConnected()) {
       const baseUrl = esp32WifiService.getBaseUrl();
       const nodeId = esp32WifiService.selectedNodeId;
@@ -1959,7 +1959,7 @@ export class BmsBleManager {
       led_timer: newParams.led_timer,
     };
 
-    // Mode A: ESP32 Wi-Fi HTTP / ESPTunnel
+    // Mode A: ESP32 Wi-Fi HTTP / MQTT Cloud
     if (esp32WifiService.isConnected()) {
       const baseUrl = esp32WifiService.getBaseUrl();
       const nodeId = esp32WifiService.selectedNodeId;

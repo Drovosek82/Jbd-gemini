@@ -594,13 +594,13 @@ static void _renderHubOverview() {
     _spr.setTextDatum(ML_DATUM);
     _spr.drawString("JBD HUB (ESP32-S3)", 6, 10);
 
-    // Wi-Fi & ESPTunnel Status
+    // Wi-Fi & MQTT Cloud Status
     _spr.setTextDatum(MR_DATUM);
     _spr.setTextColor(wifiConnected ? COLOR_GREEN : COLOR_RED, COLOR_CARD);
     _spr.drawString(wifiConnected ? "WIFI" : "NO-WIFI", SCRW - 48, 10);
 
-    _spr.setTextColor(tunnelStarted ? COLOR_GREEN : tunnelEnabled ? COLOR_YELLOW : COLOR_MUTED, COLOR_CARD);
-    _spr.drawString(tunnelStarted ? "TUNNEL" : "TUN-OFF", SCRW - 6, 10);
+    _spr.setTextColor(mqttConnected ? COLOR_GREEN : mqttEnabled ? COLOR_YELLOW : COLOR_MUTED, COLOR_CARD);
+    _spr.drawString(mqttConnected ? "MQTT" : "MQ-OFF", SCRW - 6, 10);
 
     // Fleet Summary Card
     _spr.fillRoundRect(6, 23, SCRW - 12, 54, 6, COLOR_CARD);
@@ -927,7 +927,7 @@ static void _renderHubNodeDetail() {
   }
 }
 
-// Page 2: Hub System Status & ESPTunnel
+// Page 2: Hub System Status & MQTT Cloud
 static void _renderHubStatus() {
   for (uint8_t s = 0; s < 4; s++) {
     _beginSlice();
@@ -963,21 +963,22 @@ static void _renderHubStatus() {
       _spr.setFont(&fonts::efontCN_12);
       _spr.setTextColor(COLOR_MUTED, COLOR_CARD);
       _spr.setTextDatum(TL_DATUM);
-      _spr.drawString("ВІДДАЛЕНИЙ ТУНЕЛЬ ESPTUNNEL", 14, 7);
+      _spr.drawString("ХМАРА MQTT (TLS 8883)", 14, 7);
 
-      _spr.setTextColor(tunnelStarted ? COLOR_GREEN : tunnelEnabled ? COLOR_YELLOW : COLOR_MUTED, COLOR_CARD);
-      _spr.drawString(tunnelStarted ? "✓ АКТИВНИЙ (ONLINE)" : tunnelEnabled ? "⏳ З'ЄДНАННЯ..." : "✗ ВИМКНЕНО", 14, 24);
+      _spr.setTextColor(mqttConnected ? COLOR_GREEN : mqttEnabled ? COLOR_YELLOW : COLOR_MUTED, COLOR_CARD);
+      _spr.drawString(mqttConnected ? "✓ ПІДКЛЮЧЕНО (ONLINE)" : mqttEnabled ? "⏳ З'ЄДНАННЯ..." : "✗ ВИМКНЕНО", 14, 24);
 
       _spr.setTextColor(COLOR_TEXT, COLOR_CARD);
       char srvBuf[48];
-      String srv = tunnelDomain.length() > 0 ? tunnelDomain : String("(не вказано)");
+      String srv = mqttHost.length() > 0 ? mqttHost : String("(не вказано)");
       if (srv.length() > 22) srv = srv.substring(0, 19) + "...";
-      snprintf(srvBuf, sizeof(srvBuf), "Домен: %s", safeCStr(srv.c_str(), "(не вказано)"));
+      snprintf(srvBuf, sizeof(srvBuf), "Host: %s", safeCStr(srv.c_str(), "(не вказано)"));
       _spr.drawString(srvBuf, 14, 41);
 
       char devBuf[48];
-      String dev = tunnelDevice.length() > 0 ? tunnelDevice : String("(auto)");
-      snprintf(devBuf, sizeof(devBuf), "Пристрій: %s", safeCStr(dev.c_str(), "(auto)"));
+      String pref = mqttPrefix.length() > 0 ? mqttPrefix : String("(auto)");
+      if (pref.length() > 20) pref = pref.substring(0, 17) + "...";
+      snprintf(devBuf, sizeof(devBuf), "Префікс: %s", safeCStr(pref.c_str(), "(auto)"));
       _spr.drawString(devBuf, 14, 58);
     } else if (s == 2) {
       _spr.fillRoundRect(6, 3, SCRW - 12, 74, 6, COLOR_CARD);

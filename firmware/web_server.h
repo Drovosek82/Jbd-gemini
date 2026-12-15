@@ -47,7 +47,8 @@ inline void handleApiNodes() {
   doc["role"] = deviceRole;
   doc["channel"] = hubChannel;
   doc["selectedNode"] = (deviceRole == ROLE_WIFI_HUB) ? selectedHubNode : nodeId;
-  doc["tunnelActive"] = tunnelStarted;
+  doc["mqttConnected"] = mqttConnected;
+  doc["fwVersion"] = FW_VERSION;
 
   if (deviceRole == ROLE_REPEATER) {
     doc["relayedCount"] = repeaterRelayedCount;
@@ -141,7 +142,9 @@ inline void handleData() {
   StaticJsonDocument<4096> doc;
   doc["role"] = deviceRole;
   doc["channel"] = hubChannel;
-  doc["tunnelActive"] = tunnelStarted;
+  doc["mqttConnected"] = mqttConnected;
+  doc["mqttEnabled"] = mqttEnabled;
+  doc["fwVersion"] = FW_VERSION;
   doc["wifiConnected"] = wifiConnected;
   doc["wifiInfo"] = wifiConnected ? localIP.toString() : "";
   doc["displayActive"] = displayActive;
@@ -357,19 +360,27 @@ inline void handleApiHistory() {
   server.send(200, "application/json", response);
 }
 
-// ─── handleApiTunnel — GET/POST /api/tunnel ───────────────
-inline void handleApiTunnel() {
+// ─── handleApiCloud — GET/POST /api/cloud ─────────────────
+inline void handleApiCloud() {
   markWebActivity();
   sendCorsHeaders();
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
 
   if (server.method() == HTTP_GET) {
-    StaticJsonDocument<512> doc;
-    doc["domain"] = tunnelDomain;
-    doc["device"] = tunnelDevice;
-    doc["secret"] = tunnelSecret;
-    doc["enabled"] = tunnelEnabled;
-    doc["active"] = tunnelStarted;
+    StaticJsonDocument<768> doc;
+    doc["mqttEnabled"] = mqttEnabled;
+    doc["mqttHost"] = mqttHost;
+    doc["mqttPort"] = mqttPort;
+    doc["mqttUser"] = mqttUser;
+    doc["hasPass"] = (mqttPass.length() > 0);
+    doc["mqttPrefix"] = mqttPrefix;
+    doc["allowMosfet"] = mqttAllowMosfet;
+    doc["allowOta"] = mqttAllowOta;
+    doc["mqttConnected"] = mqttConnected;
+    doc["mqttLastError"] = mqttLastError;
+    doc["fwVersion"] = FW_VERSION;
+    doc["otaState"] = mqttOtaState;
+    doc["otaMessage"] = mqttOtaMessage;
     doc["role"] = deviceRole;
     doc["nodeId"] = nodeId;
     doc["nodeName"] = nodeName;
@@ -387,7 +398,7 @@ inline void handleApiTunnel() {
     return;
   }
 
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<768> doc;
   if (deserializeJson(doc, server.arg("plain"))) {
     server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
@@ -421,17 +432,24 @@ inline void handleApiTunnel() {
     }
   }
 
-  if (doc.containsKey("domain") || doc.containsKey("device") || doc.containsKey("secret") || doc.containsKey("enabled")) {
-    String dom = doc.containsKey("domain") ? doc["domain"].as<String>() : tunnelDomain;
-    String dev = doc.containsKey("device") ? doc["device"].as<String>() : tunnelDevice;
-    String sec = doc.containsKey("secret") ? doc["secret"].as<String>() : tunnelSecret;
-    bool en    = doc.containsKey("enabled") ? doc["enabled"].as<bool>() : tunnelEnabled;
-    if (tunnelStarted && (dom != tunnelDomain || dev != tunnelDevice || sec != tunnelSecret || en != tunnelEnabled)) {
-      restartRequired = true;
-    }
-    saveTunnelConfig(dom, dev, sec, en);
-    if (deviceRole == ROLE_WIFI_HUB && en && !restartRequired) {
-      startTunnelIfConfigured();
+  if (doc.containsKey("mqttEnabled") || doc.containsKey("mqttHost") || doc.containsKey("mqttPort") ||
+      doc.containsKey("mqttUser") || doc.containsKey("mqttPass") || doc.containsKey("clearPass") ||
+      doc.containsKey("mqttPrefix") || doc.containsKey("allowMosfet") || doc.containsKey("allowOta")) {
+    bool en          = doc.containsKey("mqttEnabled") ? doc["mqttEnabled"].as<bool>() : mqttEnabled;
+    String host      = doc.containsKey("mqttHost") ? doc["mqttHost"].as<String>() : mqttHost;
+    uint16_t port    = doc.containsKey("mqttPort") ? (uint16_t)doc["mqttPort"].as<int>() : mqttPort;
+    String user      = doc.containsKey("mqttUser") ? doc["mqttUser"].as<String>() : mqttUser;
+    bool clearPass   = doc.containsKey("clearPass") && doc["clearPass"].as<bool>();
+    bool hasNewPass  = doc.containsKey("mqttPass") && doc["mqttPass"].as<String>().length() > 0;
+    String pass      = clearPass ? "" : (hasNewPass ? doc["mqttPass"].as<String>() : mqttPass);
+    bool updatePass  = clearPass || hasNewPass;
+    String prefix    = doc.containsKey("mqttPrefix") ? doc["mqttPrefix"].as<String>() : mqttPrefix;
+    bool allowMos    = doc.containsKey("allowMosfet") ? doc["allowMosfet"].as<bool>() : mqttAllowMosfet;
+    bool allowOta    = doc.containsKey("allowOta") ? doc["allowOta"].as<bool>() : mqttAllowOta;
+
+    saveMqttConfig(en, host, port, user, pass, updatePass, prefix, allowMos, allowOta);
+    if (!restartRequired) {
+      resetMqttConnection();
     }
   }
 
@@ -1268,9 +1286,9 @@ inline void initWebServer() {
   server.on("/api/nodes",       HTTP_OPTIONS, handleOptions);
   server.on("/api/history",     HTTP_GET,     handleApiHistory);
   server.on("/api/history",     HTTP_OPTIONS, handleOptions);
-  server.on("/api/tunnel",      HTTP_GET,     handleApiTunnel);
-  server.on("/api/tunnel",      HTTP_POST,    handleApiTunnel);
-  server.on("/api/tunnel",      HTTP_OPTIONS, handleOptions);
+  server.on("/api/cloud",       HTTP_GET,     handleApiCloud);
+  server.on("/api/cloud",       HTTP_POST,    handleApiCloud);
+  server.on("/api/cloud",       HTTP_OPTIONS, handleOptions);
   server.on("/control",         HTTP_GET,     handleControl);
   server.on("/control",         HTTP_OPTIONS, handleOptions);
   server.on("/api/bms/eeprom",  HTTP_GET,     handleBMSGetEEPROM);

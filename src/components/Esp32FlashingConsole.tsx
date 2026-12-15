@@ -40,52 +40,13 @@ import {
 import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
+import { MqttCloudTab } from './MqttCloudTab';
 
-type FlasherTab = 'usb' | 'wifi' | 'tunnel';
+type FlasherTab = 'usb' | 'wifi' | 'cloud';
 
 const STORAGE_KEY_BOARD = 'jbd_flasher_board';
 const STORAGE_KEY_DISPLAY = 'jbd_flasher_display';
 const STORAGE_KEY_BOARD_ADDRESS = 'jbd_flasher_board_address';
-const STORAGE_KEY_TUNNEL_DOMAIN = 'jbd_tunnel_domain';
-const STORAGE_KEY_TUNNEL_DEVICE = 'jbd_tunnel_device';
-const STORAGE_KEY_TUNNEL_SECRET = 'jbd_tunnel_secret';
-const STORAGE_KEY_TUNNEL_ENABLED = 'jbd_tunnel_enabled';
-const TUNNEL_SERVICE_URL = 'https://device-tunnel.top/';
-
-function sanitizeTunnelDomain(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^https?:\/\//i, '')
-    .replace(/[/?#].*$/, '')
-    .replace(/\s+/g, '');
-}
-
-function isValidTunnelDomain(domain: string): boolean {
-  if (!domain || domain.length > 128) return false;
-  if (/\s/.test(domain) || /[/:?#]/.test(domain)) return false;
-  return /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/i.test(domain);
-}
-
-function isValidTunnelDevice(device: string): boolean {
-  return /^[a-zA-Z0-9-]{1,24}$/.test(device);
-}
-
-function encodeBase64Utf8(str: string): string {
-  const bytes = new TextEncoder().encode(str);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
-  }
-  return btoa(bin);
-}
-
-function extractBoardHttpBase(rawAddress: string): string {
-  const trimmed = rawAddress.trim();
-  if (!trimmed) return 'http://192.168.4.1';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed.replace(/\/+$/, '');
-  const cleaned = trimmed.replace(/^\/+/, '').replace(/\/+$/, '');
-  return `http://${cleaned}`;
-}
 
 interface Esp32FlashingConsoleProps {
   onChangeTab?: (tab: string) => void;
@@ -223,42 +184,6 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   // WiFi OTA tab state
   const [boardIp, setBoardIp] = useState<string>(() => loadSavedBoardAddress());
 
-  // Tunnel wizard tab state (persisted in localStorage)
-  const [tunnelDomain, setTunnelDomain] = useState<string>(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEY_TUNNEL_DOMAIN) || '';
-    } catch {
-      return '';
-    }
-  });
-  const [tunnelDevice, setTunnelDevice] = useState<string>(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEY_TUNNEL_DEVICE) || 'jbd-hub';
-    } catch {
-      return 'jbd-hub';
-    }
-  });
-  const [tunnelSecret, setTunnelSecret] = useState<string>(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEY_TUNNEL_SECRET) || '';
-    } catch {
-      return '';
-    }
-  });
-  const [tunnelEnabled, setTunnelEnabled] = useState<boolean>(() => {
-    try {
-      const val = localStorage.getItem(STORAGE_KEY_TUNNEL_ENABLED);
-      return val === 'false' ? false : true;
-    } catch {
-      return true;
-    }
-  });
-  const [showTunnelSecret, setShowTunnelSecret] = useState(false);
-  const [copiedField, setCopiedField] = useState<'domain' | 'device' | 'secret' | null>(null);
-  const [tunnelCheckState, setTunnelCheckState] = useState<
-    'idle' | 'checking' | 'ok' | 'auth' | 'fail'
-  >('idle');
-
   const fileInputRef = useRef<HTMLInputElement>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
 
@@ -318,99 +243,6 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
       // ignore storage errors
     }
   }, [boardIp]);
-
-  // Persist tunnel wizard fields in localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_TUNNEL_DOMAIN, tunnelDomain);
-      localStorage.setItem(STORAGE_KEY_TUNNEL_DEVICE, tunnelDevice);
-      localStorage.setItem(STORAGE_KEY_TUNNEL_SECRET, tunnelSecret);
-      localStorage.setItem(STORAGE_KEY_TUNNEL_ENABLED, String(tunnelEnabled));
-    } catch {
-      // ignore storage errors
-    }
-  }, [tunnelDomain, tunnelDevice, tunnelSecret, tunnelEnabled]);
-
-  const cleanTunnelDomain = useMemo(() => sanitizeTunnelDomain(tunnelDomain), [tunnelDomain]);
-  const cleanTunnelDevice = tunnelDevice.trim();
-  const domainValid = cleanTunnelDomain.length > 0 && isValidTunnelDomain(cleanTunnelDomain);
-  const deviceValid = isValidTunnelDevice(cleanTunnelDevice);
-  const secretValid = tunnelSecret.length > 0;
-  const tunnelFormValid = domainValid && deviceValid && secretValid;
-
-  const handleCopyTunnelField = async (
-    field: 'domain' | 'device' | 'secret',
-    value: string
-  ) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedField(field);
-      setTimeout(() => {
-        setCopiedField((prev) => (prev === field ? null : prev));
-      }, 1800);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
-
-  const handleClearTunnelSaved = () => {
-    setTunnelDomain('');
-    setTunnelDevice('jbd-hub');
-    setTunnelSecret('');
-    setTunnelEnabled(true);
-    setTunnelCheckState('idle');
-    try {
-      localStorage.removeItem(STORAGE_KEY_TUNNEL_DOMAIN);
-      localStorage.removeItem(STORAGE_KEY_TUNNEL_DEVICE);
-      localStorage.removeItem(STORAGE_KEY_TUNNEL_SECRET);
-      localStorage.removeItem(STORAGE_KEY_TUNNEL_ENABLED);
-    } catch {
-      // ignore storage errors
-    }
-  };
-
-  const handleOpenBoardWithTunnel = () => {
-    if (!tunnelFormValid) return;
-    const payload = JSON.stringify({
-      domain: cleanTunnelDomain,
-      device: cleanTunnelDevice,
-      secret: tunnelSecret,
-      enabled: tunnelEnabled,
-    });
-    const encoded = encodeURIComponent(encodeBase64Utf8(payload));
-    const url = `${extractBoardHttpBase(boardIp)}/#tunnel=${encoded}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
-  };
-
-  const handleCheckTunnel = async () => {
-    if (!domainValid) {
-      setTunnelCheckState('fail');
-      return;
-    }
-    setTunnelCheckState('checking');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    try {
-      const res = await fetch(`https://${cleanTunnelDomain}/data`, {
-        method: 'GET',
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      if (res.status === 401 || res.status === 403) {
-        setTunnelCheckState('auth');
-        return;
-      }
-      if (res.ok) {
-        setTunnelCheckState('ok');
-        return;
-      }
-      setTunnelCheckState('fail');
-    } catch {
-      setTunnelCheckState('fail');
-    } finally {
-      clearTimeout(timer);
-    }
-  };
 
   // Check file availability whenever target changes
   useEffect(() => {
@@ -591,7 +423,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
 
   return (
     <div className="max-w-3xl mx-auto pb-10 space-y-5 animate-fadeIn">
-      {/* Mode switcher: First Install (USB) / WiFi Update / Tunnel */}
+      {/* Mode switcher: First Install (USB) / WiFi Update / Cloud (MQTT) */}
       <div
         className={`grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl border ${
           isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-100 border-slate-200'
@@ -629,9 +461,9 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
 
         <button
           type="button"
-          onClick={() => setActiveTab('tunnel')}
+          onClick={() => setActiveTab('cloud')}
           className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-            activeTab === 'tunnel'
+            activeTab === 'cloud'
               ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/20'
               : isDark
               ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
@@ -639,12 +471,12 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
           }`}
         >
           <Globe className="w-4 h-4 shrink-0" />
-          <span className="truncate">{t.tabTunnel}</span>
+          <span className="truncate">{t.tabCloud}</span>
         </button>
       </div>
 
       {/* Board & Display Selector (shared between USB and WiFi tabs) */}
-      {activeTab !== 'tunnel' && (
+      {activeTab !== 'cloud' && (
       <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {/* Board selector */}
@@ -1179,17 +1011,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                 </a>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs opacity-75">{t.wifiTunnelHint}</p>
-                {domainValid && (
-                  <button
-                    type="button"
-                    onClick={() => setBoardIp(`https://${cleanTunnelDomain}`)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-cyan-500/40 text-cyan-500 hover:bg-cyan-500/10 text-xs font-semibold cursor-pointer"
-                  >
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>{t.useTunnelAddressBtn}</span>
-                  </button>
-                )}
+                <p className="text-xs opacity-75">{t.wifiBoardHint}</p>
               </div>
             </div>
           </div>
@@ -1222,291 +1044,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
         </div>
       )}
 
-      {/* TAB 3: TUNNEL SETUP WIZARD */}
-      {activeTab === 'tunnel' && (
-        <div className="space-y-4">
-          {/* Step 1: Domain */}
-          <div className={`rounded-2xl border p-5 space-y-1.5 ${cardClass}`}>
-            <h2 className="text-base font-bold">{t.tunnelStep1Title}</h2>
-            <p className="text-xs sm:text-sm opacity-80 flex items-start gap-2">
-              <Info className="w-4 h-4 text-cyan-500 shrink-0 mt-0.5" />
-              <span>{t.tunnelStep1Hint}</span>
-            </p>
-          </div>
-
-          {/* Step 2: Service */}
-          <div className={`rounded-2xl border p-5 space-y-2.5 ${cardClass}`}>
-            <h2 className="text-base font-bold">{t.tunnelStep2Title}</h2>
-            <p className="text-xs sm:text-sm opacity-80 flex items-start gap-2">
-              <Info className="w-4 h-4 text-cyan-500 shrink-0 mt-0.5" />
-              <span>{t.tunnelStep2Hint}</span>
-            </p>
-            <a
-              href={TUNNEL_SERVICE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-cyan-500/40 text-cyan-500 hover:bg-cyan-500/10 text-xs sm:text-sm font-bold transition-colors"
-            >
-              <Globe className="w-4 h-4" />
-              <span>{TUNNEL_SERVICE_URL}</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          </div>
-
-          {/* Step 3: Form fields */}
-          <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-bold">{t.tunnelStep3Title}</h2>
-              <button
-                type="button"
-                onClick={handleClearTunnelSaved}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${subtleCardClass}`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{t.tunnelClearBtn}</span>
-              </button>
-            </div>
-
-            {/* Domain */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold opacity-80">
-                {t.tunnelDomainLabel}
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={tunnelDomain}
-                  onChange={(e) => setTunnelDomain(sanitizeTunnelDomain(e.target.value))}
-                  onBlur={() => setTunnelDomain((v) => sanitizeTunnelDomain(v))}
-                  placeholder={t.tunnelDomainPlaceholder}
-                  className={`flex-1 px-3.5 py-2.5 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
-                />
-                <button
-                  type="button"
-                  disabled={!cleanTunnelDomain}
-                  onClick={() => handleCopyTunnelField('domain', cleanTunnelDomain)}
-                  className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40 ${subtleCardClass}`}
-                >
-                  {copiedField === 'domain' ? (
-                    <Check className="w-4 h-4 text-emerald-500" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {copiedField === 'domain' ? t.tunnelCopiedBtn : t.tunnelCopyBtn}
-                  </span>
-                </button>
-              </div>
-              <p className="text-xs opacity-70">{t.tunnelDomainHint}</p>
-              {tunnelDomain.length > 0 && !domainValid && (
-                <p className="text-xs text-red-500 font-medium">{t.tunnelDomainErr}</p>
-              )}
-            </div>
-
-            {/* Device ID */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold opacity-80">
-                {t.tunnelDeviceLabel}
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  maxLength={24}
-                  value={tunnelDevice}
-                  onChange={(e) => setTunnelDevice(e.target.value.trim())}
-                  placeholder="jbd-hub"
-                  className={`flex-1 px-3.5 py-2.5 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
-                />
-                <button
-                  type="button"
-                  disabled={!cleanTunnelDevice}
-                  onClick={() => handleCopyTunnelField('device', cleanTunnelDevice)}
-                  className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40 ${subtleCardClass}`}
-                >
-                  {copiedField === 'device' ? (
-                    <Check className="w-4 h-4 text-emerald-500" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {copiedField === 'device' ? t.tunnelCopiedBtn : t.tunnelCopyBtn}
-                  </span>
-                </button>
-              </div>
-              <p className="text-xs opacity-70">{t.tunnelDeviceHint}</p>
-              {!deviceValid && (
-                <p className="text-xs text-red-500 font-medium">{t.tunnelDeviceErr}</p>
-              )}
-            </div>
-
-            {/* Secret key */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold opacity-80">
-                {t.tunnelSecretLabel}
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type={showTunnelSecret ? 'text' : 'password'}
-                  value={tunnelSecret}
-                  onChange={(e) => setTunnelSecret(e.target.value)}
-                  placeholder={t.tunnelSecretPlaceholder}
-                  autoComplete="off"
-                  className={`flex-1 px-3.5 py-2.5 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowTunnelSecret((v) => !v)}
-                  title={showTunnelSecret ? t.tunnelHideSecret : t.tunnelShowSecret}
-                  className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${subtleCardClass}`}
-                >
-                  {showTunnelSecret ? (
-                    <EyeOff className="w-4 h-4" />
-                  ) : (
-                    <Eye className="w-4 h-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  disabled={!tunnelSecret}
-                  onClick={() => handleCopyTunnelField('secret', tunnelSecret)}
-                  className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40 ${subtleCardClass}`}
-                >
-                  {copiedField === 'secret' ? (
-                    <Check className="w-4 h-4 text-emerald-500" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {copiedField === 'secret' ? t.tunnelCopiedBtn : t.tunnelCopyBtn}
-                  </span>
-                </button>
-              </div>
-              {tunnelSecret.length === 0 && (
-                <p className="text-xs opacity-65">{t.tunnelSecretErr}</p>
-              )}
-            </div>
-
-            {/* Auto-start toggle */}
-            <label className="inline-flex items-center gap-2.5 text-sm font-semibold cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={tunnelEnabled}
-                onChange={(e) => setTunnelEnabled(e.target.checked)}
-                className="w-4 h-4 rounded accent-cyan-600"
-              />
-              <span>{t.tunnelAutoStartLabel}</span>
-            </label>
-
-            <p className="text-xs opacity-75">{t.tunnelLocalNote}</p>
-
-            {/* Open board with pre-filled settings */}
-            <div className="pt-1 space-y-2">
-              <button
-                type="button"
-                disabled={!tunnelFormValid}
-                onClick={handleOpenBoardWithTunnel}
-                className={`w-full py-3.5 px-5 rounded-2xl text-sm font-bold flex items-center justify-center gap-2.5 transition-all ${
-                  tunnelFormValid
-                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-500/20 cursor-pointer'
-                    : isDark
-                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                }`}
-              >
-                <ExternalLink className="w-4 h-4" />
-                <span>{t.tunnelOpenBoardBtn}</span>
-              </button>
-              <p className="text-xs opacity-70">
-                {t.tunnelOpenBoardHint}{' '}
-                <span className="font-mono">{extractBoardHttpBase(boardIp)}</span>
-              </p>
-            </div>
-          </div>
-
-          {/* Step 4: Verify tunnel */}
-          <div className={`rounded-2xl border p-5 space-y-3 ${cardClass}`}>
-            <h2 className="text-base font-bold">{t.tunnelStep4Title}</h2>
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                disabled={!domainValid || tunnelCheckState === 'checking'}
-                onClick={handleCheckTunnel}
-                className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition-all ${
-                  domainValid && tunnelCheckState !== 'checking'
-                    ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-md shadow-cyan-500/20 cursor-pointer'
-                    : isDark
-                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                }`}
-              >
-                {tunnelCheckState === 'checking' ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-4 h-4" />
-                )}
-                <span>
-                  {tunnelCheckState === 'checking' ? t.tunnelChecking : t.tunnelCheckBtn}
-                </span>
-              </button>
-              {domainValid && (
-                <span className="text-xs font-mono opacity-75">
-                  https://{cleanTunnelDomain}/data
-                </span>
-              )}
-            </div>
-
-            {tunnelCheckState === 'ok' && (
-              <div
-                className={`rounded-xl border p-3 flex items-start gap-2.5 text-xs sm:text-sm font-semibold ${
-                  isDark
-                    ? 'bg-emerald-950/40 border-emerald-700/60 text-emerald-200'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                }`}
-              >
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                <span>{t.tunnelCheckOk}</span>
-              </div>
-            )}
-
-            {tunnelCheckState === 'auth' && (
-              <div
-                className={`rounded-xl border p-3 flex items-start gap-2.5 text-xs sm:text-sm ${
-                  isDark
-                    ? 'bg-amber-950/35 border-amber-700/50 text-amber-200'
-                    : 'bg-amber-50 border-amber-200 text-amber-900'
-                }`}
-              >
-                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                <span>{t.tunnelCheckAuth}</span>
-              </div>
-            )}
-
-            {tunnelCheckState === 'fail' && (
-              <div
-                className={`rounded-xl border p-3 flex items-start gap-2.5 text-xs sm:text-sm ${
-                  isDark
-                    ? 'bg-red-950/40 border-red-700/60 text-red-200'
-                    : 'bg-red-50 border-red-200 text-red-900'
-                }`}
-              >
-                <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-                <span>{t.tunnelCheckFail}</span>
-              </div>
-            )}
-
-            <p className="text-xs opacity-70">{t.tunnelCheckPrivateNote}</p>
-          </div>
-
-          {/* Bottom tips */}
-          <div className={`rounded-2xl border p-5 space-y-2 ${subtleCardClass}`}>
-            <h3 className="text-sm font-bold">{t.tunnelFooterTitle}</h3>
-            <ul className="list-disc pl-4 text-xs sm:text-sm space-y-1 opacity-90">
-              <li>{t.tunnelFooterTip1}</li>
-              <li>{t.tunnelFooterTip2}</li>
-            </ul>
-          </div>
-        </div>
-      )}
+      {/* TAB 3: MQTT CLOUD */}
+      {activeTab === 'cloud' && <MqttCloudTab boardIp={boardIp} isDark={isDark} />}
 
       {/* Page Footer */}
       <div className="pt-2 flex justify-center">

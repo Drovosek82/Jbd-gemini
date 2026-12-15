@@ -85,12 +85,10 @@ inline uint8_t nodeId = 1;                  // 1..10 for ROLE_BMS_NODE
 inline String nodeName = "Battery-1";
 inline uint8_t hubChannel = MESH_DEFAULT_CH; // 1..13
 
-// ESPTunnel Configuration (stored in Preferences, used by ROLE_WIFI_HUB)
-inline String tunnelDomain = "";
-inline String tunnelDevice = "";
-inline String tunnelSecret = "";
-inline bool tunnelEnabled = false;
-inline bool tunnelStarted = false;
+// Firmware version injected by CI
+#ifndef FW_VERSION
+#define FW_VERSION "dev"
+#endif
 
 // Hybrid Web / AP Auto-Sleep State (Node & Repeater)
 inline bool webServerActive = false;
@@ -211,8 +209,6 @@ void resetBMSConfig();
 // espnow_mesh.h
 void loadMeshConfig();
 bool saveMeshConfig(uint8_t role, uint8_t id, const String& name, uint8_t channel);
-void loadTunnelConfig();
-bool saveTunnelConfig(const String& domain, const String& device, const String& secret, bool enabled);
 void initMesh();
 void handleMesh();
 void handleBootButtonAndPower();
@@ -220,11 +216,15 @@ void meshBroadcastTelemetry();
 void startLocalWebAndAP();
 void stopLocalWebAndAP();
 void markWebActivity();
-void startTunnelIfConfigured();
 bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, uint8_t& outStatus);
 bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_EEPROM_REGS], uint16_t outErrors[MESH_ERROR_CNTS], uint8_t& outStatus);
 bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs[MESH_EEPROM_REGS], uint64_t writeMask, uint8_t& outStatus);
 bool isHubNodeOnline(uint8_t idx0to9);
+
+// mqtt_cloud.h
+void loadMqttConfig();
+void handleMqttCloud();
+void resetMqttConnection();
 
 // web_server.h
 void initWebServer();
@@ -247,4 +247,4 @@ void handleBMSPostEEPROM();
 void handleMOSFETPost();
 void handleApiNodes();
 void handleApiHistory();
-void handleApiTunnel();
+void handleApiCloud();

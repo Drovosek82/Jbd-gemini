@@ -1,4 +1,4 @@
-// espnow_mesh.h — Distributed 3-Role ESP-NOW Mesh, Repeater, Hub PSRAM & ESPTunnel
+// espnow_mesh.h — Distributed 3-Role ESP-NOW Mesh, Repeater & Hub PSRAM
 #pragma once
 
 #include "GLOBAL_STATE.h"
@@ -7,13 +7,6 @@
 
 #if __has_include(<esp_idf_version.h>)
 #include <esp_idf_version.h>
-#endif
-
-#if defined(USE_ESP_TUNNEL) || __has_include(<ESPTunnel.h>)
-#include <ESPTunnel.h>
-#define HAS_ESP_TUNNEL 1
-#else
-#define HAS_ESP_TUNNEL 0
 #endif
 
 // ─── ESP-NOW Message Types ────────────────────────────────
@@ -288,32 +281,6 @@ inline bool saveMeshConfig(uint8_t role, uint8_t id, const String& name, uint8_t
   nodeId = id;
   nodeName = name.length() > 0 ? name : ("Battery-" + String(id));
   hubChannel = channel;
-  return true;
-}
-
-inline void loadTunnelConfig() {
-  Preferences p;
-  p.begin("tunnel_cfg", true);
-  tunnelDomain  = p.getString("domain", "");
-  tunnelDevice  = p.getString("device", "jbd-hub");
-  tunnelSecret  = p.getString("secret", "");
-  tunnelEnabled = p.getBool("enabled", false);
-  p.end();
-}
-
-inline bool saveTunnelConfig(const String& domain, const String& device, const String& secret, bool enabled) {
-  Preferences p;
-  p.begin("tunnel_cfg", false);
-  p.putString("domain", domain);
-  p.putString("device", device);
-  p.putString("secret", secret);
-  p.putBool("enabled", enabled);
-  p.end();
-
-  tunnelDomain = domain;
-  tunnelDevice = device;
-  tunnelSecret = secret;
-  tunnelEnabled = enabled;
   return true;
 }
 
@@ -884,22 +851,6 @@ inline bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs
   return false;
 }
 
-// ─── ESPTunnel Integration (ROLE_WIFI_HUB) ───────────────
-inline void startTunnelIfConfigured() {
-  if (deviceRole != ROLE_WIFI_HUB) return;
-  if (tunnelStarted || !tunnelEnabled || !wifiConnected) return;
-  if (tunnelDomain.length() == 0 || tunnelDevice.length() == 0 || tunnelSecret.length() == 0) return;
-
-#if HAS_ESP_TUNNEL
-  Serial.printf("[Tunnel] Starting ESPTunnel: domain=%s device=%s\n",
-                safeCStr(tunnelDomain.c_str(), ""), safeCStr(tunnelDevice.c_str(), ""));
-  startPrivateTunnel(safeCStr(tunnelDomain.c_str(), ""), safeCStr(tunnelDevice.c_str(), ""), safeCStr(tunnelSecret.c_str(), ""));
-  tunnelStarted = true;
-#else
-  Serial.println("[Tunnel] ESPTunnel.h not installed (add https://github.com/bahr1k/esp-arduino-tunnel)");
-#endif
-}
-
 // ─── BOOT Button & Auto-Sleep Controller ──────────────────
 inline void handleBootButtonAndPower() {
   static unsigned long bootPressStart = 0;
@@ -982,7 +933,6 @@ inline void handleMesh() {
         hubChannel = staCh;
         Serial.printf("[Hub] Channel synced to router AP: ch=%d\n", hubChannel);
       }
-      startTunnelIfConfigured();
     }
 
     // Broadcast Heartbeat every 5s
