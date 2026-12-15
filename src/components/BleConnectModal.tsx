@@ -114,6 +114,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
 
   const handleStartDemo = () => {
     bleManager.toggleSimulationMode(true);
+    esp32WifiService.startDemoFleet();
     onClose();
   };
 

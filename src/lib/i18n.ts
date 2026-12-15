@@ -13,6 +13,9 @@ class LanguageManager {
     if (saved === 'uk' || saved === 'en') {
       this.currentLang = saved;
     }
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = this.currentLang;
+    }
   }
 
   public get lang(): Language {
@@ -23,6 +26,9 @@ class LanguageManager {
     if (this.currentLang === lang) return;
     this.currentLang = lang;
     localStorage.setItem('jbd_app_lang', lang);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = lang;
+    }
     this.notify();
   }
 
@@ -48,6 +54,31 @@ export const translations = {
     appName: 'JBD Smart BMS',
     appSub: 'Моніторинг BLE, ESP-NOW Mesh на 10 батарей та ESPTunnel',
     demoMode: 'Демо / Симуляція',
+    demo: {
+      bannerTitle: 'ДЕМО-РЕЖИМ (Симуляція даних)',
+      bannerDesc: 'Усі показники, комірки, графіки, логи та мережа 10 BMS — тестові (не з реального обладнання).',
+      exitBtn: 'Вийти з демо',
+      badge: 'ДЕМО',
+    },
+    dashboardAgg: {
+      title: 'Агреговані дані по всіх батареях',
+      subtitle: 'Сумарні показники усіх онлайн-акумуляторів мережі',
+      onlineBadge: 'онлайн',
+      totalSoc: 'Загальний SOC',
+      totalCapacity: 'Загальна ємність',
+      totalPower: 'Сумарна потужність',
+      totalCurrent: 'Сумарний струм',
+      avgVoltage: 'Середня напруга',
+      voltageRange: 'Діапазон',
+      maxDelta: 'Макс. ΔV по мережі',
+      globalCells: 'MAX / MIN комірка',
+      tempSummary: 'Температура (сер. / макс.)',
+      charging: 'Заряджання',
+      discharging: 'Розряджання',
+      idle: 'Спокій',
+      selectedBatteryHeader: 'Обрана батарея (деталі та керування)',
+      clickToSelect: 'Натисніть на батарею, щоб відкрити її деталі нижче',
+    },
     bleDevice: 'BLE Пристрій',
     connected: 'Підключено',
     connecting: "З'єднання...",
@@ -55,6 +86,15 @@ export const translations = {
     connectBle: 'Підключити BLE',
     bmsOk: 'BMS в нормі',
     protectionActive: 'Захист',
+    header: {
+      batteryLabel: 'Батарея',
+      networkLabel: 'Мережа',
+      networkShort: '10 BMS Мережа',
+      networkTooltip: 'Розподілена мережа 10 батарей через ESP-NOW та Wi-Fi Хаб',
+      hubConnected: 'Хаб Підключено',
+      offlineLabel: 'Офлайн',
+      moreLabel: 'Інші...',
+    },
 
     tabs: {
       dashboard: 'Головна Панель',
@@ -66,6 +106,12 @@ export const translations = {
       flasher: '⚡ Прошивка ESP32',
       logs: 'Діагностика & BLE',
       about: 'ℹ️ Про додаток',
+    },
+    mobileTabs: {
+      dashboard: 'Головна',
+      fleet: 'Мережа',
+      cells: 'Осередки',
+      flasher: 'Прошивка',
     },
 
     footer: {
@@ -81,18 +127,18 @@ export const translations = {
     // About App Page
     aboutPage: {
       title: 'Про додаток JBD Smart BMS Manager',
-      subtitle: 'Професійна веб-платформа для моніторингу, керування, хмарної синхронізації та прошивки мікроконтролерів ESP32 для плати керування батареями JBD Smart BMS.',
-      versionBadge: 'Версія 1.2 • Open Hardware & BLE Gateway',
+      subtitle: 'Веб-платформа для моніторингу JBD Smart BMS через Bluetooth (BLE), керування мережею до 10 батарей через ESP-NOW Mesh, прошивки плат ESP32-S3/C3 по USB і Wi-Fi (OTA) та налаштування віддаленого доступу через device-tunnel.top.',
+      versionBadge: 'Версія 2.0 • Open Hardware & BLE Gateway',
       
       quickStats: {
         bleProtocol: 'JBD BLE Protocol',
-        bleDesc: 'Пряме чисте зчитування по Bluetooth 5.0 LE без каблевого зєднання',
-        esp32Boards: '5+ ESP32 Моделей',
-        esp32Desc: 'C3 Super Mini, S3 Super Mini, S3 FH4R2 (2MB PSRAM), S3/C3 Standard',
-        cloudSync: 'ESP-NOW Mesh & ESPTunnel',
-        cloudDesc: 'Бездротова мережа до 10 батарей, репітери та віддалений доступ через тунель',
+        bleDesc: 'Пряме зчитування по Bluetooth 5.0 LE без кабельного з’єднання',
+        esp32Boards: 'ESP32-S3 / C3',
+        esp32Desc: 'Підтримка ESP32-S3 Super Mini (з/без ST7789) та ESP32-C3 Super Mini (без дисплея)',
+        cloudSync: 'ESP-NOW Mesh & Тунель',
+        cloudDesc: 'Бездротова мережа до 10 батарей, репітери та віддалений доступ через device-tunnel.top',
         displaySupport: 'ST7789 TFT Дисплей',
-        displayDesc: 'Повна підтримка екранів SPI (240x240, 135x240, 170x320) або режим Headless',
+        displayDesc: 'Підтримка SPI-екранів або робота у режимі без дисплея (Headless)',
       },
 
       featuresTitle: 'Ключові Функціональні Модулі',
@@ -106,13 +152,13 @@ export const translations = {
       feat3Title: '3. Графіки та Аналітика в Реальному Часі',
       feat3Desc: 'Інтерактивні графіки Recharts з часовою шкалою для моніторингу динаміки напруги, струму та температури з підтримкою збереження логів та експорту в CSV.',
 
-      feat4Title: '4. ESP32 USB CDC Прошиватор & Firmware Generator',
-      feat4Desc: 'Вбудована консоль Web Serial (Direct USB CDC) для прошивання плат ESP32 безпосередньо з браузера! Автоматична генерація C++ коду Arduino з підтримкою NimBLE-Arduino, бездротового BLE підключення до BMS та підтримки TFT екранів ST7789.',
+      feat4Title: '4. Прошивка ESP32 по USB, Wi-Fi (OTA) та Тунель',
+      feat4Desc: 'Вбудована консоль Web Serial (USB CDC) для першого встановлення прошивки (merged.bin) прямо з браузера, завантаження app.bin для оновлення по Wi-Fi (OTA) та майстер налаштування тунелю device-tunnel.top.',
 
-      feat5Title: '5. Підтримка ESP32-S3 FH4R2 (2MB PSRAM)',
-      feat5Desc: 'Спеціалізована підтримка популярного чіпа ESP32-S3FH4R2 із 4MB Flash та 2MB Quad PSRAM прямо на чіпі. Автоматичне налаштування пінів CDC, BLE та SPI для роботи з графічним дисплеєм або у режимі шлюзу.',
+      feat5Title: '5. Підтримка ESP32-S3 та ESP32-C3',
+      feat5Desc: 'Готові збірки для ESP32-S3 Super Mini (з дисплеєм ST7789 і без нього) та ESP32-C3 Super Mini (без дисплея, ролі «Вузол» та «Репітер»).',
 
-      feat6Title: '6. Розподілена Мережа 10 Батарей (ESP-NOW + ESPTunnel)',
+      feat6Title: '6. Розподілена Мережа 10 Батарей (ESP-NOW + Тунель)',
       feat6Desc: 'Об’єднання до 10 акумуляторних систем у єдину бездротову mesh-мережу з ретрансляторами та центральним Wi-Fi Хабом.',
 
       feat7Title: '7. Налаштування Параметрів EEPROM BMS',
@@ -122,23 +168,23 @@ export const translations = {
       feat8Desc: 'Акустичні та візуальні тривоги у разі спрацювання захистів BMS (коротке замикання, перегрів, перенапруга) із можливістю гнучкого налаштування індивідуальних звукових сигналів.',
 
       hardwareSectionTitle: 'Підтримуване Апаратне Забезпечення',
-      boardC3SuperMini: 'ESP32-C3 Super Mini (RISC-V, USB CDC, Bluetooth LE)',
-      boardS3SuperMini: 'ESP32-S3 Super Mini (Dual-Core 240MHz, USB CDC/OTG)',
+      boardC3SuperMini: 'ESP32-C3 Super Mini (RISC-V, USB CDC, без дисплея)',
+      boardS3SuperMini: 'ESP32-S3 Super Mini (Dual-Core 240MHz, з/без ST7789)',
       boardS3FH4R2: 'ESP32-S3 FH4R2 (4MB Flash + 2MB Embedded PSRAM)',
       boardS3Standard: 'ESP32-S3 Standard DevKit (Dual USB, 44 GPIOs)',
       boardC3Standard: 'ESP32-C3 Standard DevKit (USB-UART / CDC Bridge)',
 
       techStackTitle: 'Технологічний Стек',
       techReact: 'React 18 + TypeScript + Vite',
-      techTailwind: 'Tailwind CSS z високою контрастністю та темами',
+      techTailwind: 'Tailwind CSS з високою контрастністю та темами',
       techWebSerial: 'Web Serial API (Direct USB CDC Flashing)',
       techWebBle: 'Web Bluetooth API (JBD BMS Protocol 0xDD 0xA5)',
       techLucide: 'Lucide React + Recharts + NimBLE Arduino',
 
       howToStartTitle: 'Як Розпочати Роботу',
       step1: '1. Натисніть кнопку "Підключити BLE" у правому верхньому куті.',
-      step2: '2. Виберіть пристрій JBD-BMS з списку Bluetooth пристроїв поблизу або увімкніть "Демо-режим" для ознайомлення.',
-      step3: '3. Переходьте між вкладками для моніторингу осередків, перегляду графіків або генерації прошивки для ESP32.',
+      step2: '2. Виберіть пристрій JBD-BMS зі списку Bluetooth пристроїв поблизу або увімкніть "Демо-режим" для ознайомлення.',
+      step3: '3. Переходьте між вкладками для моніторингу осередків, перегляду графіків або прошивки ESP32 по USB / Wi-Fi.',
 
       authorFooter: 'Розроблено для спільноти автономних систем живлення, інверторів та сонячних електростанцій.',
     },
@@ -261,6 +307,31 @@ export const translations = {
     appName: 'JBD Smart BMS',
     appSub: 'BLE Monitoring, 10-Battery ESP-NOW Mesh & ESPTunnel',
     demoMode: 'Demo / Simulation',
+    demo: {
+      bannerTitle: 'DEMO MODE (Simulated Data)',
+      bannerDesc: 'All values, cells, charts, logs, and the 10-BMS mesh are simulated (not real hardware).',
+      exitBtn: 'Exit Demo',
+      badge: 'DEMO',
+    },
+    dashboardAgg: {
+      title: 'Aggregated All-Batteries Summary',
+      subtitle: 'Combined metrics across all online batteries in the mesh',
+      onlineBadge: 'online',
+      totalSoc: 'Total SOC',
+      totalCapacity: 'Total Capacity',
+      totalPower: 'Total Power',
+      totalCurrent: 'Total Current',
+      avgVoltage: 'Avg Voltage',
+      voltageRange: 'Range',
+      maxDelta: 'Max ΔV (Fleet)',
+      globalCells: 'MAX / MIN Cell',
+      tempSummary: 'Temperature (avg / max)',
+      charging: 'Charging',
+      discharging: 'Discharging',
+      idle: 'Idle',
+      selectedBatteryHeader: 'Selected Battery (Details & Controls)',
+      clickToSelect: 'Click a battery to inspect its details below',
+    },
     bleDevice: 'BLE Device',
     connected: 'Connected',
     connecting: 'Connecting...',
@@ -268,6 +339,15 @@ export const translations = {
     connectBle: 'Connect BLE',
     bmsOk: 'BMS Normal',
     protectionActive: 'Protection',
+    header: {
+      batteryLabel: 'Battery',
+      networkLabel: 'Network',
+      networkShort: '10 BMS Mesh',
+      networkTooltip: 'Distributed 10-battery network via ESP-NOW and Wi-Fi Hub',
+      hubConnected: 'Hub Connected',
+      offlineLabel: 'Offline',
+      moreLabel: 'More...',
+    },
 
     tabs: {
       dashboard: 'Dashboard',
@@ -279,6 +359,12 @@ export const translations = {
       flasher: '⚡ ESP32 Flasher',
       logs: 'Diagnostics & BLE',
       about: 'ℹ️ About App',
+    },
+    mobileTabs: {
+      dashboard: 'Home',
+      fleet: 'Mesh',
+      cells: 'Cells',
+      flasher: 'Flash',
     },
 
     footer: {
@@ -294,18 +380,18 @@ export const translations = {
     // About App Page
     aboutPage: {
       title: 'About JBD Smart BMS Manager',
-      subtitle: 'A professional web platform for telemetry monitoring, hardware control, cloud fleet sync, and in-browser ESP32 micro-controller USB CDC flashing for JBD Smart Battery Management Systems.',
-      versionBadge: 'Version 1.2 • Open Hardware & BLE Gateway',
+      subtitle: 'Web platform for monitoring JBD Smart BMS over Bluetooth (BLE), managing a 10-battery ESP-NOW Mesh network, flashing ESP32-S3/C3 boards via USB or Wi-Fi (OTA), and configuring remote access via device-tunnel.top.',
+      versionBadge: 'Version 2.0 • Open Hardware & BLE Gateway',
 
       quickStats: {
         bleProtocol: 'JBD BLE Protocol',
-        bleDesc: 'Direct wireless telemetry reading via Bluetooth 5.0 LE without serial cables',
-        esp32Boards: '5+ ESP32 Models',
-        esp32Desc: 'C3 Super Mini, S3 Super Mini, S3 FH4R2 (2MB PSRAM), S3/C3 Standard',
-        cloudSync: 'ESP-NOW Mesh & ESPTunnel',
-        cloudDesc: 'Wireless network for up to 10 batteries with repeaters and secure tunnel access',
+        bleDesc: 'Direct wireless telemetry reading via Bluetooth 5.0 LE without cables',
+        esp32Boards: 'ESP32-S3 / C3',
+        esp32Desc: 'Supports ESP32-S3 Super Mini (with/without ST7789) and ESP32-C3 Super Mini (headless)',
+        cloudSync: 'ESP-NOW Mesh & Tunnel',
+        cloudDesc: 'Wireless network for up to 10 batteries with repeaters and device-tunnel.top access',
         displaySupport: 'ST7789 TFT Display',
-        displayDesc: 'Full SPI screen support (240x240, 135x240, 170x320) or Headless gateway mode',
+        displayDesc: 'Supports SPI screens or headless gateway mode',
       },
 
       featuresTitle: 'Core Functional Modules',
@@ -319,14 +405,14 @@ export const translations = {
       feat3Title: '3. Interactive Live Charts & History',
       feat3Desc: 'Timeline charts powered by Recharts for tracking voltage, current, and temperature dynamics over time, complete with log recording and CSV export capability.',
 
-      feat4Title: '4. ESP32 USB CDC Flasher & Code Generator',
-      feat4Desc: 'Built-in Web Serial (Direct USB CDC) console for flashing ESP32 boards directly from your browser! Auto-generates Arduino C++ code with NimBLE-Arduino BLE central connection to JBD BMS and ST7789 display support.',
+      feat4Title: '4. ESP32 USB Flasher, Wi-Fi OTA & Tunnel Wizard',
+      feat4Desc: 'Built-in Web Serial (USB CDC) console for first-time flashing (merged.bin) directly from the browser, app.bin downloads for Wi-Fi OTA updates, and a device-tunnel.top setup wizard.',
 
-      feat5Title: '5. ESP32-S3 FH4R2 Support (2MB PSRAM)',
-      feat5Desc: 'Dedicated configuration for the popular ESP32-S3FH4R2 chip featuring 4MB Flash + 2MB embedded Quad PSRAM inside the chip package. Preset pinouts for Native USB CDC, BLE, and SPI TFT display.',
+      feat5Title: '5. ESP32-S3 and ESP32-C3 Support',
+      feat5Desc: 'Ready-to-flash builds for ESP32-S3 Super Mini (with ST7789 display or headless) and ESP32-C3 Super Mini (headless, Node and Repeater roles).',
 
-      feat6Title: '6. 10-Battery Mesh Network (ESP-NOW + ESPTunnel)',
-      feat6Desc: 'Combines up to 10 BMS battery packs into a unified wireless mesh with repeaters and central Wi-Fi Hub.',
+      feat6Title: '6. 10-Battery Mesh Network (ESP-NOW + Tunnel)',
+      feat6Desc: 'Combines up to 10 BMS battery packs into a unified wireless mesh with repeaters and a central Wi-Fi Hub.',
 
       feat7Title: '7. BMS EEPROM Parameters Configuration',
       feat7Desc: 'Read and update hardware protection registers on the JBD BMS: Overvoltage (OVP), Undervoltage (UVP), Overcurrent (OCP), rated capacity, and direct manual toggle of Charge/Discharge MOSFETs.',
@@ -335,8 +421,8 @@ export const translations = {
       feat8Desc: 'Audible and visual notifications triggered on BMS protection faults (Short Circuit, Over-temperature, Cell Overvoltage) with custom threshold setup.',
 
       hardwareSectionTitle: 'Supported Micro-Controller Hardware',
-      boardC3SuperMini: 'ESP32-C3 Super Mini (RISC-V, Native USB CDC, Bluetooth LE)',
-      boardS3SuperMini: 'ESP32-S3 Super Mini (Dual-Core 240MHz, Native USB CDC/OTG)',
+      boardC3SuperMini: 'ESP32-C3 Super Mini (RISC-V, USB CDC, headless)',
+      boardS3SuperMini: 'ESP32-S3 Super Mini (Dual-Core 240MHz, with/without ST7789)',
       boardS3FH4R2: 'ESP32-S3 FH4R2 (4MB Flash + 2MB Embedded PSRAM)',
       boardS3Standard: 'ESP32-S3 Standard DevKit (Dual USB Ports, 44 GPIOs)',
       boardC3Standard: 'ESP32-C3 Standard DevKit (USB-UART / CDC Bridge)',
@@ -351,7 +437,7 @@ export const translations = {
       howToStartTitle: 'Quick Start Guide',
       step1: '1. Click "Connect BLE" in the top right header.',
       step2: '2. Select your nearby JBD-BMS Bluetooth device or activate "Demo Mode" for testing.',
-      step3: '3. Navigate between tabs to analyze cell voltages, view live charts, or flash an ESP32 gateway.',
+      step3: '3. Navigate between tabs to analyze cell voltages, view live charts, or flash an ESP32 over USB / Wi-Fi.',
 
       authorFooter: 'Designed for energy storage systems, solar off-grid setups, and battery builders.',
     },

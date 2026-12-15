@@ -37,7 +37,7 @@ import {
   GITHUB_RELEASES_URL,
   GITHUB_REPO_URL,
 } from '../lib/espWebFlasher';
-import { translations } from '../lib/i18n';
+import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
 
@@ -262,7 +262,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
 
-  const t = translations.uk.flasherPage;
+  const lang = langManager.lang;
+  const t = translations[lang].flasherPage;
   const webSerialSupported = isWebSerialSupported();
 
   const checkAvailability = useCallback(async (mergedFile: string) => {
@@ -279,7 +280,12 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
     }
   }, []);
 
+  const [, setLangTick] = useState(0);
+
   useEffect(() => {
+    const unsubLang = langManager.subscribe(() => {
+      setLangTick((tick) => tick + 1);
+    });
     const unsubTheme = themeManager.subscribe(() => {
       setIsDark(themeManager.theme === 'dark');
     });
@@ -288,6 +294,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
       setLogs([...espWebFlasher.logs]);
     });
     return () => {
+      unsubLang();
       unsubTheme();
       unsubFlasher();
     };

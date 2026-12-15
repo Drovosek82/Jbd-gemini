@@ -64,6 +64,7 @@ class Esp32WifiService {
   public totalCapacityAh: number = 0;
   public remainingCapacityAh: number = 0;
   public onlineCount: number = 0;
+  public isDemoMode: boolean = false;
 
   // 10-battery mesh nodes state (initialized with 10 slots)
   public nodesList: MeshNodeInfo[] = Array.from({ length: 10 }, (_, i) => ({
@@ -155,10 +156,138 @@ class Esp32WifiService {
     return headers;
   }
 
+  public startDemoFleet() {
+    this.stopPolling();
+    this.isDemoMode = true;
+    this.status = {
+      state: 'disconnected',
+      connectionType: 'ip',
+      activeIp: null,
+      tunnelUrl: '',
+      lastError: null,
+      lastFetchTime: new Date().toLocaleTimeString('uk-UA'),
+    };
+
+    const specs = [
+      { soc: 78, i: -12.4, cap: 100, online: true, baseV: 3.315, temps: [24.5, 25.8, 23.9] },
+      { soc: 92, i: 8.6, cap: 100, online: true, baseV: 3.358, temps: [26.1, 25.4, 24.8] },
+      { soc: 64, i: -18.2, cap: 200, online: true, baseV: 3.295, temps: [27.3, 28.0, 26.2] },
+      { soc: 85, i: 4.5, cap: 150, online: true, baseV: 3.332, temps: [23.8, 24.2, 23.5] },
+      { soc: 41, i: -22.0, cap: 100, online: true, baseV: 3.255, temps: [29.4, 30.1, 27.6] },
+      { soc: 99, i: 0.4, cap: 100, online: true, baseV: 3.412, temps: [22.9, 23.4, 22.7] },
+      { soc: 0, i: 0, cap: 100, online: false, baseV: 0, temps: [] },
+      { soc: 0, i: 0, cap: 100, online: false, baseV: 0, temps: [] },
+      { soc: 0, i: 0, cap: 100, online: false, baseV: 0, temps: [] },
+      { soc: 0, i: 0, cap: 100, online: false, baseV: 0, temps: [] },
+    ];
+
+    this.nodesList = specs.map((s, idx) => {
+      const id = idx + 1;
+      if (!s.online) {
+        return {
+          id,
+          name: `DEMO • Батарея #${id}`,
+          online: false,
+          bmsConnected: false,
+          lastSeenSec: 9999,
+          voltage: 0,
+          current: 0,
+          soc: 0,
+          power: 0,
+          capacityRemaining: 0,
+          capacityTotal: s.cap,
+          cellCount: 16,
+          temperatures: [],
+          cellVoltages: [],
+        };
+      }
+      const cellVoltages = Array.from({ length: 16 }, (_, ci) => {
+        const dev = Math.sin((ci + id) * 1.4) * 0.008 + (ci % 2 === 0 ? 0.002 : -0.002);
+        return Math.round((s.baseV + dev) * 1000) / 1000;
+      });
+      const voltage = Math.round(cellVoltages.reduce((a, b) => a + b, 0) * 100) / 100;
+      const power = Math.round(voltage * s.i * 10) / 10;
+      return {
+        id,
+        name: `DEMO • Батарея #${id}`,
+        online: true,
+        bmsConnected: true,
+        lastSeenSec: 1 + idx,
+        voltage,
+        current: s.i,
+        soc: s.soc,
+        power,
+        capacityRemaining: Math.round((s.cap * s.soc) / 10) / 10,
+        capacityTotal: s.cap,
+        cellCount: 16,
+        temperatures: s.temps,
+        cellVoltages,
+      };
+    });
+
+    const onlineNodes = this.nodesList.filter((n) => n.online);
+    this.onlineCount = onlineNodes.length;
+    this.totalPower = Math.round(onlineNodes.reduce((sum, n) => sum + n.power, 0));
+    this.totalCapacityAh = onlineNodes.reduce((sum, n) => sum + n.capacityTotal, 0);
+    this.remainingCapacityAh = Math.round(onlineNodes.reduce((sum, n) => sum + n.capacityRemaining, 0) * 10) / 10;
+
+    const now = Date.now();
+    this.historyPoints = Array.from({ length: 24 }, (_, idx) => {
+      const wave = Math.sin(idx * 0.45);
+      return {
+        t: now - (23 - idx) * 30000,
+        v: Math.round((53.04 + wave * 0.35) * 100) / 100,
+        i: Math.round((-12.4 + wave * 3.8) * 10) / 10,
+        p: Math.round((-657 + wave * 200)),
+        soc: Math.min(100, Math.max(10, Math.round(78 + wave * 2))),
+      };
+    });
+
+    this.notify();
+  }
+
+  public stopDemoFleet() {
+    this.isDemoMode = false;
+    this.onlineCount = 0;
+    this.totalPower = 0;
+    this.totalCapacityAh = 0;
+    this.remainingCapacityAh = 0;
+    this.historyPoints = [];
+    this.nodesList = Array.from({ length: 10 }, (_, i) => ({
+      id: i + 1,
+      name: `Акумулятор ${i + 1}`,
+      online: false,
+      bmsConnected: false,
+      lastSeenSec: 9999,
+      voltage: 0,
+      current: 0,
+      soc: 0,
+      power: 0,
+      capacityRemaining: 0,
+      capacityTotal: 100,
+      cellCount: 16,
+      temperatures: [],
+      cellVoltages: [],
+    }));
+    this.notify();
+  }
+
   public selectNode(nodeId: number) {
     if (nodeId < 1 || nodeId > 10) return;
     this.selectedNodeId = nodeId;
     localStorage.setItem('esp32_selected_node', String(nodeId));
+
+    if (this.isDemoMode) {
+      const node = this.nodesList[nodeId - 1];
+      if (node && node.online) {
+        bleManager.applyDemoNode(node);
+      } else {
+        bleManager.resetToZero(`DEMO • Батарея #${nodeId} [Офлайн]`);
+      }
+      this.notify();
+      return;
+    }
+
     this.notify();
     // Immediate fetch for new active node
     this.fetchActiveNodeTelemetry();

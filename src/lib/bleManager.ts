@@ -270,8 +270,8 @@ export function createMockBmsData(cellCount = 16, chemistry: 'LiFePO4' | 'Li-ion
     maxCellIndex: maxIdx,
     minCellIndex: minIdx,
     deltaVoltage: Math.round((maxV - minV) * 1000),
-    hardwareName: 'JBD-SP16S001',
-    softwareVersion: 'v2.5',
+    hardwareName: 'DEMO • JBD-SP16S001',
+    softwareVersion: 'v2.5 (DEMO)',
     lastUpdated: new Date(),
   };
 }
@@ -334,6 +334,7 @@ export class BmsBleManager {
   public activeToastAlert: AlertNotificationItem | null = null;
   public logs: BleLogEntry[] = [];
   public history: TelemetryHistoryPoint[] = [];
+  private savedRealHistory: TelemetryHistoryPoint[] | null = null;
 
   // Auto-reconnect state
   public autoReconnectEnabled = true;
@@ -766,23 +767,115 @@ export class BmsBleManager {
 
   public toggleSimulationMode(enable: boolean) {
     if (enable) {
-      if (this.connectionState === 'connected') {
+      if (this.connectionState === 'connected' && !this.isSimulationMode) {
         this.disconnectDevice();
+      }
+      if (!this.isSimulationMode) {
+        this.savedRealHistory = [...this.history];
       }
       this.isSimulationMode = true;
       this.connectionState = 'connected';
       const chem = this.parameters.chemistry === 'Custom' ? 'LiFePO4' : (this.parameters.chemistry || 'LiFePO4');
       this.bmsData = createMockBmsData(this.parameters.cellCount || 16, chem);
+      this.seedDemoHistory();
       this.startSimulation();
-      this.addLog('info', '', 'Переключено в режим Симуляції (Демо)');
+      this.addLog('info', '', '[DEMO] Увімкнено демо-режим (усі дані симульовані, не з реальної BMS)');
     } else {
       this.stopSimulation();
       this.isSimulationMode = false;
       this.connectionState = 'disconnected';
       this.bmsData = createEmptyBmsData();
-      this.addLog('info', '', 'Режим симуляції вимкнено.');
+      if (this.savedRealHistory !== null) {
+        this.history = this.savedRealHistory;
+        this.savedRealHistory = null;
+      }
+      this.addLog('info', '', '[DEMO] Демо-режим вимкнено.');
     }
     this.notify();
+  }
+
+  public applyDemoNode(node: {
+    id: number;
+    name: string;
+    voltage: number;
+    current: number;
+    soc: number;
+    power: number;
+    capacityRemaining: number;
+    capacityTotal: number;
+    temperatures?: number[];
+    cellVoltages?: number[];
+  }) {
+    const rawCells = node.cellVoltages && node.cellVoltages.length > 0
+      ? node.cellVoltages
+      : Array.from({ length: 16 }, () => Math.round((node.voltage / 16) * 1000) / 1000);
+    const cells = rawCells.map((v, i) => ({
+      id: i + 1,
+      voltage: v,
+      isBalancing: i === 2 || i === 10,
+    }));
+    const maxV = Math.max(...rawCells);
+    const minV = Math.min(...rawCells);
+    this.isSimulationMode = true;
+    this.connectionState = 'connected';
+    this.bmsData = {
+      ...this.bmsData,
+      totalVoltage: node.voltage,
+      current: node.current,
+      power: node.power,
+      soc: node.soc,
+      remainingCapacity: node.capacityRemaining,
+      nominalCapacity: node.capacityTotal,
+      temperatures: node.temperatures && node.temperatures.length > 0 ? [...node.temperatures] : [25.0, 25.4, 24.2],
+      cellCount: cells.length,
+      cells,
+      maxCellVoltage: maxV,
+      minCellVoltage: minV,
+      maxCellIndex: rawCells.indexOf(maxV) + 1,
+      minCellIndex: rawCells.indexOf(minV) + 1,
+      deltaVoltage: Math.round((maxV - minV) * 1000),
+      hardwareName: node.name,
+      softwareVersion: 'v2.5 (DEMO)',
+      lastUpdated: new Date(),
+    };
+    this.seedDemoHistory();
+    this.notify();
+  }
+
+  private seedDemoHistory() {
+    const now = Date.now();
+    const baseV = this.bmsData.totalVoltage || 53.04;
+    const baseI = this.bmsData.current || -12.4;
+    const baseSoc = this.bmsData.soc || 78;
+    const baseT1 = this.bmsData.temperatures?.[0] ?? 24.5;
+    const baseT2 = this.bmsData.temperatures?.[1] ?? 25.8;
+    const baseMin = this.bmsData.minCellVoltage || 3.305;
+    const baseMax = this.bmsData.maxCellVoltage || 3.325;
+
+    this.history = Array.from({ length: 24 }, (_, idx) => {
+      const ts = now - (23 - idx) * 30000;
+      const d = new Date(ts);
+      const wave = Math.sin(idx * 0.45);
+      const voltage = Math.round((baseV + wave * 0.25) * 100) / 100;
+      const current = Math.round((baseI + wave * 2.5) * 10) / 10;
+      const power = Math.round(voltage * current * 10) / 10;
+      const minCell = Math.round((baseMin + wave * 0.004) * 1000) / 1000;
+      const maxCell = Math.round((baseMax + wave * 0.005) * 1000) / 1000;
+      return {
+        timestamp: ts,
+        time: d.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        dateStr: d.toLocaleString('uk-UA', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        voltage,
+        current,
+        soc: Math.min(100, Math.max(5, Math.round(baseSoc + wave * 1.5))),
+        power,
+        temp1: Math.round((baseT1 + wave * 0.4) * 10) / 10,
+        temp2: Math.round((baseT2 + wave * 0.3) * 10) / 10,
+        minCell,
+        maxCell,
+        delta: Math.round((maxCell - minCell) * 1000),
+      };
+    });
   }
 
   public resetToZero(name: string = 'Офлайн') {
@@ -1513,9 +1606,11 @@ export class BmsBleManager {
 
     this.history = [...this.history.slice(-499), point]; // Keep up to 500 history points
 
-    try {
-      localStorage.setItem('jbd_bms_history', JSON.stringify(this.history));
-    } catch (e) {}
+    if (!this.isSimulationMode) {
+      try {
+        localStorage.setItem('jbd_bms_history', JSON.stringify(this.history));
+      } catch (e) {}
+    }
 
     // Evaluate notification thresholds
     this.checkNotificationThresholds();

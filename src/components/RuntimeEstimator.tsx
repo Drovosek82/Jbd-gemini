@@ -1,22 +1,57 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
+import { esp32WifiService } from '../lib/esp32WifiService';
+import { langManager } from '../lib/i18n';
 import {
   Clock,
-  Zap,
   BatteryCharging,
   Battery,
   ArrowDownRight,
-  ArrowUpRight,
   Hourglass,
   Sliders,
-  Sparkles,
-  Info,
   ShieldCheck,
 } from 'lucide-react';
 
 export const RuntimeEstimator: React.FC = () => {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
+    const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
+    const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
+    return () => {
+      unsubBle();
+      unsubWifi();
+      unsubLang();
+    };
+  }, []);
+
   const bms = bleManager.bmsData;
-  const current = bms.current;
+  const lang = langManager.lang;
+  const onlineNodes = esp32WifiService.nodesList.filter((n) => n.online);
+  const useAggregated = onlineNodes.length > 0;
+  const isDemoFleet = esp32WifiService.isDemoMode;
+
+  const remainingCapacity = useAggregated
+    ? onlineNodes.reduce((sum, n) => sum + (n.capacityRemaining || 0), 0)
+    : bms.remainingCapacity;
+  const nominalCapacity = useAggregated
+    ? onlineNodes.reduce((sum, n) => sum + (n.capacityTotal || 0), 0)
+    : bms.nominalCapacity;
+  const current = useAggregated
+    ? onlineNodes.reduce((sum, n) => sum + (n.current || 0), 0)
+    : bms.current;
+  const power = useAggregated
+    ? onlineNodes.reduce((sum, n) => sum + (n.power || 0), 0)
+    : bms.power;
+  const packVoltages = useAggregated
+    ? onlineNodes.map((n) => n.voltage).filter((v) => v > 0)
+    : [];
+  const totalVoltage = useAggregated
+    ? (packVoltages.length > 0
+        ? packVoltages.reduce((a, b) => a + b, 0) / packVoltages.length
+        : 51.2)
+    : bms.totalVoltage;
+
   const isCharging = current > 0.1;
   const isDischarging = current < -0.1;
 
@@ -30,67 +65,106 @@ export const RuntimeEstimator: React.FC = () => {
 
   if (isDischarging) {
     const dischargeCurrentA = Math.abs(current);
-    const hoursRemaining = bms.remainingCapacity / (dischargeCurrentA || 0.001);
+    const hoursRemaining = remainingCapacity / (dischargeCurrentA || 0.001);
     timeSeconds = hoursRemaining * 3600;
 
     const etaDate = new Date(Date.now() + timeSeconds * 1000);
     etaString = etaDate.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
-    modeLabel = 'До повного розряду (0%)';
+    modeLabel = lang === 'uk' ? 'До повного розряду (0%)' : 'To empty (0%)';
   } else if (isCharging) {
     const chargeCurrentA = current;
-    const missingCapacity = Math.max(0, bms.nominalCapacity - bms.remainingCapacity);
+    const missingCapacity = Math.max(0, nominalCapacity - remainingCapacity);
     // Assuming 95% charging efficiency for LiFePO4 / NMC
     const hoursToFull = (missingCapacity / (chargeCurrentA || 0.001)) * 1.05;
     timeSeconds = hoursToFull * 3600;
 
     const etaDate = new Date(Date.now() + timeSeconds * 1000);
     etaString = etaDate.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
-    modeLabel = 'До повного заряду (100%)';
+    modeLabel = lang === 'uk' ? 'До повного заряду (100%)' : 'To full (100%)';
   }
 
   // Format hours and minutes
   const formatTimeText = (seconds: number) => {
     if (seconds <= 0 || !isFinite(seconds)) return '—';
     const totalMins = Math.floor(seconds / 60);
-    if (totalMins > 99 * 60) return '99+ годин';
+    if (totalMins > 99 * 60) return lang === 'uk' ? '99+ годин' : '99+ hours';
 
     const h = Math.floor(totalMins / 60);
     const m = totalMins % 60;
 
-    if (h === 0) return `${m} хв`;
-    if (m === 0) return `${h} год`;
-    return `${h} год ${m} хв`;
+    if (lang === 'uk') {
+      if (h === 0) return `${m} хв`;
+      if (m === 0) return `${h} год`;
+      return `${h} год ${m} хв`;
+    }
+    if (h === 0) return `${m}m`;
+    if (m === 0) return `${h}h`;
+    return `${h}h ${m}m`;
   };
 
-  // Custom Simulator Math
-  const customCurrentA = customWattLoad / (bms.totalVoltage || 51.2);
-  const customHoursRemaining = bms.remainingCapacity / (customCurrentA || 0.001);
+  // Custom Simulator Math (uses aggregated Wh / voltage when mesh nodes are online)
+  const totalWhRemaining = useAggregated
+    ? Math.round(onlineNodes.reduce((sum, n) => sum + (n.capacityRemaining || 0) * (n.voltage || 51.2), 0))
+    : Math.round(remainingCapacity * (totalVoltage || 0));
+  const totalWhNominal = useAggregated
+    ? Math.round(onlineNodes.reduce((sum, n) => sum + (n.capacityTotal || 0) * (n.voltage || 51.2), 0))
+    : Math.round(nominalCapacity * (totalVoltage || 0));
+
+  const customCurrentA = customWattLoad / (totalVoltage || 51.2);
+  const customHoursRemaining = totalWhRemaining > 0
+    ? totalWhRemaining / (customWattLoad || 1)
+    : remainingCapacity / (customCurrentA || 0.001);
   const customSeconds = customHoursRemaining * 3600;
 
   // Preset appliances for Ukrainian power backup scenarios
   const presets = [
-    { label: 'Wi-Fi Роутер', watts: 15 },
-    { label: 'Газовий Котел', watts: 100 },
-    { label: 'Холодильник', watts: 150 },
-    { label: 'Ноутбук + Освітлення', watts: 250 },
-    { label: 'Інвертор 1 кВт (Сер. навантаж)', watts: 500 },
-    { label: 'Повний дім (2 кВт)', watts: 2000 },
+    { label: lang === 'uk' ? 'Wi-Fi Роутер' : 'Wi-Fi Router', watts: 15 },
+    { label: lang === 'uk' ? 'Газовий Котел' : 'Gas Boiler', watts: 100 },
+    { label: lang === 'uk' ? 'Холодильник' : 'Fridge', watts: 150 },
+    { label: lang === 'uk' ? 'Ноутбук + Освітлення' : 'Laptop + Lights', watts: 250 },
+    { label: lang === 'uk' ? 'Інвертор 1 кВт (Сер. навантаж)' : 'Inverter 1 kW (Avg)', watts: 500 },
+    { label: lang === 'uk' ? 'Повний дім (2 кВт)' : 'Full Home (2 kW)', watts: 2000 },
   ];
 
-  const totalWhRemaining = Math.round(bms.remainingCapacity * bms.totalVoltage);
-  const totalWhNominal = Math.round(bms.nominalCapacity * bms.totalVoltage);
+  const socRatePerHour = nominalCapacity > 0
+    ? (isDischarging
+        ? `-${((Math.abs(current) / nominalCapacity) * 100).toFixed(1)} %/${lang === 'uk' ? 'год' : 'h'}`
+        : isCharging
+        ? `+${((current / nominalCapacity) * 100).toFixed(1)} %/${lang === 'uk' ? 'год' : 'h'}`
+        : `0 %/${lang === 'uk' ? 'год' : 'h'}`)
+    : `0 %/${lang === 'uk' ? 'год' : 'h'}`;
 
   return (
     <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
         <div>
-          <h3 className="text-base font-bold text-white flex items-center gap-2">
+          <h3 className="text-base font-bold text-white flex flex-wrap items-center gap-2">
             <Clock className="w-5 h-5 text-cyan-400" />
-            <span>Оцінка Часу Роботи & Зарядки</span>
+            <span>{lang === 'uk' ? 'Оцінка Часу Роботи & Зарядки' : 'Runtime & Charge Time Estimator'}</span>
+            {useAggregated && (
+              <span
+                className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded border ${
+                  isDemoFleet
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                    : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                }`}
+              >
+                {lang === 'uk'
+                  ? `Агреговано: ${onlineNodes.length}/10 BMS`
+                  : `Aggregated: ${onlineNodes.length}/10 BMS`}
+                {isDemoFleet ? ' • DEMO' : ''}
+              </span>
+            )}
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Розрахунок тривалості автономної роботи та часу повного заряду на основі вимірів струму JBD BMS
+            {useAggregated
+              ? (lang === 'uk'
+                  ? `Розрахунок на основі сумарної ємності, енергії та струму всіх ${onlineNodes.length} онлайн-батарей`
+                  : `Calculated from combined capacity, energy, and current across all ${onlineNodes.length} online batteries`)
+              : (lang === 'uk'
+                  ? 'Розрахунок тривалості автономної роботи та часу повного заряду на основі вимірів струму JBD BMS'
+                  : 'Calculated from current JBD BMS telemetry')}
           </p>
         </div>
 
@@ -98,17 +172,17 @@ export const RuntimeEstimator: React.FC = () => {
           {isCharging ? (
             <span className="px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold flex items-center">
               <BatteryCharging className="w-4 h-4 mr-1.5 animate-pulse" />
-              Заряджання (+{bms.current.toFixed(1)} A)
+              {lang === 'uk' ? 'Заряджання' : 'Charging'} (+{current.toFixed(1)} A)
             </span>
           ) : isDischarging ? (
             <span className="px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-semibold flex items-center">
               <ArrowDownRight className="w-4 h-4 mr-1.5 animate-pulse" />
-              Розряджання ({bms.current.toFixed(1)} A)
+              {lang === 'uk' ? 'Розряджання' : 'Discharging'} ({current.toFixed(1)} A)
             </span>
           ) : (
             <span className="px-3 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-400 text-xs font-semibold flex items-center">
               <Battery className="w-4 h-4 mr-1.5 text-slate-500" />
-              Режим Спокою (0 A)
+              {lang === 'uk' ? 'Режим Спокою (0 A)' : 'Idle (0 A)'}
             </span>
           )}
         </div>
@@ -140,10 +214,16 @@ export const RuntimeEstimator: React.FC = () => {
 
             <p className="text-xs text-slate-400">
               {isCharging
-                ? `При поточному струмі заряду ${bms.current.toFixed(1)}A батарея буде повністю заряджена приблизно о ${etaString}.`
+                ? (lang === 'uk'
+                    ? `При поточному сумарному струмі заряду ${current.toFixed(1)}A система буде повністю заряджена приблизно о ${etaString}.`
+                    : `At ${current.toFixed(1)}A total charge current, batteries will reach 100% around ${etaString}.`)
                 : isDischarging
-                ? `При поточному споживанні ${Math.abs(bms.current).toFixed(1)}A (${Math.abs(bms.power).toFixed(0)} Вт) акумулятор розрядиться о ${etaString}.`
-                : 'Без навантаження акумулятор зберігає постійний рівень заряду.'}
+                ? (lang === 'uk'
+                    ? `При поточному споживанні ${Math.abs(current).toFixed(1)}A (${Math.abs(power).toFixed(0)} Вт) система розрядиться приблизно о ${etaString}.`
+                    : `At ${Math.abs(current).toFixed(1)}A (${Math.abs(power).toFixed(0)} W) load, batteries will deplete around ${etaString}.`)
+                : (lang === 'uk'
+                    ? 'Без навантаження акумулятори зберігають постійний рівень заряду.'
+                    : 'No net load — battery charge remains steady.')}
             </p>
           </div>
 
@@ -151,7 +231,7 @@ export const RuntimeEstimator: React.FC = () => {
           <div className="grid grid-cols-3 gap-2 mt-4 pt-4 border-t border-slate-800/80 text-xs font-mono">
             <div>
               <span className="text-[10px] text-slate-400 block">Залишкова Ємність</span>
-              <span className="text-slate-200 font-bold">{bms.remainingCapacity.toFixed(1)} Ah</span>
+              <span className="text-slate-200 font-bold">{remainingCapacity.toFixed(1)} Ah</span>
             </div>
             <div>
               <span className="text-[10px] text-slate-400 block">Залишкова Енергія</span>
@@ -159,8 +239,8 @@ export const RuntimeEstimator: React.FC = () => {
             </div>
             <div>
               <span className="text-[10px] text-slate-400 block">Потужність P</span>
-              <span className={bms.power > 0 ? 'text-emerald-400 font-bold' : bms.power < 0 ? 'text-amber-400 font-bold' : 'text-slate-400'}>
-                {Math.abs(bms.power).toFixed(0)} W
+              <span className={power > 0 ? 'text-emerald-400 font-bold' : power < 0 ? 'text-amber-400 font-bold' : 'text-slate-400'}>
+                {Math.abs(power).toFixed(0)} W
               </span>
             </div>
           </div>
@@ -180,17 +260,13 @@ export const RuntimeEstimator: React.FC = () => {
                 <span className="font-mono text-cyan-400 font-bold">{totalWhRemaining} Wh</span>
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-slate-400">Напруга збірки:</span>
-                <span className="font-mono text-slate-200">{bms.totalVoltage.toFixed(2)} V</span>
+                <span className="text-slate-400">{useAggregated ? 'Середня напруга:' : 'Напруга збірки:'}</span>
+                <span className="font-mono text-slate-200">{totalVoltage.toFixed(2)} V</span>
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-slate-400">Швидкість зміни SOC:</span>
                 <span className="font-mono text-slate-300 font-medium">
-                  {isDischarging
-                    ? `-${((Math.abs(bms.current) / bms.nominalCapacity) * 100).toFixed(1)} %/год`
-                    : isCharging
-                    ? `+${((bms.current / bms.nominalCapacity) * 100).toFixed(1)} %/год`
-                    : '0 %/год'}
+                  {socRatePerHour}
                 </span>
               </div>
             </div>

@@ -12,8 +12,10 @@ import { AboutAppPage } from './components/AboutAppPage';
 import { BleConnectModal } from './components/BleConnectModal';
 import { AlertToast } from './components/AlertToast';
 import { bleManager } from './lib/bleManager';
+import { esp32WifiService } from './lib/esp32WifiService';
 import { langManager, translations } from './lib/i18n';
 import { themeManager } from './lib/themeManager';
+import { Sparkles, X } from 'lucide-react';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -40,6 +42,7 @@ export default function App() {
   const connState = bleManager.connectionState;
   const lang = langManager.lang;
   const tFooter = translations[lang].footer;
+  const tDemo = translations[lang].demo;
   const isDark = themeManager.theme === 'dark';
 
   return (
@@ -54,6 +57,37 @@ export default function App() {
         activeTab={activeTab}
         setActiveTab={setActiveTab}
       />
+
+      {/* Persistent Demo Mode Banner */}
+      {isSim && (
+        <div
+          className={`border-b ${
+            isDark
+              ? 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+              : 'bg-amber-50 border-amber-300 text-amber-900'
+          }`}
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-start sm:items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+              <div>
+                <span className="font-extrabold tracking-wide uppercase mr-2">{tDemo.bannerTitle}</span>
+                <span className="opacity-90">{tDemo.bannerDesc}</span>
+              </div>
+            </div>
+            <button
+              onClick={() => {
+                bleManager.toggleSimulationMode(false);
+                esp32WifiService.stopDemoFleet();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold transition-colors shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>{tDemo.exitBtn}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -86,7 +120,13 @@ export default function App() {
           <div className="flex items-center space-x-2">
             <span>{tFooter.version}</span>
             <span>•</span>
-            <span className="font-mono text-cyan-500">
+            <span
+              className={`font-mono font-semibold ${
+                isSim
+                  ? 'px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                  : 'text-cyan-500'
+              }`}
+            >
               {isSim ? tFooter.demo : connState === 'connected' ? tFooter.bleConnected : tFooter.disconnected}
             </span>
           </div>
