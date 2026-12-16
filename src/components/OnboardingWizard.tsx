@@ -31,6 +31,7 @@ import {
 import { provisionBoardOverSerial } from '../lib/serialProvisioning';
 import { espWebFlasher, isWebSerialSupported } from '../lib/espWebFlasher';
 import { langManager } from '../lib/i18n';
+import { EmqxSetupGuide } from './EmqxSetupGuide';
 
 export type OnboardingMode = 'local' | 'mqtt';
 
@@ -455,6 +456,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             <h3 className="text-xs font-bold uppercase tracking-wide opacity-80">
               {uk ? 'Хмара EMQX Cloud' : 'EMQX Cloud'}
             </h3>
+            <EmqxSetupGuide isDark={isDark} compact />
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold opacity-80 mb-1">Host</label>

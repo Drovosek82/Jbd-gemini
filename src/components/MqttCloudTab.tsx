@@ -8,7 +8,6 @@ import {
   Trash2,
   Eye,
   EyeOff,
-  BookOpen,
   HelpCircle,
   Power,
 } from 'lucide-react';
@@ -23,6 +22,7 @@ import {
 } from '../lib/mqttCloudService';
 import { langManager } from '../lib/i18n';
 import { MqttCloudControlPanel } from './MqttCloudControlPanel';
+import { EmqxSetupGuide } from './EmqxSetupGuide';
 
 interface MqttCloudTabProps {
   boardIp: string;
@@ -379,28 +379,9 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
       {/* Remote Control Panel (separate in-memory credentials, MOSFET & EEPROM) */}
       <MqttCloudControlPanel isDark={isDark} />
 
-      {/* Setup Guide */}
-      <div className={`rounded-2xl border p-5 space-y-3 ${cardClass}`}>
-        <h3 className="text-sm font-bold flex items-center gap-2">
-          <BookOpen className="w-4 h-4 text-cyan-500" />
-          <span>{uk ? 'Як налаштувати' : 'Setup guide'}</span>
-        </h3>
-        <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm leading-relaxed opacity-90">
-          <li>{uk ? 'Створіть безкоштовний кластер на EMQX Cloud (serverless).' : 'Create a free cluster on EMQX Cloud (serverless).'}</li>
-          <li>
-            {uk
-              ? 'Створіть облікові записи брокера: для плати (BMS-HUB — публікація та підписка на cmd) і для додатка (JBD-Viver — лише читання).'
-              : 'Create broker credentials: one for the board (BMS-HUB — publish + subscribe to cmd) and one for the app (JBD-Viver — read-only).'}
-          </li>
-          <li>
-            {uk
-              ? 'Для віддаленого керування MOSFET / EEPROM створіть третій обліковий запис «керування» (JBD-ADMIN) з правом публікації ЛИШЕ в <префікс>/cmd. Акаунти плати та додатка (лише читання) залиште без змін.'
-              : 'For remote MOSFET / EEPROM control, create a third "control" credential (JBD-ADMIN) with publish-only permission on <prefix>/cmd. Keep the board and app (read-only) accounts unchanged.'}
-          </li>
-          <li>{uk ? 'Впишіть host, порт (8883) і облікові дані плати на сторінці плати (192.168.4.1 → «Мережа та Хмара»), увімкніть MQTT, за потреби окремі дозволи MOSFET, OTA та EEPROM.' : 'Enter host, port (8883), and board credentials on the board page (192.168.4.1 → "Мережа та Хмара"), enable MQTT, and optionally toggle separate MOSFET, OTA, and EEPROM permissions.'}</li>
-          <li>{uk ? 'Впишіть host, порт WebSocket (зазвичай 8084 для EMQX Cloud) і облікові дані додатка у цій вкладці, а дані акаунта «керування» вводьте вручну в блоці «Керування» (вони не зберігаються в localStorage).' : 'Enter host, WebSocket port (8084 on EMQX Cloud), and app credentials in this tab. Enter the "control" account manually inside the Control section (never saved to localStorage).'}</li>
-          <li>{uk ? 'Натисніть «Перевірити підключення» — має з’явитися статус online. Перед від’їздом перевірте оновлення прошивки на столі та автоматичний перезапуск після зникнення живлення.' : 'Click "Test connection" — hub status should show online. Before deploying remotely, verify bench OTA updates and auto-reboot after power loss.'}</li>
-        </ol>
+      {/* Setup Guide (shared component with Onboarding Wizard) */}
+      <div className="space-y-3">
+        <EmqxSetupGuide isDark={isDark} />
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 p-3 text-xs leading-relaxed">
           <b>{uk ? 'Застереження щодо EEPROM:' : 'EEPROM warning:'}</b>{' '}
           {uk
