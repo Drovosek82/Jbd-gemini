@@ -1252,9 +1252,9 @@ export class BmsBleManager {
         let offset = 23;
         for (let i = 0; i < ntcCount && offset + 1 < payload.length; i++) {
           const rawTempK = view.getUint16(offset, false);
-          if (rawTempK === 2431) {
+          if (rawTempK <= 2431) {
             tempsDiag.push(-999);
-          } else if (rawTempK === 4231) {
+          } else if (rawTempK >= 4231) {
             tempsDiag.push(-888);
           } else {
             tempsDiag.push(Math.round(((rawTempK - 2731) / 10) * 10) / 10);

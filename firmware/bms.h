@@ -315,9 +315,9 @@ inline bool readBasicInfo() {
     return false;
   }
 
-  if (bmsResponseLength < 0x1D || bmsResponse[1] != 0x00) {
-    Serial.printf("[BMS] 0xDD 0x03: некоректна відповідь len=%u status=0x%02X\n",
-                  (unsigned)bmsResponseLength, bmsResponse[1]);
+  if (bmsResponseLength < 0x1D || bmsResponse[1] != 0x03 || bmsResponse[2] != 0x00) {
+    Serial.printf("[BMS] 0xDD 0x03: некоректна відповідь len=%u reg=0x%02X status=0x%02X\n",
+                  (unsigned)bmsResponseLength, bmsResponse[1], bmsResponse[2]);
     return false;
   }
 
@@ -329,7 +329,7 @@ inline bool readBasicInfo() {
     bmsData.cycleCount = (bmsResponse[12] << 8) | bmsResponse[13];
     
     uint16_t rawDate = (bmsResponse[14] << 8) | bmsResponse[15];
-    int year = 2000 + (rawDate >> 9);
+    int year = 2000 + ((rawDate >> 9) & 0x7F);
     int month = (rawDate >> 5) & 0x0F;
     int day = rawDate & 0x1F;
     bmsData.productionDate = String(year) + "/" + String(month) + "/" + String(day);
@@ -345,10 +345,10 @@ inline bool readBasicInfo() {
 
     for (int i = 0; i < bmsData.tempSensorCount && i < 6; i++) {
       uint16_t tempRaw = (bmsResponse[27 + i * 2] << 8) | bmsResponse[27 + i * 2 + 1];
-      if (tempRaw == NTC_OPEN_RAW) {
-        bmsData.temperatures[i] = -999; // Open / disconnected
-      } else if (tempRaw == NTC_SHORTED_RAW) {
-        bmsData.temperatures[i] = -888; // Shorted
+      if (tempRaw <= NTC_OPEN_RAW) {
+        bmsData.temperatures[i] = -999; // Open / disconnected (<= -30.0°C)
+      } else if (tempRaw >= NTC_SHORTED_RAW) {
+        bmsData.temperatures[i] = -888; // Shorted (>= +150.0°C)
       } else {
         bmsData.temperatures[i] = (tempRaw - 2731) / 10.0;
       }
@@ -375,8 +375,9 @@ inline bool readCellVoltages() {
     return false;
   }
 
-  if (bmsResponse[1] != 0x00) {
-    Serial.printf("[BMS] 0xDD 0x04: помилка статусу 0x%02X\n", bmsResponse[1]);
+  if (bmsResponseLength < 7 || bmsResponse[1] != 0x04 || bmsResponse[2] != 0x00) {
+    Serial.printf("[BMS] 0xDD 0x04: помилка відповіді reg=0x%02X status=0x%02X\n",
+                  bmsResponse[1], bmsResponse[2]);
     return false;
   }
 
@@ -413,8 +414,10 @@ inline void controlMOSFET(uint8_t mask) {
   cmd[7] = checksum & 0xFF;
   
   if (sendBMSCommand(cmd, sizeof(cmd), 550)) {
-    if (bmsResponse[1] == 0x00) {
+    if (bmsResponseLength >= 6 && bmsResponse[1] == 0xE1 && bmsResponse[2] == 0x00) {
       Serial.println("[BMS] MOSFET команда виконана успішно");
+    } else {
+      Serial.printf("[BMS] MOSFET помилка reg=0x%02X status=0x%02X\n", bmsResponse[1], bmsResponse[2]);
     }
   }
 }
@@ -428,7 +431,7 @@ inline bool enterFactoryMode() {
   cmd[7] = checksum & 0xFF;
   Serial.println("[BMS] Вхід у Factory Mode...");
   if (!sendBMSCommand(cmd, sizeof(cmd), 550)) return false;
-  return (bmsResponse[1] == 0x00);
+  return (bmsResponseLength >= 6 && bmsResponse[1] == 0x00 && bmsResponse[2] == 0x00);
 }
 
 inline bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue) {
@@ -441,7 +444,7 @@ inline bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue) {
     return false;
   }
 
-  if (bmsResponseLength < 7 || bmsResponse[1] != 0x00) {
+  if (bmsResponseLength < 9 || bmsResponse[1] != regAddr || bmsResponse[2] != 0x00) {
     return false;
   }
 
@@ -459,8 +462,9 @@ inline bool writeEEPROMReg(uint8_t regAddr, uint16_t value) {
     return false;
   }
 
-  if (bmsResponseLength < 6 || bmsResponse[2] != 0x00) {
-    Serial.printf("[BMS] Помилка запису рег 0x%02X, статус: 0x%02X (можливо встановлено пароль)\n", regAddr, bmsResponse[2]);
+  if (bmsResponseLength < 6 || bmsResponse[1] != regAddr || bmsResponse[2] != 0x00) {
+    Serial.printf("[BMS] Помилка запису рег 0x%02X, reg=0x%02X status=0x%02X (можливо встановлено пароль)\n",
+                  regAddr, bmsResponse[1], bmsResponse[2]);
     return false;
   }
 
@@ -474,7 +478,7 @@ inline bool exitFactoryModeSave() {
   cmd[7] = checksum & 0xFF;
   Serial.println("[BMS] Вихід з Factory Mode зі збереженням...");
   if (!sendBMSCommand(cmd, sizeof(cmd), 550)) return false;
-  return (bmsResponse[1] == 0x00);
+  return (bmsResponseLength >= 6 && bmsResponse[1] == 0x01 && bmsResponse[2] == 0x00);
 }
 
 // Fixed exit packet without save with correct CRC FF FD
@@ -482,7 +486,7 @@ inline bool exitFactoryModeWithoutSave() {
   uint8_t cmd[9] = {0xDD, 0x5A, 0x01, 0x02, 0x00, 0x00, 0xFF, 0xFD, 0x77};
   Serial.println("[BMS] Вихід з Factory Mode без збереження (CRC FF FD)...");
   if (!sendBMSCommand(cmd, sizeof(cmd), 550)) return false;
-  return (bmsResponse[1] == 0x00);
+  return (bmsResponseLength >= 6 && bmsResponse[1] == 0x01 && bmsResponse[2] == 0x00);
 }
 
 // ──────────────────────────────────────────────────────────────────
