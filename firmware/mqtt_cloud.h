@@ -30,6 +30,9 @@ inline bool mqttAllowEeprom = false;
 
 inline bool mqttConnected = false;
 inline String mqttLastError = "";
+inline int mqttLastState = 0;
+inline int mqttLastTlsErr = 0;
+inline String mqttLastTlsErrText = "";
 inline String mqttOtaState = "idle";
 inline String mqttOtaMessage = "";
 inline bool mqttOtaRequested = false;
@@ -120,9 +123,10 @@ inline bool saveMqttConfig(
 #include <PubSubClient.h>
 #include <HTTPUpdate.h>
 #include <time.h>
+#include <mbedtls/error.h>
 
 // ─── Embedded Root CA Certificates (NO setInsecure!) ──────
-// ISRG Root X1 (Let's Encrypt) + DigiCert Global Root G2 (EMQX Cloud Serverless / GitHub Releases / objects.githubusercontent.com)
+// ISRG Root X1 (Let's Encrypt) + DigiCert Global Root G2 + DigiCert Global Root CA G1 (EMQX Cloud Serverless / exp 2031-11-10)
 static const char MQTT_AND_GITHUB_ROOT_CAS[] PROGMEM = R"EOF(
 -----BEGIN CERTIFICATE-----
 MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
@@ -176,6 +180,28 @@ Fdtom/DzMNU+MeKNhJ7jitralj41E6Vf8PlwUHBHQRFXGU7Aj64GxJUTFy8bJZ91
 8rGOmaFvE7FBcf6IKshPECBV1/MUReXgRPTqh5Uykw7+U0b6LJ3/iyK5S9kJRaTe
 pLiaWN0bfVKfjllDiIGknibVb63dDcY3fe0Dkhvld1927jyNxF1WW6LZZm6zNTfl
 MrY=
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIDrzCCApegAwIBAgIQCDvgVpBCRrGhdWrJWZHHSjANBgkqhkiG9w0BAQUFADBh
+MQswCQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3
+d3cuZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBD
+QTAeFw0wNjExMTAwMDAwMDBaFw0zMTExMTAwMDAwMDBaMGExCzAJBgNVBAYTAlVT
+MRUwEwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5j
+b20xIDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IENBMIIBIjANBgkqhkiG
+9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4jvhEXLeqKTTo1eqUKKPC3eQyaKl7hLOllsB
+CSDMAZOnTjC3U/dDxGkAV53ijSLdhwZAAIEJzs4bg7/fzTtxRuLWZscFs3YnFo97
+nh6Vfe63SKMI2tavegw5BmV/Sl0fvBf4q77uKNd0f3p4mVmFaG5cIzJLv07A6Fpt
+43C/dxC//AH2hdmoRBBYMql1GNXRor5H4idq9Joz+EkIYIvUX7Q6hL+hqkpMfT7P
+T19sdl6gSzeRntwi5m3OFBqOasv+zbMUZBfHWymeMr/y7vrTC0LUq7dBMtoM1O/4
+gdW7jVg/tRvoSSiicNoxBN33shbyTApOB6jtSj1etX+jkMOvJwIDAQABo2MwYTAO
+BgNVHQ8BAf8EBAMCAYYwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUA95QNVbR
+TLtm8KPiGxvDl7I90VUwHwYDVR0jBBgwFoAUA95QNVbRTLtm8KPiGxvDl7I90VUw
+DQYJKoZIhvcNAQEFBQADggEBAMucN6pIExIK+t1EnE9SsPTfrgT1eXkIoyQY/Esr
+hMAtudXH/vTBH1jLuG2cenTnmCmrEbXjcKChzUyImZOMkXDiqw8cvpOp/2PV5Adg
+06O/nVsJ8dWO41P0jmP6P6fbtGbfYmbW0W5BjfIttep3Sp+dWOIrWcBAI+0tKIJF
+PnlUkiaY4IBIqDfv8NZ5YBberOgOzW6sRBc4L0na4UU+Krk2U886UAb3LujEV0ls
+YSEY1QSteDwsOoBrp+uvFRTp2InBuThs4pFsiv9kuXclVzDAGySj4dzp30d8tbQk
+CAUw7C29C79Fv1C5qfPrmAESrciIxpg0X40KPMbp1ZWVbd4=
 -----END CERTIFICATE-----
 )EOF";
 
@@ -705,6 +731,9 @@ inline void mqttReconnectNonBlocking() {
 
   if (ok) {
     mqttConnected = true;
+    mqttLastState = 0;
+    mqttLastTlsErr = 0;
+    mqttLastTlsErrText = "";
     mqttLastError = "";
     Serial.println("[MQTT] Connected (TLS verified)");
     mqttClient.publish(willTopic.c_str(), "online", true);
@@ -715,8 +744,40 @@ inline void mqttReconnectNonBlocking() {
   } else {
     mqttConnected = false;
     int st = mqttClient.state();
-    mqttLastError = "MQTT error state=" + String(st);
-    Serial.printf("[MQTT] Connect failed, rc=%d\n", st);
+    mqttLastState = st;
+
+    char tlsBuf[128];
+    tlsBuf[0] = '\0';
+    int tlsErr = mqttTlsClient.lastError(tlsBuf, sizeof(tlsBuf));
+    if (tlsErr != 0 && tlsBuf[0] == '\0') {
+      mbedtls_strerror(tlsErr, tlsBuf, sizeof(tlsBuf));
+    }
+    mqttLastTlsErr = tlsErr;
+    mqttLastTlsErrText = String(tlsBuf);
+
+    time_t nowSec = time(nullptr);
+    struct tm tmNow;
+    gmtime_r(&nowSec, &tmNow);
+    int year = tmNow.tm_year + 1900;
+    bool ntpOk = (year >= 2025);
+
+    String stDesc =
+      (st == -4) ? "connection_timeout" :
+      (st == -3) ? "connection_lost" :
+      (st == -2) ? "network_or_tls_failed" :
+      (st == -1) ? "disconnected" :
+      (st == 1)  ? "bad_protocol" :
+      (st == 2)  ? "bad_client_id" :
+      (st == 3)  ? "broker_unavailable" :
+      (st == 4)  ? "bad_credentials" :
+      (st == 5)  ? "unauthorized_acl" : "unknown";
+
+    mqttLastError = "MQTT state=" + String(st) + " (" + stDesc + ")"
+                  + ", NTP=" + (ntpOk ? ("OK(" + String(year) + ")") : ("NOT_SYNCED(" + String((long)nowSec) + ")"));
+    if (tlsErr != 0 || mqttLastTlsErrText.length() > 0) {
+      mqttLastError += ", TLS=" + String(tlsErr) + " (" + mqttLastTlsErrText + ")";
+    }
+    Serial.println("[MQTT] Connect failed: " + mqttLastError);
   }
 }
 

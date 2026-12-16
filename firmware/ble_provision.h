@@ -222,8 +222,14 @@ inline void handleBleProvisioning() {
                  "ESP32-C3 не підтримує роль Wi-Fi Хаб (MQTT). Wi-Fi підключено локально.");
   return;
 #else
+  // Ensure ESP32-S3 switches to ROLE_WIFI_HUB when MQTT Cloud is enabled during onboarding
+  if (deviceRole != ROLE_WIFI_HUB) {
+    saveMeshConfig(ROLE_WIFI_HUB, nodeId, nodeName, hubChannel);
+    Serial.println("[Prov] Role switched to ROLE_WIFI_HUB for MQTT Cloud");
+  }
+
   // MQTT mode: ensure hub tries to sync NTP and connect to EMQX Cloud
-  Serial.printf("[BLE-Prov] Waiting for NTP & MQTT (%s:%d)...\n", mqttHost.c_str(), mqttPort);
+  Serial.printf("[Prov] Waiting for NTP & MQTT (%s:%d)...\n", mqttHost.c_str(), mqttPort);
   unsigned long startMqtt = millis();
   while (!mqttConnected && (millis() - startMqtt) < 20000UL) {
     handleMqttCloud();
@@ -232,9 +238,39 @@ inline void handleBleProvisioning() {
   }
 
   if (!mqttConnected) {
-    String err = mqttLastError.length() > 0
-                   ? ("Wi-Fi OK, помилка MQTT: " + mqttLastError)
-                   : "Wi-Fi OK, але не вдалося підключитися до MQTT за 20 с (перевірте пароль BMS-HUB, ACL та NTP)";
+    time_t nowSec = time(nullptr);
+    struct tm tmNow;
+    gmtime_r(&nowSec, &tmNow);
+    int year = tmNow.tm_year + 1900;
+    bool ntpOk = (year >= 2025);
+
+    int st = mqttClient.state();
+    char tlsBuf[128];
+    tlsBuf[0] = '\0';
+    int tlsErr = mqttTlsClient.lastError(tlsBuf, sizeof(tlsBuf));
+    if (tlsErr != 0 && tlsBuf[0] == '\0') {
+      mbedtls_strerror(tlsErr, tlsBuf, sizeof(tlsBuf));
+    }
+
+    String stHint =
+      (st == -2) ? "мережа/DNS/TLS" :
+      (st == -4) ? "таймаут" :
+      (st == 4)  ? "невірний логін/пароль" :
+      (st == 5)  ? "відмова ACL" : "";
+
+    String err = "Wi-Fi OK, MQTT rc=" + String(st);
+    if (stHint.length() > 0) err += " (" + stHint + ")";
+    err += ", NTP=" + (ntpOk ? ("OK(" + String(year) + ")") : ("НЕ СИНХР(" + String((long)nowSec) + ")"));
+    if (tlsErr != 0 || tlsBuf[0] != '\0') {
+      err += ", TLS=" + String(tlsErr) + " (" + String(tlsBuf) + ")";
+    } else if (mqttLastTlsErr != 0 || mqttLastTlsErrText.length() > 0) {
+      err += ", TLS=" + String(mqttLastTlsErr) + " (" + mqttLastTlsErrText + ")";
+    }
+    if (mqttLastError.length() > 0 && st == 0) {
+      err += " | " + mqttLastError;
+    }
+
+    Serial.println("[Prov] MQTT diag: " + err);
     provSendResult(false, true, ipStr, false, err);
     return;
   }

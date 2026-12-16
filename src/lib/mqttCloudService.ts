@@ -38,10 +38,16 @@ const LS_PREFIX = 'jbd_mqtt_prefix';
 
 export function sanitizeMqttHost(raw: string): string {
   let s = raw.trim();
-  s = s.replace(/^[a-zA-Z]+:\/\//, '');
+  s = s.replace(/^(?:https?|wss?|mqtts?):\/\//i, '');
   s = s.split('/')[0].split('?')[0].split('#')[0];
   s = s.split(':')[0];
-  return s.replace(/\s+/g, '');
+  return s.replace(/\s+/g, '').replace(/\/+$/, '');
+}
+
+export function buildMqttWssUrl(host: string, wsPort?: number): string {
+  const cleanHost = sanitizeMqttHost(host);
+  const port = wsPort && wsPort >= 1 && wsPort <= 65535 ? Math.floor(wsPort) : DEFAULT_MQTT_WS_PORT;
+  return `wss://${cleanHost}:${port}/mqtt`;
 }
 
 export function sanitizeMqttPrefix(raw: string): string {
@@ -172,7 +178,7 @@ class MqttCloudService {
   }
 
   private buildUrl(cfg: MqttCloudConfig): string {
-    return `wss://${sanitizeMqttHost(cfg.host)}:${cfg.wsPort || DEFAULT_MQTT_WS_PORT}/mqtt`;
+    return buildMqttWssUrl(cfg.host, cfg.wsPort || DEFAULT_MQTT_WS_PORT);
   }
 
   public connect(overrideCfg?: MqttCloudConfig) {
@@ -395,10 +401,10 @@ class MqttCloudService {
     const client = mqtt.connect(url, {
       username: username.trim(),
       password: password || undefined,
-      clientId: `jbd-ctrl-${Math.random().toString(16).slice(2, 10)}`,
+      clientId: `jbd-web-${Math.random().toString(16).slice(2, 10)}`,
       clean: true,
       reconnectPeriod: 0,
-      connectTimeout: 8000,
+      connectTimeout: 10000,
     });
     this.ctrlClient = client;
 
@@ -554,10 +560,13 @@ class MqttCloudService {
       }
 
       let done = false;
+      let brokerConnected = false;
+      let statusWaitTimer: ReturnType<typeof setTimeout> | null = null;
       const finish = (res: { ok: boolean; status: string; error?: string }, c?: MqttClient) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        if (statusWaitTimer) clearTimeout(statusWaitTimer);
         if (c) {
           try { c.end(true); } catch { /* ignore */ }
         }
@@ -568,18 +577,34 @@ class MqttCloudService {
       const client = mqtt.connect(url, {
         username: cfg.username || undefined,
         password: cfg.password || undefined,
-        clientId: `jbd-test-${Math.random().toString(16).slice(2, 10)}`,
+        clientId: `jbd-web-${Math.random().toString(16).slice(2, 10)}`,
         clean: true,
         reconnectPeriod: 0,
-        connectTimeout: 7500,
+        connectTimeout: 10000,
       });
 
       const timer = setTimeout(() => {
-        finish({ ok: false, status: 'timeout' }, client);
-      }, 8000);
+        if (brokerConnected) {
+          finish({ ok: false, status: 'offline' }, client);
+        } else {
+          finish({ ok: false, status: 'timeout' }, client);
+        }
+      }, 12000);
 
       client.on('connect', () => {
-        client.subscribe(`${prefix}/status`, { qos: 0 });
+        brokerConnected = true;
+        client.subscribe(`${prefix}/status`, { qos: 0 }, (err) => {
+          if (err) {
+            finish({ ok: false, status: 'error', error: err.message }, client);
+            return;
+          }
+          // Wait briefly for a retained hub status message; if none exists yet
+          // (e.g. pre-flash test on a new EMQX cluster), treat broker WSS as reachable.
+          if (statusWaitTimer) clearTimeout(statusWaitTimer);
+          statusWaitTimer = setTimeout(() => {
+            finish({ ok: false, status: 'offline' }, client);
+          }, 2500);
+        });
       });
 
       client.on('message', (topic, payload) => {
