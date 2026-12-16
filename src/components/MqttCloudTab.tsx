@@ -12,7 +12,15 @@ import {
   HelpCircle,
   Power,
 } from 'lucide-react';
-import { mqttCloudService, sanitizeMqttHost, sanitizeMqttPrefix } from '../lib/mqttCloudService';
+import {
+  DEFAULT_MQTT_HOST,
+  DEFAULT_MQTT_PREFIX,
+  DEFAULT_MQTT_READONLY_USER,
+  DEFAULT_MQTT_WS_PORT,
+  mqttCloudService,
+  sanitizeMqttHost,
+  sanitizeMqttPrefix,
+} from '../lib/mqttCloudService';
 import { langManager } from '../lib/i18n';
 import { MqttCloudControlPanel } from './MqttCloudControlPanel';
 
@@ -39,11 +47,11 @@ function extractBoardHttpBase(addr: string): string {
 
 export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) => {
   const [, setTick] = useState(0);
-  const [host, setHost] = useState(mqttCloudService.config.host);
-  const [wsPort, setWsPort] = useState(String(mqttCloudService.config.wsPort || 8884));
-  const [username, setUsername] = useState(mqttCloudService.config.username);
+  const [host, setHost] = useState(mqttCloudService.config.host || DEFAULT_MQTT_HOST);
+  const [wsPort, setWsPort] = useState(String(mqttCloudService.config.wsPort || DEFAULT_MQTT_WS_PORT));
+  const [username, setUsername] = useState(mqttCloudService.config.username || DEFAULT_MQTT_READONLY_USER);
   const [password, setPassword] = useState(mqttCloudService.config.password);
-  const [prefix, setPrefix] = useState(mqttCloudService.config.prefix || 'jbd/jbd-hub');
+  const [prefix, setPrefix] = useState(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
   const [showPass, setShowPass] = useState(false);
 
   const [testState, setTestState] = useState<'idle' | 'checking' | 'ok' | 'offline' | 'fail'>('idle');
@@ -73,7 +81,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
 
   const cleanHost = sanitizeMqttHost(host);
   const cleanPrefix = sanitizeMqttPrefix(prefix);
-  const portNum = Math.min(65535, Math.max(1, Number(wsPort) || 8884));
+  const portNum = Math.min(65535, Math.max(1, Number(wsPort) || DEFAULT_MQTT_WS_PORT));
 
   const persistCurrent = () => {
     mqttCloudService.saveConfig({
@@ -119,11 +127,11 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
 
   const handleClear = () => {
     mqttCloudService.clearSavedConfig();
-    setHost('');
-    setWsPort('8884');
-    setUsername('');
+    setHost(DEFAULT_MQTT_HOST);
+    setWsPort(String(DEFAULT_MQTT_WS_PORT));
+    setUsername(DEFAULT_MQTT_READONLY_USER);
     setPassword('');
-    setPrefix('jbd/jbd-hub');
+    setPrefix(DEFAULT_MQTT_PREFIX);
     setTestState('idle');
     setTestDetail('');
   };
@@ -133,7 +141,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
     const payload = JSON.stringify({
       host: cleanHost,
       port: 8883,
-      prefix: cleanPrefix || 'jbd/jbd-hub',
+      prefix: cleanPrefix || DEFAULT_MQTT_PREFIX,
     });
     const encoded = encodeURIComponent(encodeBase64Utf8(payload));
     const url = `${extractBoardHttpBase(boardIp)}/#mqtt=${encoded}`;
@@ -193,13 +201,13 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="sm:col-span-2">
             <label className="block text-xs font-semibold opacity-80 mb-1">
-              {uk ? 'Host брокера (HiveMQ Cloud)' : 'Broker Host (HiveMQ Cloud)'}
+              {uk ? 'Host брокера (EMQX Cloud)' : 'Broker Host (EMQX Cloud)'}
             </label>
             <input
               type="text"
               value={host}
               onChange={(e) => setHost(e.target.value)}
-              placeholder="xxxxxx.s1.eu.hivemq.cloud"
+              placeholder={DEFAULT_MQTT_HOST}
               className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
             />
           </div>
@@ -213,7 +221,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
               max={65535}
               value={wsPort}
               onChange={(e) => setWsPort(e.target.value)}
-              placeholder="8884"
+              placeholder={String(DEFAULT_MQTT_WS_PORT)}
               className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
             />
           </div>
@@ -228,7 +236,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="jbd-app"
+              placeholder={DEFAULT_MQTT_READONLY_USER}
               className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
             />
           </div>
@@ -264,7 +272,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             type="text"
             value={prefix}
             onChange={(e) => setPrefix(e.target.value)}
-            placeholder="jbd/jbd-hub"
+            placeholder={DEFAULT_MQTT_PREFIX}
             className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
           />
         </div>
@@ -378,19 +386,19 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           <span>{uk ? 'Як налаштувати' : 'Setup guide'}</span>
         </h3>
         <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm leading-relaxed opacity-90">
-          <li>{uk ? 'Створіть безкоштовний кластер на HiveMQ Cloud (serverless).' : 'Create a free cluster on HiveMQ Cloud (serverless).'}</li>
+          <li>{uk ? 'Створіть безкоштовний кластер на EMQX Cloud (serverless).' : 'Create a free cluster on EMQX Cloud (serverless).'}</li>
           <li>
             {uk
-              ? 'Створіть облікові записи брокера: для плати (публікація та підписка на cmd) і для додатка (лише читання).'
-              : 'Create broker credentials: one for the board (publish + subscribe to cmd) and one for the app (read-only).'}
+              ? 'Створіть облікові записи брокера: для плати (BMS-HUB — публікація та підписка на cmd) і для додатка (JBD-Viver — лише читання).'
+              : 'Create broker credentials: one for the board (BMS-HUB — publish + subscribe to cmd) and one for the app (JBD-Viver — read-only).'}
           </li>
           <li>
             {uk
-              ? 'Для віддаленого керування MOSFET / EEPROM створіть третій обліковий запис «керування» з правом публікації ЛИШЕ в <префікс>/cmd. Акаунти плати та додатка (лише читання) залиште без змін.'
-              : 'For remote MOSFET / EEPROM control, create a third "control" credential with publish-only permission on <prefix>/cmd. Keep the board and app (read-only) accounts unchanged.'}
+              ? 'Для віддаленого керування MOSFET / EEPROM створіть третій обліковий запис «керування» (JBD-ADMIN) з правом публікації ЛИШЕ в <префікс>/cmd. Акаунти плати та додатка (лише читання) залиште без змін.'
+              : 'For remote MOSFET / EEPROM control, create a third "control" credential (JBD-ADMIN) with publish-only permission on <prefix>/cmd. Keep the board and app (read-only) accounts unchanged.'}
           </li>
           <li>{uk ? 'Впишіть host, порт (8883) і облікові дані плати на сторінці плати (192.168.4.1 → «Мережа та Хмара»), увімкніть MQTT, за потреби окремі дозволи MOSFET, OTA та EEPROM.' : 'Enter host, port (8883), and board credentials on the board page (192.168.4.1 → "Мережа та Хмара"), enable MQTT, and optionally toggle separate MOSFET, OTA, and EEPROM permissions.'}</li>
-          <li>{uk ? 'Впишіть host, порт WebSocket (зазвичай 8884) і облікові дані додатка у цій вкладці, а дані акаунта «керування» вводьте вручну в блоці «Керування» (вони не зберігаються в localStorage).' : 'Enter host, WebSocket port (usually 8884), and app credentials in this tab. Enter the "control" account manually inside the Control section (never saved to localStorage).'}</li>
+          <li>{uk ? 'Впишіть host, порт WebSocket (зазвичай 8084 для EMQX Cloud) і облікові дані додатка у цій вкладці, а дані акаунта «керування» вводьте вручну в блоці «Керування» (вони не зберігаються в localStorage).' : 'Enter host, WebSocket port (8084 on EMQX Cloud), and app credentials in this tab. Enter the "control" account manually inside the Control section (never saved to localStorage).'}</li>
           <li>{uk ? 'Натисніть «Перевірити підключення» — має з’явитися статус online. Перед від’їздом перевірте оновлення прошивки на столі та автоматичний перезапуск після зникнення живлення.' : 'Click "Test connection" — hub status should show online. Before deploying remotely, verify bench OTA updates and auto-reboot after power loss.'}</li>
         </ol>
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 p-3 text-xs leading-relaxed">
@@ -410,7 +418,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
         <ul className="list-disc pl-5 space-y-1.5 text-xs sm:text-sm opacity-90">
           <li><b>{uk ? 'Не підключається до брокера:' : 'Cannot connect to broker:'}</b> {uk ? 'перевірте host без https://, логін/пароль і права (ACL) для плати.' : 'verify host without https://, credentials, and ACL permissions for the board.'}</li>
           <li><b>{uk ? 'Годинник / сертифікат TLS:' : 'Clock / TLS certificate:'}</b> {uk ? 'ESP32 перевіряє дійсність сертифіката по NTP — потрібен доступ Wi-Fi роутера в інтернет (UDP 123).' : 'ESP32 validates TLS certs via NTP — router must allow internet time sync (UDP 123).'}</li>
-          <li><b>{uk ? 'Помилка порту WebSocket:' : 'WebSocket port error:'}</b> {uk ? 'додаток працює в браузері по wss:// (для HiveMQ Cloud це порт 8884, а не 8883).' : 'the browser app uses wss:// (8884 on HiveMQ Cloud, not TCP 8883).'}</li>
+          <li><b>{uk ? 'Помилка порту WebSocket:' : 'WebSocket port error:'}</b> {uk ? 'додаток працює в браузері по wss:// (для EMQX Cloud це порт 8084, а не 8883).' : 'the browser app uses wss:// (8084 on EMQX Cloud, not TCP 8883).'}</li>
           <li><b>{uk ? 'Плата офлайн:' : 'Board offline:'}</b> {uk ? 'якщо Last Will = offline або дані старші 30 с — перевірте живлення хаба, домашній Wi-Fi та статус на екрані ST7789.' : 'if Last Will is offline or data is older than 30s, check hub power, home Wi-Fi, and ST7789 status.'}</li>
         </ul>
       </div>

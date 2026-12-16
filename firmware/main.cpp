@@ -7,6 +7,7 @@
 #include "bms.h"
 #include "espnow_mesh.h"
 #include "mqtt_cloud.h"
+#include "ble_provision.h"
 #include "display.h"
 #include "web_server.h"
 
@@ -66,6 +67,9 @@ void setup() {
   Serial.println("[Main] Крок 5: Ініціалізація веб-сервера...");
   initWebServer();
 
+  // Initialize BLE GATT Provisioning service for Onboarding Wizard
+  initBleProvisioning();
+
   // Auto-connect to saved BMS on Node
   if (deviceRole == ROLE_BMS_NODE && BMS_MAC.length() > 0 && !bmsConnected) {
     Serial.println("[Main] Спроба автоматичного підключення до BMS...");
@@ -96,6 +100,9 @@ void loop() {
 
   // MQTT Cloud & remote HTTPS OTA (ROLE_WIFI_HUB on ESP32-S3 only)
   handleMqttCloud();
+
+  // BLE GATT Onboarding Provisioning handler
+  handleBleProvisioning();
 
   // Node BLE polling & ESP-NOW telemetry broadcast
   if (deviceRole == ROLE_BMS_NODE) {

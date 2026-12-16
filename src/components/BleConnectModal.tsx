@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService, Esp32Device } from '../lib/esp32WifiService';
-import { mqttCloudService } from '../lib/mqttCloudService';
+import {
+  DEFAULT_MQTT_HOST,
+  DEFAULT_MQTT_PREFIX,
+  DEFAULT_MQTT_READONLY_USER,
+  DEFAULT_MQTT_WS_PORT,
+  mqttCloudService,
+} from '../lib/mqttCloudService';
 import {
   Bluetooth,
   Wifi,
@@ -35,11 +41,11 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
   const [isScanningWifi, setIsScanningWifi] = useState(false);
 
   // MQTT Cloud State
-  const [mqttHost, setMqttHost] = useState(mqttCloudService.config.host);
-  const [mqttPort, setMqttPort] = useState(String(mqttCloudService.config.wsPort || 8884));
-  const [mqttUser, setMqttUser] = useState(mqttCloudService.config.username);
+  const [mqttHost, setMqttHost] = useState(mqttCloudService.config.host || DEFAULT_MQTT_HOST);
+  const [mqttPort, setMqttPort] = useState(String(mqttCloudService.config.wsPort || DEFAULT_MQTT_WS_PORT));
+  const [mqttUser, setMqttUser] = useState(mqttCloudService.config.username || DEFAULT_MQTT_READONLY_USER);
   const [mqttPass, setMqttPass] = useState(mqttCloudService.config.password);
-  const [mqttPrefix, setMqttPrefix] = useState(mqttCloudService.config.prefix || 'jbd/jbd-hub');
+  const [mqttPrefix, setMqttPrefix] = useState(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
 
   useEffect(() => {
     const unsubWifi = esp32WifiService.subscribe(() => {
@@ -91,7 +97,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
     try {
       mqttCloudService.connect({
         host: mqttHost.trim(),
-        wsPort: Number(mqttPort) || 8884,
+        wsPort: Number(mqttPort) || DEFAULT_MQTT_WS_PORT,
         username: mqttUser.trim(),
         password: mqttPass,
         prefix: mqttPrefix.trim(),
@@ -298,7 +304,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                 <span>Віддалений моніторинг через Хмару (MQTT WSS)</span>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Підключення до HiveMQ Cloud або іншого MQTT-брокера по захищеному WebSocket (wss://host:8884/mqtt).
+                Підключення до EMQX Cloud або іншого MQTT-брокера по захищеному WebSocket (wss://host:{DEFAULT_MQTT_WS_PORT}/mqtt).
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
@@ -308,7 +314,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                     type="text"
                     value={mqttHost}
                     onChange={(e) => setMqttHost(e.target.value)}
-                    placeholder="xxxxxx.s1.eu.hivemq.cloud"
+                    placeholder={DEFAULT_MQTT_HOST}
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
                   />
                 </div>
@@ -318,7 +324,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                     type="number"
                     value={mqttPort}
                     onChange={(e) => setMqttPort(e.target.value)}
-                    placeholder="8884"
+                    placeholder={String(DEFAULT_MQTT_WS_PORT)}
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
                   />
                 </div>
@@ -330,7 +336,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                     type="text"
                     value={mqttUser}
                     onChange={(e) => setMqttUser(e.target.value)}
-                    placeholder="jbd-app"
+                    placeholder={DEFAULT_MQTT_READONLY_USER}
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
                   />
                 </div>
@@ -354,7 +360,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                   type="text"
                   value={mqttPrefix}
                   onChange={(e) => setMqttPrefix(e.target.value)}
-                  placeholder="jbd/jbd-hub"
+                  placeholder={DEFAULT_MQTT_PREFIX}
                   className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
                 />
               </div>

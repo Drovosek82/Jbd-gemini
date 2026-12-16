@@ -226,6 +226,10 @@ void loadMqttConfig();
 void handleMqttCloud();
 void resetMqttConnection();
 
+// ble_provision.h
+void initBleProvisioning();
+void handleBleProvisioning();
+
 // web_server.h
 void initWebServer();
 void handleRoot();

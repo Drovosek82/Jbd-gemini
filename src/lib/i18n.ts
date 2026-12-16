@@ -127,7 +127,7 @@ export const translations = {
     // About App Page
     aboutPage: {
       title: 'Про додаток JBD Smart BMS Manager',
-      subtitle: 'Веб-платформа для моніторингу JBD Smart BMS через Bluetooth (BLE), керування мережею до 10 батарей через ESP-NOW Mesh, прошивки плат ESP32-S3/C3 по USB і Wi-Fi (OTA) та віддаленого моніторингу через MQTT Cloud (HiveMQ Cloud).',
+      subtitle: 'Веб-платформа для моніторингу JBD Smart BMS через Bluetooth (BLE), керування мережею до 10 батарей через ESP-NOW Mesh, прошивки плат ESP32-S3/C3 по USB і Wi-Fi (OTA) та віддаленого моніторингу через MQTT Cloud (EMQX Cloud).',
       versionBadge: 'Версія 2.0 • Open Hardware & BLE Gateway',
       
       quickStats: {
@@ -153,7 +153,7 @@ export const translations = {
       feat3Desc: 'Інтерактивні графіки Recharts з часовою шкалою для моніторингу динаміки напруги, струму та температури з підтримкою збереження логів та експорту в CSV.',
 
       feat4Title: '4. Прошивка ESP32 по USB, Wi-Fi (OTA) та MQTT Cloud',
-      feat4Desc: 'Вбудована консоль Web Serial (USB CDC) для першого встановлення прошивки (merged.bin) прямо з браузера, завантаження app.bin для оновлення по Wi-Fi (OTA) та налаштування віддаленого моніторингу через MQTT Cloud (HiveMQ Cloud).',
+      feat4Desc: 'Вбудована консоль Web Serial (USB CDC) для першого встановлення прошивки (merged.bin) прямо з браузера, завантаження app.bin для оновлення по Wi-Fi (OTA) та налаштування віддаленого моніторингу через MQTT Cloud (EMQX Cloud).',
 
       feat5Title: '5. Підтримка ESP32-S3 та ESP32-C3',
       feat5Desc: 'Готові збірки для ESP32-S3 Super Mini (з дисплеєм ST7789 і без нього) та ESP32-C3 Super Mini (без дисплея, ролі «Вузол» та «Репітер»).',
@@ -345,7 +345,7 @@ export const translations = {
     // About App Page
     aboutPage: {
       title: 'About JBD Smart BMS Manager',
-      subtitle: 'Web platform for monitoring JBD Smart BMS over Bluetooth (BLE), managing a 10-battery ESP-NOW Mesh network, flashing ESP32-S3/C3 boards via USB or Wi-Fi (OTA), and remote monitoring via MQTT Cloud (HiveMQ Cloud).',
+      subtitle: 'Web platform for monitoring JBD Smart BMS over Bluetooth (BLE), managing a 10-battery ESP-NOW Mesh network, flashing ESP32-S3/C3 boards via USB or Wi-Fi (OTA), and remote monitoring via MQTT Cloud (EMQX Cloud).',
       versionBadge: 'Version 2.0 • Open Hardware & BLE Gateway',
 
       quickStats: {
@@ -371,7 +371,7 @@ export const translations = {
       feat3Desc: 'Timeline charts powered by Recharts for tracking voltage, current, and temperature dynamics over time, complete with log recording and CSV export capability.',
 
       feat4Title: '4. ESP32 USB Flasher, Wi-Fi OTA & MQTT Cloud',
-      feat4Desc: 'Built-in Web Serial (USB CDC) console for first-time flashing (merged.bin) directly from the browser, app.bin downloads for Wi-Fi OTA updates, and remote monitoring setup via MQTT Cloud (HiveMQ Cloud).',
+      feat4Desc: 'Built-in Web Serial (USB CDC) console for first-time flashing (merged.bin) directly from the browser, app.bin downloads for Wi-Fi OTA updates, and remote monitoring setup via MQTT Cloud (EMQX Cloud).',
 
       feat5Title: '5. ESP32-S3 and ESP32-C3 Support',
       feat5Desc: 'Ready-to-flash builds for ESP32-S3 Super Mini (with ST7789 display or headless) and ESP32-C3 Super Mini (headless, Node and Repeater roles).',

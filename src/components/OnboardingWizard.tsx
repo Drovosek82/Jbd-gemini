@@ -1,0 +1,742 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Wifi,
+  Cloud,
+  Bluetooth,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  ExternalLink,
+  RefreshCw,
+  Eye,
+  EyeOff,
+  Sparkles,
+  Usb,
+} from 'lucide-react';
+import {
+  DEFAULT_MQTT_HOST,
+  DEFAULT_MQTT_PREFIX,
+  DEFAULT_MQTT_READONLY_USER,
+  DEFAULT_MQTT_WS_PORT,
+  mqttCloudService,
+  sanitizeMqttHost,
+  sanitizeMqttPrefix,
+} from '../lib/mqttCloudService';
+import {
+  isWebBluetoothSupported,
+  provisionBoardOverBle,
+  ProvisionPayload,
+  ProvisionResult,
+} from '../lib/bleProvisioning';
+import { provisionBoardOverSerial } from '../lib/serialProvisioning';
+import { espWebFlasher, isWebSerialSupported } from '../lib/espWebFlasher';
+import { langManager } from '../lib/i18n';
+
+export type OnboardingMode = 'local' | 'mqtt';
+
+interface OnboardingWizardProps {
+  isDark: boolean;
+  flashDone: boolean;
+  onSaveBoardIp?: (ip: string) => void;
+}
+
+export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
+  isDark,
+  flashDone,
+  onSaveBoardIp,
+}) => {
+  const [, setTick] = useState(0);
+  const [mode, setMode] = useState<OnboardingMode>('local');
+
+  // Wi-Fi fields (in-memory only during onboarding)
+  const [wifiSsid, setWifiSsid] = useState('');
+  const [wifiPass, setWifiPass] = useState('');
+  const [showWifiPass, setShowWifiPass] = useState(false);
+
+  // EMQX Cloud fields (pre-filled with defaults, passwords empty!)
+  const [mqttHost, setMqttHost] = useState(mqttCloudService.config.host || DEFAULT_MQTT_HOST);
+  const [mqttWsPort, setMqttWsPort] = useState(String(mqttCloudService.config.wsPort || DEFAULT_MQTT_WS_PORT));
+  const [mqttTlsPort, setMqttTlsPort] = useState('8883');
+  const [mqttReadUser, setMqttReadUser] = useState(mqttCloudService.config.username || DEFAULT_MQTT_READONLY_USER);
+  const [mqttReadPass, setMqttReadPass] = useState('');
+  const [mqttHubUser, setMqttHubUser] = useState('BMS-HUB');
+  const [mqttHubPass, setMqttHubPass] = useState('');
+  const [mqttPrefix, setMqttPrefix] = useState(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
+  const [showHubPass, setShowHubPass] = useState(false);
+
+  // Pre-flash WSS test state
+  const [wssTest, setWssTest] = useState<'idle' | 'checking' | 'ok' | 'offline' | 'fail'>('idle');
+  const [wssTestDetail, setWssTestDetail] = useState('');
+
+  // Provisioning state (USB Web Serial first, BLE fallback)
+  const [provTransport, setProvTransport] = useState<'none' | 'usb' | 'ble'>('none');
+  const [provStage, setProvStage] = useState<
+    | 'idle'
+    | 'waiting_reboot'
+    | 'opening'
+    | 'picking'
+    | 'connecting'
+    | 'sending'
+    | 'waiting'
+    | 'done'
+    | 'error'
+  >('idle');
+  const [provResult, setProvResult] = useState<ProvisionResult | null>(null);
+  const [provError, setProvError] = useState<string | null>(null);
+  const [usbFallbackNote, setUsbFallbackNote] = useState<string | null>(null);
+  const autoPromptAttemptedRef = useRef(false);
+  const usbAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const unsub = langManager.subscribe(() => setTick((t) => t + 1));
+    return unsub;
+  }, []);
+
+  const uk = langManager.lang === 'uk';
+  const cardClass = isDark
+    ? 'bg-slate-900/80 border-slate-800 text-slate-100'
+    : 'bg-white border-slate-200 text-slate-900 shadow-sm';
+  const subtleClass = isDark
+    ? 'bg-slate-950/60 border-slate-800 text-slate-200'
+    : 'bg-slate-50 border-slate-200 text-slate-800';
+  const inputClass = isDark
+    ? 'bg-slate-950 border-slate-700 text-slate-100 placeholder-slate-500 focus:border-cyan-500'
+    : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400 focus:border-cyan-600';
+
+  const handleTestWss = async () => {
+    const cleanHost = sanitizeMqttHost(mqttHost);
+    const cleanPrefix = sanitizeMqttPrefix(mqttPrefix);
+    const portNum = Math.min(65535, Math.max(1, Number(mqttWsPort) || DEFAULT_MQTT_WS_PORT));
+
+    setWssTest('checking');
+    setWssTestDetail('');
+    const res = await mqttCloudService.testConnection({
+      host: cleanHost,
+      wsPort: portNum,
+      username: mqttReadUser.trim(),
+      password: mqttReadPass,
+      prefix: cleanPrefix,
+    });
+    if (res.ok) {
+      setWssTest('ok');
+    } else if (res.status === 'offline') {
+      // Broker connection + auth succeeded even though the hub isn't online yet!
+      setWssTest('offline');
+    } else {
+      setWssTest('fail');
+      setWssTestDetail(res.error || res.status);
+    }
+  };
+
+  const canProvision =
+    wifiSsid.trim().length > 0 &&
+    (mode === 'local' || (sanitizeMqttHost(mqttHost).length > 0 && sanitizeMqttPrefix(mqttPrefix).length > 0));
+
+  const buildProvisionPayload = (): ProvisionPayload => ({
+    cmd: 'provision',
+    wifi_ssid: wifiSsid.trim(),
+    wifi_pass: wifiPass,
+    mqtt_enable: mode === 'mqtt',
+    ...(mode === 'mqtt'
+      ? {
+          mqtt_host: sanitizeMqttHost(mqttHost),
+          mqtt_port: Math.min(65535, Math.max(1, Number(mqttTlsPort) || 8883)),
+          mqtt_user: mqttHubUser.trim() || 'BMS-HUB',
+          mqtt_pass: mqttHubPass,
+          mqtt_prefix: sanitizeMqttPrefix(mqttPrefix) || DEFAULT_MQTT_PREFIX,
+        }
+      : {}),
+  });
+
+  const handleProvisionResult = (res: ProvisionResult) => {
+    setProvResult(res);
+
+    if (res.ip) {
+      onSaveBoardIp?.(res.ip);
+    }
+
+    if (res.wifi && (mode === 'local' || res.mqtt)) {
+      setProvStage('done');
+      setUsbFallbackNote(null);
+      // Save read-only app MQTT settings if user entered them
+      if (mode === 'mqtt') {
+        mqttCloudService.saveConfig({
+          host: sanitizeMqttHost(mqttHost),
+          wsPort: Number(mqttWsPort) || DEFAULT_MQTT_WS_PORT,
+          username: mqttReadUser.trim(),
+          password: mqttReadPass,
+          prefix: sanitizeMqttPrefix(mqttPrefix),
+        });
+      }
+    } else {
+      setProvStage('error');
+      setProvError(
+        res.error ||
+          (uk
+            ? 'Плата повідомила про помилку підключення.'
+            : 'The board reported a connection error.')
+      );
+    }
+  };
+
+  const skipUsbToBle = () => {
+    if (usbAbortRef.current) {
+      usbAbortRef.current.abort();
+      usbAbortRef.current = null;
+    }
+    setProvTransport('ble');
+    setProvStage('idle');
+    setProvError(null);
+    setUsbFallbackNote(
+      uk
+        ? 'USB-крок пропущено. Натисніть «Передати налаштування по BLE» для бездротового налаштування.'
+        : 'USB step skipped. Click "Send settings via BLE" to provision wirelessly.'
+    );
+  };
+
+  const startUsbProvisioning = async (autoMode = false) => {
+    if (!canProvision) {
+      setProvError(uk ? 'Спочатку вкажіть SSID домашнього Wi-Fi.' : 'Please enter your home Wi-Fi SSID first.');
+      setProvStage('error');
+      return;
+    }
+
+    if (!isWebSerialSupported()) {
+      setUsbFallbackNote(
+        uk
+          ? 'Web Serial недоступний у цьому браузері — використайте Bluetooth (BLE).'
+          : 'Web Serial is not supported in this browser — use Bluetooth (BLE).'
+      );
+      setProvTransport('ble');
+      return;
+    }
+
+    setProvTransport('usb');
+    setProvError(null);
+    setProvResult(null);
+    setUsbFallbackNote(null);
+
+    let port: SerialPort | null = espWebFlasher.lastFlashedPort;
+    if (!port) {
+      if (autoMode) {
+        setProvTransport('ble');
+        setProvStage('idle');
+        setUsbFallbackNote(
+          uk
+            ? 'Відкритий USB-порт недоступний. Перейдіть до налаштування по Bluetooth (BLE) або натисніть «Надіслати по USB».'
+            : 'No open USB port found. Continue via Bluetooth (BLE) or click "Send via USB".'
+        );
+        return;
+      }
+      try {
+        port = await espWebFlasher.requestSerialPort();
+      } catch (e: any) {
+        setProvStage('error');
+        setProvError(e?.message || (uk ? 'Не вдалося обрати USB-порт.' : 'Failed to select USB port.'));
+        return;
+      }
+      if (!port) {
+        setProvStage('idle');
+        return;
+      }
+    }
+
+    const controller = new AbortController();
+    usbAbortRef.current = controller;
+
+    try {
+      const res = await provisionBoardOverSerial(
+        port,
+        buildProvisionPayload(),
+        (st) => setProvStage(st),
+        { rebootDelayMs: autoMode ? 2000 : 200, timeoutMs: 45000, signal: controller.signal }
+      );
+      handleProvisionResult(res);
+    } catch (e: any) {
+      if (controller.signal.aborted) {
+        return;
+      }
+      const msg = e?.message || (uk ? 'Помилка передачі конфігурації по USB.' : 'USB provisioning failed.');
+      setProvTransport('ble');
+      setProvStage('idle');
+      setUsbFallbackNote(
+        uk
+          ? `Не вдалося завершити по USB (${msg}). Ви можете повторити USB або передати налаштування через Bluetooth (BLE).`
+          : `USB provisioning did not complete (${msg}). Retry USB or continue via Bluetooth (BLE).`
+      );
+    } finally {
+      if (usbAbortRef.current === controller) {
+        usbAbortRef.current = null;
+      }
+    }
+  };
+
+  const startBleProvisioning = async () => {
+    if (!canProvision) {
+      setProvError(uk ? 'Спочатку вкажіть SSID домашнього Wi-Fi.' : 'Please enter your home Wi-Fi SSID first.');
+      setProvStage('error');
+      return;
+    }
+
+    if (usbAbortRef.current) {
+      usbAbortRef.current.abort();
+      usbAbortRef.current = null;
+    }
+
+    setProvTransport('ble');
+    setProvError(null);
+    setProvResult(null);
+
+    try {
+      const res = await provisionBoardOverBle(buildProvisionPayload(), (st) => setProvStage(st));
+      handleProvisionResult(res);
+    } catch (e: any) {
+      setProvStage('error');
+      setProvError(e?.message || (uk ? 'Помилка BLE-налаштування.' : 'BLE provisioning failed.'));
+    }
+  };
+
+  // Automatically try USB (Web Serial) provisioning first after flashing finishes; fall back to BLE if unavailable.
+  useEffect(() => {
+    if (!flashDone || autoPromptAttemptedRef.current || !canProvision) return;
+    autoPromptAttemptedRef.current = true;
+    if (isWebSerialSupported() && espWebFlasher.lastFlashedPort) {
+      startUsbProvisioning(true).catch(() => {
+        setProvTransport('ble');
+      });
+    } else if (isWebBluetoothSupported()) {
+      setProvTransport('ble');
+      setUsbFallbackNote(
+        uk
+          ? 'USB-порт недоступний після прошивки — виконуємо перехід на Bluetooth (BLE).'
+          : 'USB port unavailable after flashing — falling back to Bluetooth (BLE).'
+      );
+    }
+  }, [flashDone]);
+
+  useEffect(() => {
+    return () => {
+      if (usbAbortRef.current) {
+        usbAbortRef.current.abort();
+      }
+    };
+  }, []);
+
+  const isProvisionBusy =
+    provStage === 'waiting_reboot' ||
+    provStage === 'opening' ||
+    provStage === 'picking' ||
+    provStage === 'connecting' ||
+    provStage === 'sending' ||
+    provStage === 'waiting';
+
+  const stageLabel: Record<string, string> = {
+    waiting_reboot: uk
+      ? 'Очікування перезавантаження плати після прошивки (2 с)…'
+      : 'Waiting for board reboot after flashing (2 s)…',
+    opening: uk ? 'Відкриття USB-порту (115200 baud)…' : 'Opening USB port (115200 baud)…',
+    picking: uk ? 'Оберіть плату JBD-Setup-… у вікні Bluetooth…' : 'Select JBD-Setup-… in the Bluetooth picker…',
+    connecting: uk ? 'Підключення до плати по BLE…' : 'Connecting to board over BLE…',
+    sending:
+      provTransport === 'usb'
+        ? uk
+          ? 'Передача налаштувань Wi-Fi / MQTT по USB…'
+          : 'Sending Wi-Fi / MQTT settings over USB…'
+        : uk
+        ? 'Передача налаштувань Wi-Fi / MQTT по BLE…'
+        : 'Sending Wi-Fi / MQTT settings over BLE…',
+    waiting: uk ? 'Очікування підключення плати до мережі та IP…' : 'Waiting for board Wi-Fi / MQTT & IP…',
+  };
+
+  const successIp = provResult?.ip && provResult.wifi && (mode === 'local' || provResult.mqtt)
+    ? provResult.ip
+    : null;
+
+  return (
+    <div className="space-y-4">
+      {/* Step 0: Mode Selector & Pre-Flash Config */}
+      <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
+        <div className="flex items-center gap-2">
+          <span className="px-2.5 py-0.5 rounded-lg text-xs font-bold bg-cyan-500/15 text-cyan-500 border border-cyan-500/30">
+            {uk ? 'Майстер запуску' : 'Onboarding Wizard'}
+          </span>
+          <h2 className="text-base font-bold flex items-center gap-1.5">
+            <Sparkles className="w-4 h-4 text-cyan-400" />
+            <span>{uk ? '1. Режим роботи та налаштування мережі' : '1. Operating mode & network setup'}</span>
+          </h2>
+        </div>
+
+        {/* Mode options */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => setMode('local')}
+            className={`p-4 rounded-xl border text-left transition-all cursor-pointer space-y-1 ${
+              mode === 'local'
+                ? 'border-cyan-500 bg-cyan-500/10 ring-1 ring-cyan-500/40'
+                : subtleClass
+            }`}
+          >
+            <div className="flex items-center gap-2 font-bold text-sm">
+              <Wifi className="w-4 h-4 text-cyan-500" />
+              <span>{uk ? 'Локально' : 'Local only'}</span>
+            </div>
+            <p className="text-xs opacity-75">
+              {uk
+                ? 'Домашня Wi-Fi мережа та BLE без хмарного MQTT.'
+                : 'Home Wi-Fi and BLE without cloud MQTT.'}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMode('mqtt')}
+            className={`p-4 rounded-xl border text-left transition-all cursor-pointer space-y-1 ${
+              mode === 'mqtt'
+                ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40'
+                : subtleClass
+            }`}
+          >
+            <div className="flex items-center gap-2 font-bold text-sm">
+              <Cloud className="w-4 h-4 text-emerald-500" />
+              <span>{uk ? 'MQTT + Локально' : 'MQTT + Local'}</span>
+            </div>
+            <p className="text-xs opacity-75">
+              {uk
+                ? 'Повний режим із віддаленим доступом через EMQX Cloud.'
+                : 'Full mode with remote access via EMQX Cloud.'}
+            </p>
+          </button>
+        </div>
+
+        {/* Home Wi-Fi Form */}
+        <div className={`rounded-xl border p-4 space-y-3 ${subtleClass}`}>
+          <h3 className="text-xs font-bold uppercase tracking-wide opacity-80">
+            {uk ? 'Домашній Wi-Fi' : 'Home Wi-Fi'}
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold opacity-80 mb-1">SSID</label>
+              <input
+                type="text"
+                value={wifiSsid}
+                onChange={(e) => setWifiSsid(e.target.value)}
+                placeholder={uk ? 'Назва вашої Wi-Fi мережі' : 'Your Wi-Fi network name'}
+                className={`w-full px-3 py-2 rounded-xl border text-sm outline-none ${inputClass}`}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold opacity-80 mb-1">
+                {uk ? 'Пароль Wi-Fi' : 'Wi-Fi Password'}
+              </label>
+              <div className="relative">
+                <input
+                  type={showWifiPass ? 'text' : 'password'}
+                  value={wifiPass}
+                  onChange={(e) => setWifiPass(e.target.value)}
+                  placeholder="••••••••"
+                  className={`w-full px-3 py-2 pr-9 rounded-xl border text-sm outline-none ${inputClass}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowWifiPass((v) => !v)}
+                  className="absolute right-2.5 top-2.5 opacity-60 hover:opacity-100 cursor-pointer"
+                >
+                  {showWifiPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* EMQX Cloud Form (only in mqtt mode) */}
+        {mode === 'mqtt' && (
+          <div className={`rounded-xl border p-4 space-y-3 ${subtleClass}`}>
+            <h3 className="text-xs font-bold uppercase tracking-wide opacity-80">
+              {uk ? 'Хмара EMQX Cloud' : 'EMQX Cloud'}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold opacity-80 mb-1">Host</label>
+                <input
+                  type="text"
+                  value={mqttHost}
+                  onChange={(e) => setMqttHost(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold opacity-80 mb-1">TLS Port</label>
+                <input
+                  type="number"
+                  value={mqttTlsPort}
+                  onChange={(e) => setMqttTlsPort(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold opacity-80 mb-1">WSS Port</label>
+                <input
+                  type="number"
+                  value={mqttWsPort}
+                  onChange={(e) => setMqttWsPort(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold opacity-80 mb-1">
+                  {uk ? 'Логін хаба (для плати)' : 'Hub username (for board)'}
+                </label>
+                <input
+                  type="text"
+                  value={mqttHubUser}
+                  onChange={(e) => setMqttHubUser(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold opacity-80 mb-1">
+                  {uk ? 'Пароль хаба (BMS-HUB)' : 'Hub password (BMS-HUB)'}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showHubPass ? 'text' : 'password'}
+                    value={mqttHubPass}
+                    onChange={(e) => setMqttHubPass(e.target.value)}
+                    placeholder="••••••••"
+                    className={`w-full px-3 py-2 pr-9 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowHubPass((v) => !v)}
+                    className="absolute right-2.5 top-2 opacity-60 hover:opacity-100 cursor-pointer"
+                  >
+                    {showHubPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold opacity-80 mb-1">
+                  {uk ? 'Логін читання (браузер)' : 'Read-only user (browser)'}
+                </label>
+                <input
+                  type="text"
+                  value={mqttReadUser}
+                  onChange={(e) => setMqttReadUser(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold opacity-80 mb-1">
+                  {uk ? 'Пароль читання (для тесту WSS)' : 'Read-only password (WSS test)'}
+                </label>
+                <input
+                  type="password"
+                  value={mqttReadPass}
+                  onChange={(e) => setMqttReadPass(e.target.value)}
+                  placeholder="••••••••"
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold opacity-80 mb-1">
+                  {uk ? 'Префікс теми' : 'Topic prefix'}
+                </label>
+                <input
+                  type="text"
+                  value={mqttPrefix}
+                  onChange={(e) => setMqttPrefix(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleTestWss}
+                disabled={wssTest === 'checking' || !sanitizeMqttHost(mqttHost)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${wssTest === 'checking' ? 'animate-spin' : ''}`} />
+                <span>
+                  {wssTest === 'checking'
+                    ? (uk ? 'Перевірка WSS…' : 'Testing WSS…')
+                    : (uk ? 'Перевірити EMQX (WSS) перед прошивкою' : 'Test EMQX (WSS) before flashing')}
+                </span>
+              </button>
+              {wssTest === 'ok' && (
+                <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {uk ? 'WSS підключено, хаб online!' : 'WSS connected, hub online!'}
+                </span>
+              )}
+              {wssTest === 'offline' && (
+                <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {uk ? 'Брокер WSS доступний (хаб ще не прошитий).' : 'WSS broker reachable (hub not flashed yet).'}
+                </span>
+              )}
+              {wssTest === 'fail' && (
+                <span className="text-xs text-rose-400 font-semibold flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  {uk ? `Помилка WSS: ${wssTestDetail}` : `WSS error: ${wssTestDetail}`}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Automatic Provisioning Card: USB (Web Serial) first, BLE fallback */}
+      <div
+        className={`rounded-2xl border p-5 space-y-3 ${
+          flashDone ? 'border-emerald-500/60 bg-emerald-500/5' : cardClass
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm sm:text-base font-bold flex items-center gap-2">
+            {provTransport === 'ble' ? (
+              <Bluetooth className="w-4 h-4 text-cyan-400" />
+            ) : (
+              <Usb className="w-4 h-4 text-emerald-400" />
+            )}
+            <span>
+              {uk
+                ? 'Автоматичне налаштування плати (USB або BLE)'
+                : 'Automatic Board Provisioning (USB or BLE)'}
+            </span>
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => startUsbProvisioning(false)}
+              disabled={!canProvision || !isWebSerialSupported() || isProvisionBusy}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
+            >
+              {isProvisionBusy && provTransport === 'usb' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Usb className="w-3.5 h-3.5" />
+              )}
+              <span>{uk ? 'Надіслати по USB' : 'Send via USB'}</span>
+            </button>
+
+            {isProvisionBusy && provTransport === 'usb' && (
+              <button
+                type="button"
+                onClick={skipUsbToBle}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-500/40 hover:bg-slate-800/40 text-xs font-semibold cursor-pointer"
+              >
+                <span>{uk ? 'Пропустити → BLE' : 'Skip → BLE'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={startBleProvisioning}
+              disabled={!canProvision || !isWebBluetoothSupported() || isProvisionBusy}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
+            >
+              {isProvisionBusy && provTransport === 'ble' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Bluetooth className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {uk ? 'Передати по BLE' : 'Send via BLE'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <p className="text-xs opacity-75">
+          {uk
+            ? 'Одразу після прошивки майстер зачекає 2 с на перезавантаження і спробує автоматично надіслати конфіг через той самий USB-порт (115200 baud). Якщо порт недоступний або крок пропущено — використайте Bluetooth (BLE) та оберіть JBD-Setup-….'
+            : 'Right after flashing, the wizard waits 2 s for reboot and automatically sends the config over the same USB port (115200 baud). If unavailable or skipped, use Bluetooth (BLE) and select JBD-Setup-….'}
+        </p>
+
+        {stageLabel[provStage] && (
+          <div className="rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 p-3 text-xs flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            <span>{stageLabel[provStage]}</span>
+          </div>
+        )}
+
+        {usbFallbackNote && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 p-3 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{usbFallbackNote}</span>
+          </div>
+        )}
+
+        {provError && (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 p-3 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{provError}</span>
+          </div>
+        )}
+
+        {/* Final Success Card with clickable local IP */}
+        {successIp && (
+          <div className="rounded-2xl border border-emerald-500/60 bg-emerald-500/10 p-4 space-y-3">
+            <div className="flex items-start gap-2.5 text-emerald-400">
+              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs sm:text-sm leading-relaxed">
+                <p className="font-bold">
+                  {uk
+                    ? 'Плата успішно підключена до мережі!'
+                    : 'Board successfully connected to the network!'}
+                </p>
+                <p className="opacity-95">
+                  {uk ? (
+                    <>
+                      Плата успішно підключена до мережі! Перейдіть на локальну сторінку плати за адресою{' '}
+                      <a
+                        href={`http://${successIp}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline font-mono font-bold text-emerald-300 hover:text-white"
+                      >
+                        http://{successIp}
+                      </a>
+                      , щоб налаштувати підключення до BMS або вузлів ESP-NOW Mesh.
+                    </>
+                  ) : (
+                    <>
+                      Open the board’s local web page at{' '}
+                      <a
+                        href={`http://${successIp}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline font-mono font-bold text-emerald-300 hover:text-white"
+                      >
+                        http://{successIp}
+                      </a>{' '}
+                      to configure your BMS connection or ESP-NOW Mesh nodes.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+            <a
+              href={`http://${successIp}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>http://{successIp}</span>
+            </a>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

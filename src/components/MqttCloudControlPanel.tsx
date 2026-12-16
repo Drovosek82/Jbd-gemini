@@ -12,7 +12,7 @@ import {
   EyeOff,
   History,
 } from 'lucide-react';
-import { mqttCloudService, MqttCommandResult } from '../lib/mqttCloudService';
+import { DEFAULT_MQTT_ADMIN_USER, mqttCloudService, MqttCommandResult } from '../lib/mqttCloudService';
 import { esp32WifiService } from '../lib/esp32WifiService';
 import { langManager } from '../lib/i18n';
 
@@ -60,7 +60,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   const [, setTick] = useState(0);
 
   // Control credentials — ONLY in component/service memory (never localStorage!)
-  const [ctrlUser, setCtrlUser] = useState('');
+  const [ctrlUser, setCtrlUser] = useState(DEFAULT_MQTT_ADMIN_USER);
   const [ctrlPass, setCtrlPass] = useState('');
   const [showCtrlPass, setShowCtrlPass] = useState(false);
 
@@ -267,7 +267,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             type="text"
             value={ctrlUser}
             onChange={(e) => setCtrlUser(e.target.value)}
-            placeholder={uk ? 'Логін керування (напр. jbd-ctrl)' : 'Control username (e.g. jbd-ctrl)'}
+            placeholder={uk ? `Логін керування (напр. ${DEFAULT_MQTT_ADMIN_USER})` : `Control username (e.g. ${DEFAULT_MQTT_ADMIN_USER})`}
             autoComplete="off"
             className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
           />

@@ -1,6 +1,6 @@
 {
   "name": "JBD BMS Bluetooth Monitor",
-  "description": "Веб-додаток для моніторингу та налаштування JBD Smart BMS через Bluetooth (BLE), керування мережею до 10 батарей через ESP-NOW Mesh, прошивки плат ESP32-S3/C3 по USB і Wi-Fi (OTA) та віддаленого моніторингу через MQTT Cloud (HiveMQ Cloud).",
+  "description": "Веб-додаток для моніторингу та налаштування JBD Smart BMS через Bluetooth (BLE), керування мережею до 10 батарей через ESP-NOW Mesh, прошивки плат ESP32-S3/C3 по USB і Wi-Fi (OTA) та віддаленого моніторингу через MQTT Cloud (EMQX Cloud).",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

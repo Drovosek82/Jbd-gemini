@@ -50,13 +50,27 @@ export function sanitizeMqttPrefix(raw: string): string {
   return s;
 }
 
+const viteEnv: Record<string, string | undefined> =
+  ((import.meta as unknown as { env?: Record<string, string | undefined> }).env) || {};
+
+export const DEFAULT_MQTT_HOST =
+  viteEnv.VITE_MQTT_HOST?.trim() || 'u0964e0a.aka.eu-central-1.emqxsl.com';
+export const DEFAULT_MQTT_WS_PORT =
+  Number(viteEnv.VITE_MQTT_WS_PORT) || 8084;
+export const DEFAULT_MQTT_READONLY_USER =
+  viteEnv.VITE_MQTT_READONLY_USER?.trim() || 'JBD-Viver';
+export const DEFAULT_MQTT_ADMIN_USER =
+  viteEnv.VITE_MQTT_ADMIN_USER?.trim() || 'JBD-ADMIN';
+export const DEFAULT_MQTT_PREFIX =
+  viteEnv.VITE_MQTT_PREFIX?.trim() || 'jbd/hub1';
+
 class MqttCloudService {
   public config: MqttCloudConfig = {
-    host: '',
-    wsPort: 8884,
-    username: '',
+    host: DEFAULT_MQTT_HOST,
+    wsPort: DEFAULT_MQTT_WS_PORT,
+    username: DEFAULT_MQTT_READONLY_USER,
     password: '',
-    prefix: 'jbd/jbd-hub',
+    prefix: DEFAULT_MQTT_PREFIX,
   };
 
   public connectionState: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
@@ -84,12 +98,15 @@ class MqttCloudService {
 
   constructor() {
     try {
-      this.config.host = localStorage.getItem(LS_HOST) || '';
-      const p = Number(localStorage.getItem(LS_PORT) || '8884');
-      this.config.wsPort = p >= 1 && p <= 65535 ? p : 8884;
-      this.config.username = localStorage.getItem(LS_USER) || '';
+      const savedHost = localStorage.getItem(LS_HOST);
+      this.config.host = savedHost && savedHost.trim() ? savedHost.trim() : DEFAULT_MQTT_HOST;
+      const p = Number(localStorage.getItem(LS_PORT) || String(DEFAULT_MQTT_WS_PORT));
+      this.config.wsPort = p >= 1 && p <= 65535 ? p : DEFAULT_MQTT_WS_PORT;
+      const savedUser = localStorage.getItem(LS_USER);
+      this.config.username = savedUser && savedUser.trim() ? savedUser.trim() : DEFAULT_MQTT_READONLY_USER;
       this.config.password = localStorage.getItem(LS_PASS) || '';
-      this.config.prefix = localStorage.getItem(LS_PREFIX) || 'jbd/jbd-hub';
+      const savedPrefix = localStorage.getItem(LS_PREFIX);
+      this.config.prefix = savedPrefix && savedPrefix.trim() ? savedPrefix.trim() : DEFAULT_MQTT_PREFIX;
     } catch {
       // ignore storage errors
     }
@@ -110,7 +127,7 @@ class MqttCloudService {
       ...next,
       host: next.host !== undefined ? sanitizeMqttHost(next.host) : this.config.host,
       prefix: next.prefix !== undefined ? sanitizeMqttPrefix(next.prefix) : this.config.prefix,
-      wsPort: next.wsPort !== undefined ? (next.wsPort || 8884) : this.config.wsPort,
+      wsPort: next.wsPort !== undefined ? (next.wsPort || DEFAULT_MQTT_WS_PORT) : this.config.wsPort,
     };
     try {
       localStorage.setItem(LS_HOST, this.config.host);
@@ -127,11 +144,11 @@ class MqttCloudService {
   public clearSavedConfig() {
     this.disconnect();
     this.config = {
-      host: '',
-      wsPort: 8884,
-      username: '',
+      host: DEFAULT_MQTT_HOST,
+      wsPort: DEFAULT_MQTT_WS_PORT,
+      username: DEFAULT_MQTT_READONLY_USER,
       password: '',
-      prefix: 'jbd/jbd-hub',
+      prefix: DEFAULT_MQTT_PREFIX,
     };
     try {
       localStorage.removeItem(LS_HOST);
@@ -155,7 +172,7 @@ class MqttCloudService {
   }
 
   private buildUrl(cfg: MqttCloudConfig): string {
-    return `wss://${sanitizeMqttHost(cfg.host)}:${cfg.wsPort || 8884}/mqtt`;
+    return `wss://${sanitizeMqttHost(cfg.host)}:${cfg.wsPort || DEFAULT_MQTT_WS_PORT}/mqtt`;
   }
 
   public connect(overrideCfg?: MqttCloudConfig) {

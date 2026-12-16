@@ -106,6 +106,7 @@ class EspWebFlasherService {
   };
 
   public logs: string[] = [];
+  public lastFlashedPort: SerialPort | null = null;
   private listeners: Set<() => void> = new Set();
   private isBusy = false;
 
@@ -523,6 +524,7 @@ class EspWebFlasherService {
         this.appendLog('[ESPLoader] USB-порт переініціалізовано після перезавантаження плати.');
       }
 
+      this.lastFlashedPort = port;
       this.state.status = 'done';
       this.appendLog('[OK] ✅ Прошивку успішно завершено! Можна переходити до Кроку 3.');
       this.notify();

@@ -1,4 +1,4 @@
-// mqtt_cloud.h — MQTT over TLS (HiveMQ Cloud / ISRG Root X1) + Remote HTTPS OTA for ROLE_WIFI_HUB (ESP32-S3)
+// mqtt_cloud.h — MQTT over TLS (EMQX Cloud / DigiCert Global Root G2 + ISRG Root X1) + Remote HTTPS OTA for ROLE_WIFI_HUB (ESP32-S3)
 #pragma once
 
 #include "GLOBAL_STATE.h"
@@ -11,13 +11,19 @@
 #define FW_APP_BIN_NAME "jbd_bms_esp32s3.app.bin"
 #endif
 
+// ─── Default EMQX Cloud Settings (used when NVS is empty) ──
+static const char* DEFAULT_MQTT_HOST   = "u0964e0a.aka.eu-central-1.emqxsl.com";
+static const uint16_t DEFAULT_MQTT_PORT = 8883;
+static const char* DEFAULT_MQTT_USER   = "BMS-HUB";
+static const char* DEFAULT_MQTT_PREFIX = "jbd/hub1";
+
 // ─── MQTT & Remote OTA Config (inline state) ──────────────
 inline bool mqttEnabled = false;
-inline String mqttHost = "";
-inline uint16_t mqttPort = 8883;
-inline String mqttUser = "";
+inline String mqttHost = DEFAULT_MQTT_HOST;
+inline uint16_t mqttPort = DEFAULT_MQTT_PORT;
+inline String mqttUser = DEFAULT_MQTT_USER;
 inline String mqttPass = "";
-inline String mqttPrefix = "";
+inline String mqttPrefix = DEFAULT_MQTT_PREFIX;
 inline bool mqttAllowMosfet = false;
 inline bool mqttAllowOta = false;
 inline bool mqttAllowEeprom = false;
@@ -30,31 +36,34 @@ inline bool mqttOtaRequested = false;
 inline bool mqttNtpStarted = false;
 
 inline String defaultMqttPrefix() {
-  uint32_t chip = (uint32_t)(ESP.getEfuseMac() & 0xFFFFFF);
-  char buf[32];
-  snprintf(buf, sizeof(buf), "jbd/hub-%06x", (unsigned int)chip);
-  return String(buf);
+  return String(DEFAULT_MQTT_PREFIX);
 }
 
 inline void loadMqttConfig() {
   Preferences p;
   p.begin("mqtt_cfg", true);
   mqttEnabled     = p.getBool("enabled", false);
-  mqttHost        = p.getString("host", "");
-  mqttPort        = p.getUShort("port", 8883);
-  mqttUser        = p.getString("user", "");
+  mqttHost        = p.getString("host", DEFAULT_MQTT_HOST);
+  mqttPort        = p.getUShort("port", DEFAULT_MQTT_PORT);
+  mqttUser        = p.getString("user", DEFAULT_MQTT_USER);
   mqttPass        = p.getString("pass", "");
-  mqttPrefix      = p.getString("prefix", "");
+  mqttPrefix      = p.getString("prefix", DEFAULT_MQTT_PREFIX);
   mqttAllowMosfet = p.getBool("allow_mos", false);
   mqttAllowOta    = p.getBool("allow_ota", false);
   mqttAllowEeprom = p.getBool("allow_eep", false);
   p.end();
 
+  if (mqttHost.length() == 0) {
+    mqttHost = DEFAULT_MQTT_HOST;
+  }
+  if (mqttUser.length() == 0) {
+    mqttUser = DEFAULT_MQTT_USER;
+  }
   if (mqttPrefix.length() == 0) {
     mqttPrefix = defaultMqttPrefix();
   }
   if (mqttPort == 0) {
-    mqttPort = 8883;
+    mqttPort = DEFAULT_MQTT_PORT;
   }
 }
 
@@ -113,7 +122,7 @@ inline bool saveMqttConfig(
 #include <time.h>
 
 // ─── Embedded Root CA Certificates (NO setInsecure!) ──────
-// ISRG Root X1 (Let's Encrypt / HiveMQ Cloud) + DigiCert Global Root G2 (GitHub Releases / objects.githubusercontent.com)
+// ISRG Root X1 (Let's Encrypt) + DigiCert Global Root G2 (EMQX Cloud Serverless / GitHub Releases / objects.githubusercontent.com)
 static const char MQTT_AND_GITHUB_ROOT_CAS[] PROGMEM = R"EOF(
 -----BEGIN CERTIFICATE-----
 MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw

@@ -41,6 +41,7 @@ import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
 import { MqttCloudTab } from './MqttCloudTab';
+import { OnboardingWizard } from './OnboardingWizard';
 
 type FlasherTab = 'usb' | 'wifi' | 'cloud';
 
@@ -639,6 +640,13 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
               <p className="opacity-90">{t.usbWarningReset}</p>
             </div>
           </div>
+
+          {/* Onboarding Wizard (mode selector + pre-flash WSS check + BLE auto-provisioning) */}
+          <OnboardingWizard
+            isDark={isDark}
+            flashDone={flashState.status === 'done'}
+            onSaveBoardIp={(ip) => setBoardIp(ip)}
+          />
 
           {/* Step 1: Connect board via USB */}
           <div className={`rounded-2xl border p-5 space-y-2.5 ${cardClass}`}>
