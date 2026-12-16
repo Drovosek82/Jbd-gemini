@@ -143,7 +143,7 @@ inline int bmsCount = 0;
 inline bool isScanning = false;
 
 // BLE fragment buffer for JBD/Xiaoxiang BMS
-inline uint8_t bleRxBuffer[64];
+inline uint8_t bleRxBuffer[128];
 inline uint8_t bleRxLen = 0;
 
 // Mutex for protecting BMS & Mesh data access
@@ -228,6 +228,7 @@ void resetMqttConnection();
 
 // ble_provision.h
 void initBleProvisioning();
+void stopBleProvisioning();
 void handleBleProvisioning();
 
 // web_server.h

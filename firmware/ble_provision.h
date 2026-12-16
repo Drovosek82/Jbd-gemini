@@ -13,6 +13,7 @@
 inline BLEServer* provServer = nullptr;
 inline BLECharacteristic* provTxChar = nullptr;
 inline bool provBleInitialized = false;
+inline bool provBleActive = false;
 inline bool provPending = false;
 inline String provRxBuffer = "";
 inline String provPendingPayload = "";
@@ -42,6 +43,10 @@ class ProvServerCallbacks : public BLEServerCallbacks {
     Serial.println("[BLE-Prov] Client connected");
   }
   void onDisconnect(BLEServer* s) override {
+    if (!provBleActive) {
+      Serial.println("[BLE-Prov] Client disconnected (provisioning stopped, not restarting advertising)");
+      return;
+    }
     Serial.println("[BLE-Prov] Client disconnected, restarting advertising");
     delay(100);
     BLEDevice::startAdvertising();
@@ -114,7 +119,20 @@ inline void initBleProvisioning() {
   BLEDevice::startAdvertising();
 
   provBleInitialized = true;
+  provBleActive = true;
   Serial.println("[BLE-Prov] Provisioning GATT service started");
+}
+
+inline void stopBleProvisioning() {
+  if (!provBleActive && !provBleInitialized) return;
+  provBleActive = false;
+  if (BLEDevice::getInitialized()) {
+    BLEAdvertising* adv = BLEDevice::getAdvertising();
+    if (adv != nullptr) {
+      adv->stop();
+    }
+  }
+  Serial.println("[BLE-Prov] Advertising stopped — BLE radio freed for JBD BMS polling");
 }
 
 inline void provPollSerial() {
@@ -214,6 +232,8 @@ inline void handleBleProvisioning() {
   // Local-only mode: done!
   if (!enableMqtt) {
     provSendResult(true, true, ipStr, false, "");
+    delay(150);
+    stopBleProvisioning();
     return;
   }
 
@@ -278,5 +298,7 @@ inline void handleBleProvisioning() {
   // Publish fresh state & online status immediately
   mqttPublishState();
   provSendResult(true, true, ipStr, true, "");
+  delay(150);
+  stopBleProvisioning();
 #endif
 }

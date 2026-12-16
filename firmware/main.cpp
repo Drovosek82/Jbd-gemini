@@ -31,9 +31,9 @@ void setup() {
     Serial.println("[Main] Помилка створення мутексу!");
   }
 
-  // Only ROLE_BMS_NODE uses BLE to talk directly to a JBD BMS
-  if (deviceRole == ROLE_BMS_NODE) {
-    Serial.println("[Main] Крок 1: Ініціалізація BLE (ROLE_BMS_NODE)...");
+  // Both ROLE_BMS_NODE and ROLE_WIFI_HUB can poll a locally paired JBD BMS over BLE
+  if (deviceRole == ROLE_BMS_NODE || deviceRole == ROLE_WIFI_HUB) {
+    Serial.printf("[Main] Крок 1: Ініціалізація BLE BMS (Role=%d)...\n", deviceRole);
     initBMS();
   } else {
     resetBMSData();
@@ -67,11 +67,17 @@ void setup() {
   Serial.println("[Main] Крок 5: Ініціалізація веб-сервера...");
   initWebServer();
 
-  // Initialize BLE GATT Provisioning service for Onboarding Wizard
-  initBleProvisioning();
+  // Start BLE GATT Provisioning only when Wi-Fi is not yet configured
+  // (USB Serial provisioning always stays active inside handleBleProvisioning)
+  if (!wifiConfigured || wifiSSID.length() == 0) {
+    initBleProvisioning();
+  } else {
+    Serial.println("[Main] Wi-Fi вже налаштовано — BLE-сервер налаштування вимкнено (радіо вільне для BMS)");
+  }
 
-  // Auto-connect to saved BMS on Node
-  if (deviceRole == ROLE_BMS_NODE && BMS_MAC.length() > 0 && !bmsConnected) {
+  // Auto-connect to saved BMS on Node or Hub
+  if ((deviceRole == ROLE_BMS_NODE || deviceRole == ROLE_WIFI_HUB) &&
+      BMS_MAC.length() > 0 && !bmsConnected) {
     Serial.println("[Main] Спроба автоматичного підключення до BMS...");
     if (connectToBMS(BMS_MAC, BMS_NAME)) {
       Serial.println("[Main] Автоматично підключено до BMS");
@@ -79,6 +85,43 @@ void setup() {
   }
 
   Serial.println("[Main] Запуск завершено!");
+}
+
+static void syncLocalBmsToHubSlot0() {
+#ifndef BOARD_C3
+  if (deviceRole != ROLE_WIFI_HUB || hubNodes == nullptr) return;
+  if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+    return;
+  }
+  HubNodeState& st = hubNodes[0];
+  st.nodeId = 1;
+  String label = (BMS_NAME.length() > 0) ? BMS_NAME : (nodeName.length() > 0 ? nodeName : String("Battery-1"));
+  strncpy(st.name, label.c_str(), sizeof(st.name) - 1);
+  st.name[sizeof(st.name) - 1] = '\0';
+  strncpy(st.prodDate, bmsData.productionDate.c_str(), sizeof(st.prodDate) - 1);
+  st.prodDate[sizeof(st.prodDate) - 1] = '\0';
+  st.bmsConnected = bmsConnected;
+  if (bmsConnected && bmsData.totalVoltage > 0.1f) {
+    st.hasData = true;
+    st.lastSeenMs = millis();
+  }
+  st.totalVoltage = bmsData.totalVoltage;
+  st.current = bmsData.current;
+  st.capacityRemaining = bmsData.capacityRemaining;
+  st.capacityTotal = bmsData.capacityTotal;
+  st.cycleCount = bmsData.cycleCount;
+  st.soc = bmsData.soc;
+  st.cellCount = bmsData.cellCount;
+  memcpy(st.cellVoltages, bmsData.cellVoltages, sizeof(st.cellVoltages));
+  memcpy(st.temperatures, bmsData.temperatures, sizeof(st.temperatures));
+  st.balanceStatus = bmsData.balanceStatus;
+  st.balanceStatusHigh = bmsData.balanceStatusHigh;
+  st.protectionStatus = bmsData.protectionStatus;
+  st.fetStatus = bmsData.fetStatus;
+  st.softwareVersion = bmsData.softwareVersion;
+  st.tempSensorCount = bmsData.tempSensorCount;
+  if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
+#endif
 }
 
 void loop() {
@@ -101,16 +144,29 @@ void loop() {
   // MQTT Cloud & remote HTTPS OTA (ROLE_WIFI_HUB on ESP32-S3 only)
   handleMqttCloud();
 
-  // BLE GATT Onboarding Provisioning handler
+  // BLE GATT / USB Serial Onboarding Provisioning handler
   handleBleProvisioning();
 
-  // Node BLE polling & ESP-NOW telemetry broadcast
-  if (deviceRole == ROLE_BMS_NODE) {
+  // Stop BLE provisioning advertising once Wi-Fi STA is active
+  if (wifiConnected && provBleActive) {
+    stopBleProvisioning();
+  }
+
+  // Local JBD BMS polling (Node broadcasts via ESP-NOW; Hub mirrors into slot N1)
+  if (deviceRole == ROLE_BMS_NODE || deviceRole == ROLE_WIFI_HUB) {
     if (millis() - lastBMSUpdate > BMS_UPDATE_INTERVAL) {
       if (bmsConnected && autoPolling) {
-        updateBMSData();
+        if (updateBMSData()) {
+          if (deviceRole == ROLE_WIFI_HUB) {
+            syncLocalBmsToHubSlot0();
+          }
+        }
+      } else if (deviceRole == ROLE_WIFI_HUB && !bmsConnected && hubNodes != nullptr) {
+        hubNodes[0].bmsConnected = false;
       }
-      meshBroadcastTelemetry();
+      if (deviceRole == ROLE_BMS_NODE) {
+        meshBroadcastTelemetry();
+      }
       lastBMSUpdate = millis();
     }
 
@@ -119,6 +175,7 @@ void loop() {
     if (BMS_MAC.length() > 0 && !bmsConnected &&
         millis() - lastBMSReconnect > 25000) {
       lastBMSReconnect = millis();
+      Serial.printf("[Main] Автоперепідключення до BMS %s...\n", BMS_MAC.c_str());
       if (connectToBMS(BMS_MAC, BMS_NAME)) {
         Serial.println("[Main] Автоматично перепідключено до BMS");
       }

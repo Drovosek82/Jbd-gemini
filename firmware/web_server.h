@@ -493,7 +493,7 @@ inline void handleControl() {
 inline void handleScan() {
   markWebActivity();
   sendCorsHeaders();
-  if (deviceRole != ROLE_BMS_NODE) {
+  if (deviceRole != ROLE_BMS_NODE && deviceRole != ROLE_WIFI_HUB) {
     server.send(200, "application/json", "{\"devices\":[]}");
     return;
   }
@@ -543,7 +543,7 @@ inline void handleConnect() {
   markWebActivity();
   sendCorsHeaders();
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
-  if (deviceRole != ROLE_BMS_NODE) {
+  if (deviceRole != ROLE_BMS_NODE && deviceRole != ROLE_WIFI_HUB) {
     server.send(400, "application/json", "{\"status\":\"not_a_node\"}");
     return;
   }
@@ -579,7 +579,7 @@ inline void handleConnect() {
 inline void handleDisconnect() {
   markWebActivity();
   sendCorsHeaders();
-  if (deviceRole == ROLE_BMS_NODE) disconnectBMS();
+  if (deviceRole == ROLE_BMS_NODE || deviceRole == ROLE_WIFI_HUB) disconnectBMS();
   server.send(200, "application/json", "{\"status\":\"disconnected\"}");
 }
 
