@@ -1,48 +1,61 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { esp32WifiService, MeshNodeInfo } from '../lib/esp32WifiService';
-import { mqttCloudService } from '../lib/mqttCloudService';
 import { bleManager } from '../lib/bleManager';
+import { langManager, translations } from '../lib/i18n';
+import { useEnergySource } from '../lib/useEnergySource';
+import { SourceBadge } from './SourceBadge';
+import { EnergyFlow } from './EnergyFlow';
+import { BatteryIcon } from './BatteryIcon';
+import { PowerChart } from './PowerChart';
 import {
-  Layers,
   Zap,
-  Battery,
   Activity,
-  CheckCircle2,
-  Clock,
+  Thermometer,
+  AlertTriangle,
+  BatteryCharging,
+  Power,
   RefreshCw,
-  Server,
-  ArrowUpRight,
-  ArrowDownRight,
-  ChevronRight,
-  Cpu,
-  Wifi,
-  Radio,
-  Share2,
+  ShieldAlert,
 } from 'lucide-react';
 
 interface FleetDashboardProps {
   onSelectBms: (deviceName: string) => void;
+  onOpenConnectModal?: () => void;
 }
 
-export const FleetDashboard: React.FC<FleetDashboardProps> = ({ onSelectBms }) => {
-  const [, setTick] = useState(0);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [filterState, setFilterState] = useState<'all' | 'online' | 'offline'>('all');
+export const FleetDashboard: React.FC<FleetDashboardProps> = ({
+  onSelectBms,
+  onOpenConnectModal,
+}) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const lang = langManager.lang;
+  const t = translations[lang].fleetHome;
 
-  useEffect(() => {
-    const unsub = esp32WifiService.subscribe(() => setTick((t) => t + 1));
-    return unsub;
-  }, []);
+  const {
+    sourceKind,
+    nodes,
+    activeBatteryCount,
+    selectedNodeId,
+    selectedNode,
+    secondsAgo,
+    avgVoltage,
+    totalCurrentA,
+    totalPowerW,
+    aggSoc,
+    maxTempC,
+    totalRemainingAh,
+    totalCapacityAh,
+    warnings,
+    powerSeries,
+    mosfet,
+    refreshNow,
+  } = useEnergySource();
 
-  const nodes = esp32WifiService.nodesList;
-  const isConnected = esp32WifiService.isConnected();
-  const selectedNodeId = esp32WifiService.selectedNodeId;
+  const isOffline = sourceKind === 'offline' || sourceKind === 'mqtt_offline';
 
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
-    await esp32WifiService.fetchNodes();
-    await esp32WifiService.fetchActiveNodeTelemetry();
+    await refreshNow();
     setIsRefreshing(false);
   };
 
@@ -51,359 +64,397 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({ onSelectBms }) =
     onSelectBms(node.name);
   };
 
-  // Aggregated Stats
-  const onlineNodes = nodes.filter((n) => n.online);
-  const onlineCount = onlineNodes.length;
-  const totalPowerW = nodes.reduce((sum, n) => sum + (n.online ? n.power || 0 : 0), 0);
-  const totalPowerKw = (totalPowerW / 1000).toFixed(2);
-  const totalCurrentA = nodes.reduce((sum, n) => sum + (n.online ? n.current || 0 : 0), 0);
-  const isFleetCharging = totalCurrentA > 0.5;
-  const isFleetDischarging = totalCurrentA < -0.5;
-  const avgSoc = onlineCount > 0 ? Math.round(onlineNodes.reduce((sum, n) => sum + (n.soc || 0), 0) / onlineCount) : 0;
-  const totalRemainingAh = nodes.reduce((sum, n) => sum + (n.online ? n.capacityRemaining || 0 : 0), 0);
-  const totalNominalAh = nodes.reduce((sum, n) => sum + (n.capacityTotal || 100), 0);
+  const handleToggleCharge = async () => {
+    if (!mosfet.canControl || mosfet.busy) return;
+    const nextChg = !mosfet.chargeEnabled;
+    const msg = nextChg ? t.controls.confirmChargeOn : t.controls.confirmChargeOff;
+    if (!window.confirm(msg)) return;
+    await mosfet.applyMosfet(nextChg, mosfet.dischargeEnabled);
+  };
 
-  const filteredNodes = nodes.filter((node) => {
-    const matchesSearch =
-      node.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      `нода ${node.id}`.includes(searchTerm.toLowerCase()) ||
-      `#${node.id}`.includes(searchTerm.toLowerCase());
-    if (!matchesSearch) return false;
-    if (filterState === 'online') return node.online;
-    if (filterState === 'offline') return !node.online;
-    return true;
-  });
+  const handleToggleDischarge = async () => {
+    if (!mosfet.canControl || mosfet.busy) return;
+    const nextDsg = !mosfet.dischargeEnabled;
+    const msg = nextDsg ? t.controls.confirmDischargeOn : t.controls.confirmDischargeOff;
+    if (!window.confirm(msg)) return;
+    await mosfet.applyMosfet(mosfet.chargeEnabled, nextDsg);
+  };
+
+  const batCountWord =
+    activeBatteryCount === 1 ? t.batterySingle : t.batteriesCount;
+  const subtitleText =
+    secondsAgo !== null
+      ? `${activeBatteryCount} ${batCountWord} · ${t.updatedAgo} ${secondsAgo} ${t.secAgo}`
+      : `${activeBatteryCount} ${batCountWord} · ${t.waitingData}`;
+
+  const currentDirectionLabel = isOffline
+    ? '—'
+    : totalCurrentA > 0.3
+    ? t.metrics.charging
+    : totalCurrentA < -0.3
+    ? t.metrics.discharging
+    : t.metrics.idle;
+
+  const warningParts: string[] = [];
+  if (warnings.offlineCount > 0) {
+    warningParts.push(
+      `${t.warnings.offlineNodes}: ${warnings.offlineIds.map((id) => `#${id}`).join(', ')}`
+    );
+  }
+  if (warnings.highTempC !== null) {
+    warningParts.push(`${t.warnings.highTemp}: ${warnings.highTempC.toFixed(1)} °C`);
+  }
+  if (warnings.activeProtections.length > 0) {
+    warningParts.push(`${t.warnings.protectionActive}: ${warnings.activeProtections.join(', ')}`);
+  }
+
+  const tempWarnThreshold = bleManager.thresholds?.tempHigh ?? 45;
 
   return (
-    <div className="space-y-6">
-      {/* Top Banner & Control */}
-      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center space-x-3">
-          <div className="p-3 rounded-xl bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">
-            <Layers className="w-6 h-6" />
+    <div className="space-y-4 sm:space-y-5">
+      {/* 1. HEADER: Logo + «JBD BMS», «N батарей · оновлено X с тому», SourceBadge */}
+      <header className="jbd-card rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 shadow-lg flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border"
+            style={{
+              backgroundColor: 'rgba(34, 211, 238, 0.12)',
+              borderColor: 'rgba(34, 211, 238, 0.35)',
+              color: 'var(--accent-cyan)',
+            }}
+          >
+            <Zap className="w-5 h-5" />
           </div>
-          <div>
-            <div className="flex items-center space-x-2">
-              <h2 className="text-lg font-bold text-white tracking-tight">
-                Розподілена Мережа 10 Батарей (ESP-NOW + Wi-Fi Хаб)
-              </h2>
-              <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 font-mono font-bold border border-cyan-500/30">
-                10 Nodes Mesh
-              </span>
-            </div>
-            <p className="text-xs text-slate-400 mt-1 flex items-center space-x-2">
-              <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>
-                Хаб ESP32-S3 • Канал: {esp32WifiService.hubChannel} •{' '}
-                {mqttCloudService.connectionState === 'connected'
-                  ? (mqttCloudService.isHubOnline ? 'Хмара: підключено' : 'Хмара: офлайн')
-                  : 'Локальний Wi-Fi (HTTP)'}
-                {mqttCloudService.fwVersion ? ` • FW: ${mqttCloudService.fwVersion}` : ''}
-              </span>
+          <div className="min-w-0">
+            <h2
+              className="text-base sm:text-lg font-extrabold tracking-tight leading-tight truncate"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {t.title}
+            </h2>
+            <p
+              className="text-xs tabular-nums truncate mt-0.5"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              {subtitleText}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {mqttCloudService.connectionState === 'connected' && (
+        <div className="flex items-center gap-2 shrink-0">
+          <SourceBadge kind={sourceKind} onClick={onOpenConnectModal} />
+          {sourceKind === 'wifi' && (
             <button
-              onClick={() => {
-                if (!mqttCloudService.allowOta) return;
-                if (window.confirm('Оновити прошивку хаба? Хаб перезавантажиться.')) {
-                  mqttCloudService.publishOtaUpdate();
-                }
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={isRefreshing}
+              aria-label={t.flow.refreshBtn}
+              className="p-2 rounded-xl border transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-50"
+              style={{
+                backgroundColor: 'var(--bg-card-alt)',
+                borderColor: 'var(--border-card)',
+                color: 'var(--text-primary)',
               }}
-              disabled={!mqttCloudService.allowOta}
-              title={
-                mqttCloudService.allowOta
-                  ? 'Надіслати команду {"ota":"update"} хабу'
-                  : 'Увімкніть дозвіл віддаленого оновлення у налаштуваннях хаба'
-              }
-              className="px-3 py-2 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 disabled:opacity-40 disabled:cursor-not-allowed text-amber-300 border border-amber-500/40 text-xs font-semibold flex items-center space-x-2 transition-all cursor-pointer"
             >
-              <span>Оновити прошивку хаба</span>
+              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
             </button>
           )}
-          <button
-            onClick={handleManualRefresh}
-            disabled={isRefreshing}
-            className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center space-x-2 transition-all cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-cyan-400' : ''}`} />
-            <span>Оновити мережу</span>
-          </button>
         </div>
-      </div>
+      </header>
 
-      {/* Aggregated Fleet Metrics Grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Power */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-lg flex items-center justify-between">
-          <div>
-            <span className="text-xs text-slate-400 font-medium">Сумарна Потужність</span>
-            <div className="flex items-baseline space-x-1.5 mt-1">
-              <span className="text-2xl font-black font-mono tracking-tight text-white">
-                {Math.abs(Number(totalPowerKw))}
-              </span>
-              <span className="text-xs text-slate-400 font-bold">кВт</span>
-            </div>
-            <div className="flex items-center space-x-1 mt-1 text-[11px] font-medium">
-              {isFleetCharging ? (
-                <span className="text-emerald-400 flex items-center">
-                  <ArrowUpRight className="w-3 h-3 mr-0.5" /> Зарядка всієї мережі ({totalCurrentA.toFixed(1)} A)
-                </span>
-              ) : isFleetDischarging ? (
-                <span className="text-amber-400 flex items-center">
-                  <ArrowDownRight className="w-3 h-3 mr-0.5" /> Розрядка ({Math.abs(totalCurrentA).toFixed(1)} A)
-                </span>
-              ) : (
-                <span className="text-slate-400">Струм у спокої (0.0 A)</span>
-              )}
-            </div>
-          </div>
-          <div className="p-3 bg-cyan-500/10 text-cyan-400 rounded-xl border border-cyan-500/20">
-            <Zap className="w-6 h-6" />
-          </div>
-        </div>
-
-        {/* Online Fleet Ratio */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-lg flex items-center justify-between">
-          <div>
-            <span className="text-xs text-slate-400 font-medium">Батареї на зв'язку</span>
-            <div className="flex items-baseline space-x-1.5 mt-1">
-              <span className="text-2xl font-black font-mono tracking-tight text-emerald-400">
-                {onlineCount}
-              </span>
-              <span className="text-xs text-slate-400 font-bold">/ 10 активні</span>
-            </div>
-            <div className="text-[11px] text-slate-400 mt-1">
-              {10 - onlineCount > 0 ? `${10 - onlineCount} очікують підключення` : 'Всі вузли активні'}
-            </div>
-          </div>
-          <div className="p-3 bg-emerald-500/10 text-emerald-400 rounded-xl border border-emerald-500/20">
-            <Server className="w-6 h-6" />
-          </div>
-        </div>
-
-        {/* Average SoC */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-lg flex items-center justify-between">
-          <div>
-            <span className="text-xs text-slate-400 font-medium">Середній заряд (SoC)</span>
-            <div className="flex items-baseline space-x-1.5 mt-1">
-              <span className="text-2xl font-black font-mono tracking-tight text-white">{avgSoc}</span>
-              <span className="text-xs text-slate-400 font-bold">%</span>
-            </div>
-            <div className="w-24 bg-slate-800 h-1.5 rounded-full overflow-hidden mt-2">
-              <div
-                className="bg-gradient-to-r from-emerald-500 to-cyan-400 h-full rounded-full transition-all duration-500"
-                style={{ width: `${avgSoc}%` }}
-              />
-            </div>
-          </div>
-          <div className="p-3 bg-blue-500/10 text-blue-400 rounded-xl border border-blue-500/20">
-            <Battery className="w-6 h-6" />
-          </div>
-        </div>
-
-        {/* Total Energy Capacity */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-lg flex items-center justify-between">
-          <div>
-            <span className="text-xs text-slate-400 font-medium">Сумарна Ємність</span>
-            <div className="flex items-baseline space-x-1.5 mt-1">
-              <span className="text-2xl font-black font-mono tracking-tight text-white">
-                {Math.round(totalRemainingAh)}
-              </span>
-              <span className="text-xs text-slate-400 font-bold">/ {totalNominalAh} Ah</span>
-            </div>
-            <div className="text-[11px] text-slate-400 mt-1">
-              Запасення: ~{((totalRemainingAh * 51.2) / 1000).toFixed(1)} кВт·год
-            </div>
-          </div>
-          <div className="p-3 bg-purple-500/10 text-purple-400 rounded-xl border border-purple-500/20">
-            <Activity className="w-6 h-6" />
-          </div>
-        </div>
-      </div>
-
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-slate-900/60 p-3 rounded-2xl border border-slate-800">
-        <div className="flex items-center space-x-2">
-          <button
-            onClick={() => setFilterState('all')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-              filterState === 'all'
-                ? 'bg-cyan-600 text-white shadow'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-            }`}
-          >
-            Всі (10)
-          </button>
-          <button
-            onClick={() => setFilterState('online')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-              filterState === 'online'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-            }`}
-          >
-            Онлайн ({onlineCount})
-          </button>
-          <button
-            onClick={() => setFilterState('offline')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-              filterState === 'offline'
-                ? 'bg-slate-700 text-white shadow'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-            }`}
-          >
-            Офлайн ({10 - onlineCount})
-          </button>
-        </div>
-
-        <div className="relative">
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Пошук за назвою або #ноди..."
-            className="w-full sm:w-64 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+      {/* Responsive 2-column layout on >=768px (md:) */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-5 items-start">
+        {/* LEFT COLUMN (md: 7 cols): EnergyFlow + 3 Metric Tiles + Warning Banner + Battery Bank */}
+        <div className="md:col-span-7 space-y-4 sm:space-y-5">
+          {/* 2. ENERGY FLOW DIAGRAM */}
+          <EnergyFlow
+            soc={aggSoc}
+            totalPowerW={totalPowerW}
+            totalCurrentA={totalCurrentA}
+            remainingAh={totalRemainingAh}
+            nominalAh={totalCapacityAh}
+            isOffline={isOffline}
           />
-        </div>
-      </div>
 
-      {/* 10-Battery Mesh Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-        {filteredNodes.map((node) => {
-          const isSelected = selectedNodeId === node.id;
-          const isOnline = node.online;
+          {/* 3. THREE METRIC TILES: Voltage, Current, Max Temperature */}
+          <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
+            {/* Voltage */}
+            <div className="jbd-card rounded-2xl p-3 sm:p-4 shadow-md min-w-0">
+              <div className="flex items-center justify-between gap-1 mb-1.5">
+                <span
+                  className="text-[11px] sm:text-xs font-medium truncate"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t.metrics.voltage}
+                </span>
+                <Zap className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-cyan)' }} />
+              </div>
+              <div
+                className="text-lg sm:text-2xl font-extrabold tabular-nums truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {isOffline || avgVoltage <= 0 ? '—' : `${avgVoltage.toFixed(1)} В`}
+              </div>
+            </div>
 
-          return (
+            {/* Current */}
+            <div className="jbd-card rounded-2xl p-3 sm:p-4 shadow-md min-w-0">
+              <div className="flex items-center justify-between gap-1 mb-1.5">
+                <span
+                  className="text-[11px] sm:text-xs font-medium truncate"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t.metrics.current}
+                </span>
+                <Activity
+                  className="w-4 h-4 shrink-0"
+                  style={{
+                    color:
+                      totalCurrentA > 0.3
+                        ? 'var(--accent-emerald)'
+                        : totalCurrentA < -0.3
+                        ? 'var(--accent-cyan)'
+                        : 'var(--text-muted)',
+                  }}
+                />
+              </div>
+              <div
+                className="text-lg sm:text-2xl font-extrabold tabular-nums truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {isOffline ? '—' : `${totalCurrentA >= 0 ? '+' : '−'}${Math.abs(totalCurrentA).toFixed(1)} А`}
+              </div>
+              <div
+                className="text-[10px] sm:text-[11px] font-medium truncate mt-0.5"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {currentDirectionLabel}
+              </div>
+            </div>
+
+            {/* Max Temperature */}
+            <div className="jbd-card rounded-2xl p-3 sm:p-4 shadow-md min-w-0">
+              <div className="flex items-center justify-between gap-1 mb-1.5">
+                <span
+                  className="text-[11px] sm:text-xs font-medium truncate"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t.metrics.maxTemp}
+                </span>
+                <Thermometer
+                  className="w-4 h-4 shrink-0"
+                  style={{
+                    color:
+                      maxTempC !== null && maxTempC >= tempWarnThreshold
+                        ? 'var(--accent-amber)'
+                        : 'var(--accent-emerald)',
+                  }}
+                />
+              </div>
+              <div
+                className="text-lg sm:text-2xl font-extrabold tabular-nums truncate"
+                style={{
+                  color:
+                    maxTempC !== null && maxTempC >= tempWarnThreshold
+                      ? 'var(--accent-amber)'
+                      : 'var(--text-primary)',
+                }}
+              >
+                {isOffline || maxTempC === null ? '—' : `${maxTempC.toFixed(1)} °C`}
+              </div>
+            </div>
+          </div>
+
+          {/* 4. YELLOW WARNING BANNER (hidden when no warnings) */}
+          {warnings.hasAny && (
             <div
-              key={node.id}
-              className={`bg-slate-900/90 border rounded-2xl p-5 shadow-xl transition-all duration-200 flex flex-col justify-between ${
-                isSelected
-                  ? 'border-cyan-500 shadow-cyan-950/40 ring-1 ring-cyan-500/50'
-                  : isOnline
-                  ? 'border-slate-800 hover:border-slate-700'
-                  : 'border-slate-800/60 opacity-75'
-              }`}
+              role="alert"
+              className="rounded-2xl p-3.5 sm:p-4 border flex items-start gap-3"
+              style={{
+                backgroundColor: 'rgba(251, 191, 36, 0.10)',
+                borderColor: 'rgba(251, 191, 36, 0.45)',
+              }}
             >
-              {/* Header */}
-              <div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <span className="w-6 h-6 rounded-lg bg-cyan-950 border border-cyan-800/60 text-cyan-400 font-mono text-xs font-bold flex items-center justify-center">
-                      #{node.id}
-                    </span>
-                    <h3 className="font-bold text-sm text-white truncate max-w-[140px]">{node.name}</h3>
-                  </div>
+              <AlertTriangle
+                className="w-5 h-5 shrink-0 mt-0.5"
+                style={{ color: 'var(--accent-amber)' }}
+              />
+              <div className="text-xs sm:text-sm min-w-0">
+                <div className="font-bold" style={{ color: 'var(--accent-amber)' }}>
+                  {t.warnings.title}
+                </div>
+                <div className="mt-0.5 leading-snug" style={{ color: 'var(--text-primary)' }}>
+                  {warningParts.join(' · ')}
+                </div>
+              </div>
+            </div>
+          )}
 
-                  <span
-                    className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                      isOnline
-                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                        : 'bg-slate-800 text-slate-400 border-slate-700'
-                    }`}
+          {/* 5. BATTERY BANK (5 per row) */}
+          <section className="jbd-card rounded-2xl p-3.5 sm:p-5 shadow-lg">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+              <h3 className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                {t.bank.title}
+              </h3>
+              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                {t.bank.subtitle}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-5 gap-1.5 sm:gap-2.5">
+              {nodes.slice(0, 10).map((node) => (
+                <BatteryIcon
+                  key={node.id}
+                  node={node}
+                  isSelected={selectedNodeId === node.id}
+                  onSelect={handleSelectNode}
+                  tempWarningThreshold={tempWarnThreshold}
+                />
+              ))}
+            </div>
+          </section>
+        </div>
+
+        {/* RIGHT COLUMN (md: 5 cols): 24h Power Chart + MOSFET Controls */}
+        <div className="md:col-span-5 space-y-4 sm:space-y-5">
+          {/* 6. 24H POWER CHART */}
+          <PowerChart points={powerSeries} />
+
+          {/* 7. MOSFET CONTROLS */}
+          <section className="jbd-card rounded-2xl p-4 sm:p-5 shadow-lg">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {t.controls.title}
+                </h3>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  {t.controls.subtitle} ({t.controls.targetNode} #{selectedNodeId}
+                  {selectedNode?.name ? ` · ${selectedNode.name}` : ''})
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              {/* Charge Switch Card */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={mosfet.chargeEnabled}
+                disabled={!mosfet.canControl || mosfet.busy}
+                onClick={handleToggleCharge}
+                className="p-3.5 sm:p-4 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                style={{
+                  backgroundColor: mosfet.chargeEnabled
+                    ? 'rgba(52, 211, 153, 0.10)'
+                    : 'var(--bg-card-alt)',
+                  borderColor: mosfet.chargeEnabled
+                    ? 'rgba(52, 211, 153, 0.50)'
+                    : 'var(--border-card)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div
+                    className="w-9 h-9 rounded-lg flex items-center justify-center"
+                    style={{
+                      backgroundColor: mosfet.chargeEnabled
+                        ? 'rgba(52, 211, 153, 0.18)'
+                        : 'rgba(141, 162, 189, 0.12)',
+                      color: mosfet.chargeEnabled ? 'var(--accent-emerald)' : 'var(--text-muted)',
+                    }}
                   >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
-                      }`}
-                    />
-                    <span>{isOnline ? 'Онлайн' : 'Офлайн'}</span>
+                    <BatteryCharging className="w-5 h-5" />
+                  </div>
+                  <span
+                    className="w-11 h-6 rounded-full p-0.5 transition-colors flex items-center shrink-0"
+                    style={{
+                      backgroundColor: mosfet.chargeEnabled ? '#34d399' : '#334155',
+                      justifyContent: mosfet.chargeEnabled ? 'flex-end' : 'flex-start',
+                    }}
+                  >
+                    <span className="w-5 h-5 rounded-full bg-white shadow-sm" />
                   </span>
                 </div>
-
-                {/* Battery SoC & Bar */}
-                <div className="mt-4 bg-slate-950/80 p-3 rounded-xl border border-slate-800/80">
-                  <div className="flex items-baseline justify-between">
-                    <span className="text-xs text-slate-400 font-medium">Заряд (SoC)</span>
-                    <div className="flex items-baseline space-x-1">
-                      <span className="text-xl font-black font-mono text-white">{isOnline ? node.soc : 0}</span>
-                      <span className="text-xs text-slate-400 font-bold">%</span>
-                    </div>
-                  </div>
-                  <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden mt-2">
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        !isOnline
-                          ? 'bg-slate-700'
-                          : node.soc > 50
-                          ? 'bg-emerald-500'
-                          : node.soc > 20
-                          ? 'bg-amber-500'
-                          : 'bg-rose-500'
-                      }`}
-                      style={{ width: `${isOnline ? node.soc : 0}%` }}
-                    />
-                  </div>
+                <div className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {t.controls.chargeTitle}
                 </div>
-
-                {/* Key Metrics Grid */}
-                <div className="grid grid-cols-2 gap-2 mt-3">
-                  <div className="bg-slate-950/50 p-2.5 rounded-xl border border-slate-800/60">
-                    <span className="text-[10px] text-slate-400 block font-medium">Напруга</span>
-                    <span className="text-sm font-bold font-mono text-white">
-                      {isOnline ? node.voltage.toFixed(2) : '0.00'} V
-                    </span>
-                  </div>
-
-                  <div className="bg-slate-950/50 p-2.5 rounded-xl border border-slate-800/60">
-                    <span className="text-[10px] text-slate-400 block font-medium">Струм</span>
-                    <span
-                      className={`text-sm font-bold font-mono ${
-                        !isOnline
-                          ? 'text-slate-400'
-                          : node.current > 0.2
-                          ? 'text-emerald-400'
-                          : node.current < -0.2
-                          ? 'text-amber-400'
-                          : 'text-slate-300'
-                      }`}
-                    >
-                      {isOnline ? node.current.toFixed(1) : '0.0'} A
-                    </span>
-                  </div>
-
-                  <div className="bg-slate-950/50 p-2.5 rounded-xl border border-slate-800/60">
-                    <span className="text-[10px] text-slate-400 block font-medium">Потужність</span>
-                    <span className="text-sm font-bold font-mono text-white">
-                      {isOnline ? Math.round(node.power) : 0} W
-                    </span>
-                  </div>
-
-                  <div className="bg-slate-950/50 p-2.5 rounded-xl border border-slate-800/60">
-                    <span className="text-[10px] text-slate-400 block font-medium">Ємність</span>
-                    <span className="text-sm font-bold font-mono text-white">
-                      {isOnline ? node.capacityRemaining.toFixed(0) : 0} / {node.capacityTotal} Ah
-                    </span>
-                  </div>
+                <div
+                  className="text-xs font-semibold mt-0.5"
+                  style={{
+                    color: mosfet.chargeEnabled ? 'var(--accent-emerald)' : 'var(--text-muted)',
+                  }}
+                >
+                  {mosfet.chargeEnabled ? t.controls.enabled : t.controls.disabled}
                 </div>
-              </div>
+              </button>
 
-              {/* Action Button */}
-              <div className="mt-4 pt-3 border-t border-slate-800/60">
-                {isSelected ? (
-                  <button
-                    disabled
-                    className="w-full py-2 px-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 text-xs font-bold flex items-center justify-center space-x-1.5"
+              {/* Discharge Switch Card */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={mosfet.dischargeEnabled}
+                disabled={!mosfet.canControl || mosfet.busy}
+                onClick={handleToggleDischarge}
+                className="p-3.5 sm:p-4 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                style={{
+                  backgroundColor: mosfet.dischargeEnabled
+                    ? 'rgba(34, 211, 238, 0.10)'
+                    : 'var(--bg-card-alt)',
+                  borderColor: mosfet.dischargeEnabled
+                    ? 'rgba(34, 211, 238, 0.50)'
+                    : 'var(--border-card)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div
+                    className="w-9 h-9 rounded-lg flex items-center justify-center"
+                    style={{
+                      backgroundColor: mosfet.dischargeEnabled
+                        ? 'rgba(34, 211, 238, 0.18)'
+                        : 'rgba(141, 162, 189, 0.12)',
+                      color: mosfet.dischargeEnabled ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                    }}
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Обрано для керування</span>
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => handleSelectNode(node)}
-                    className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-cyan-600 hover:text-white border border-slate-700 hover:border-cyan-500 text-slate-300 text-xs font-bold flex items-center justify-center space-x-1.5 transition-all cursor-pointer"
+                    <Power className="w-5 h-5" />
+                  </div>
+                  <span
+                    className="w-11 h-6 rounded-full p-0.5 transition-colors flex items-center shrink-0"
+                    style={{
+                      backgroundColor: mosfet.dischargeEnabled ? '#22d3ee' : '#334155',
+                      justifyContent: mosfet.dischargeEnabled ? 'flex-end' : 'flex-start',
+                    }}
                   >
-                    <span>Перемкнутися на цю ноду</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
+                    <span className="w-5 h-5 rounded-full bg-white shadow-sm" />
+                  </span>
+                </div>
+                <div className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {t.controls.dischargeTitle}
+                </div>
+                <div
+                  className="text-xs font-semibold mt-0.5"
+                  style={{
+                    color: mosfet.dischargeEnabled ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                  }}
+                >
+                  {mosfet.dischargeEnabled ? t.controls.enabled : t.controls.disabled}
+                </div>
+              </button>
             </div>
-          );
-        })}
+
+            {!mosfet.canControl && mosfet.disabledReason && (
+              <div
+                className="mt-3 rounded-xl p-2.5 text-xs flex items-start gap-2 border"
+                style={{
+                  backgroundColor: 'var(--bg-card-alt)',
+                  borderColor: 'var(--border-card)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent-amber)' }} />
+                <span>{mosfet.disabledReason}</span>
+              </div>
+            )}
+          </section>
+        </div>
       </div>
     </div>
   );

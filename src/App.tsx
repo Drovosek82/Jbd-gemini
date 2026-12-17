@@ -15,10 +15,18 @@ import { bleManager } from './lib/bleManager';
 import { esp32WifiService } from './lib/esp32WifiService';
 import { langManager, translations } from './lib/i18n';
 import { themeManager } from './lib/themeManager';
-import { Sparkles, X } from 'lucide-react';
+import {
+  Sparkles,
+  X,
+  Home,
+  Cpu,
+  Grid3X3,
+  Zap,
+  Menu,
+} from 'lucide-react';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState('fleet');
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [, setTick] = useState(0);
 
@@ -41,16 +49,17 @@ export default function App() {
   const isSim = bleManager.isSimulationMode;
   const connState = bleManager.connectionState;
   const lang = langManager.lang;
+  const tTabs = translations[lang].tabs;
+  const tMobile = translations[lang].mobileTabs;
   const tFooter = translations[lang].footer;
   const tDemo = translations[lang].demo;
+  const tHeader = translations[lang].header;
   const isDark = themeManager.theme === 'dark';
 
+  const moreTabIds = ['charts', 'notifications', 'parameters', 'logs', 'about'] as const;
+
   return (
-    <div
-      className={`min-h-screen font-sans antialiased flex flex-col selection:bg-cyan-500 selection:text-white relative transition-colors duration-200 ${
-        isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
-      }`}
-    >
+    <div className="jbd-canvas min-h-screen font-sans antialiased flex flex-col selection:bg-cyan-500 selection:text-white relative transition-colors duration-200 pb-16 md:pb-0">
       {/* Sticky Header */}
       <Header
         onOpenConnectModal={() => setIsConnectModalOpen(true)}
@@ -76,6 +85,7 @@ export default function App() {
               </div>
             </div>
             <button
+              type="button"
               onClick={() => {
                 bleManager.toggleSimulationMode(false);
                 esp32WifiService.stopDemoFleet();
@@ -90,15 +100,16 @@ export default function App() {
       )}
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        {activeTab === 'dashboard' && <Dashboard />}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6">
         {activeTab === 'fleet' && (
           <FleetDashboard
             onSelectBms={() => {
               setActiveTab('dashboard');
             }}
+            onOpenConnectModal={() => setIsConnectModalOpen(true)}
           />
         )}
+        {activeTab === 'dashboard' && <Dashboard />}
         {activeTab === 'cells' && <CellVoltages />}
         {activeTab === 'charts' && <LiveCharts />}
         {activeTab === 'notifications' && <NotificationSettings />}
@@ -110,11 +121,12 @@ export default function App() {
 
       {/* Footer */}
       <footer
-        className={`border-t py-4 text-xs mt-auto transition-colors ${
-          isDark
-            ? 'bg-slate-900/60 border-slate-800 text-slate-500'
-            : 'bg-white border-slate-200 text-slate-600 shadow-inner'
-        }`}
+        className="border-t py-4 text-xs mt-auto transition-colors"
+        style={{
+          backgroundColor: 'var(--bg-card)',
+          borderColor: 'var(--border-card)',
+          color: 'var(--text-muted)',
+        }}
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2">
           <div className="flex items-center space-x-2">
@@ -131,28 +143,96 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center space-x-4">
+          <div className="flex items-center space-x-4 tabular-nums">
             <span>
               {tFooter.voltage}:{' '}
-              <strong className={`font-mono ${isDark ? 'text-slate-300' : 'text-slate-800'}`}>
+              <strong style={{ color: 'var(--text-primary)' }}>
                 {bms.totalVoltage.toFixed(2)}V
               </strong>
             </span>
             <span>
               {tFooter.current}:{' '}
-              <strong className={`font-mono ${isDark ? 'text-slate-300' : 'text-slate-800'}`}>
+              <strong style={{ color: 'var(--text-primary)' }}>
                 {bms.current.toFixed(1)}A
               </strong>
             </span>
             <span>
               {tFooter.delta}:{' '}
-              <strong className={`font-mono ${isDark ? 'text-slate-300' : 'text-slate-800'}`}>
+              <strong style={{ color: 'var(--text-primary)' }}>
                 {bms.deltaVoltage}mV
               </strong>
             </span>
           </div>
         </div>
       </footer>
+
+      {/* 8. Mobile Bottom Tab Bar (<768px) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t backdrop-blur-md"
+        style={{
+          backgroundColor: isDark ? 'rgba(13, 24, 48, 0.96)' : 'rgba(255, 255, 255, 0.96)',
+          borderColor: 'var(--border-card)',
+        }}
+      >
+        <div className="grid grid-cols-5 h-14">
+          {[
+            { id: 'fleet', label: tMobile.fleet, icon: Home },
+            { id: 'dashboard', label: tMobile.dashboard, icon: Cpu },
+            { id: 'cells', label: tMobile.cells, icon: Grid3X3 },
+            { id: 'flasher', label: tMobile.flasher, icon: Zap },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors"
+                style={{
+                  color: active ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                }}
+              >
+                <Icon className="w-4 h-4" />
+                <span className="truncate max-w-full px-1">{item.label}</span>
+              </button>
+            );
+          })}
+
+          {/* More menu selector for remaining tabs */}
+          <div className="relative flex flex-col items-center justify-center">
+            <div
+              className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold pointer-events-none"
+              style={{
+                color: moreTabIds.includes(activeTab as (typeof moreTabIds)[number])
+                  ? 'var(--accent-cyan)'
+                  : 'var(--text-muted)',
+              }}
+            >
+              <Menu className="w-4 h-4" />
+              <span className="truncate max-w-full px-1">{tHeader.moreLabel}</span>
+            </div>
+            <select
+              aria-label={tHeader.moreLabel}
+              value={moreTabIds.includes(activeTab as (typeof moreTabIds)[number]) ? activeTab : ''}
+              onChange={(e) => {
+                if (e.target.value) setActiveTab(e.target.value);
+              }}
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            >
+              <option value="" disabled>
+                {tHeader.moreLabel}
+              </option>
+              {moreTabIds.map((id) => (
+                <option key={id} value={id}>
+                  {tTabs[id]}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </nav>
 
       {/* BLE Connect Modal */}
       <BleConnectModal

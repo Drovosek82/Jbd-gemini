@@ -68,12 +68,12 @@ void setup() {
   Serial.println("[Main] Крок 5: Ініціалізація веб-сервера...");
   initWebServer();
 
-  // Start BLE GATT Provisioning only when Wi-Fi is not yet configured
+  // Start BLE GATT Provisioning only when Wi-Fi is not yet configured (not used on Repeater)
   // (USB Serial provisioning always stays active inside handleBleProvisioning)
-  if (!wifiConfigured || wifiSSID.length() == 0) {
+  if (deviceRole != ROLE_REPEATER && (!wifiConfigured || wifiSSID.length() == 0)) {
     initBleProvisioning();
   } else {
-    Serial.println("[Main] Wi-Fi вже налаштовано — BLE-сервер налаштування вимкнено (радіо вільне для BMS)");
+    Serial.println("[Main] BLE-сервер налаштування вимкнено (Wi-Fi налаштовано або роль Репітера)");
   }
 
   // Auto-connect to saved BMS on Node or Hub

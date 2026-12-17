@@ -855,7 +855,8 @@ inline bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs
 inline void handleBootButtonAndPower() {
   static unsigned long bootPressStart = 0;
   static bool bootWasPressed = false;
-  static bool bootTriggered = false;
+  static bool bootWakeTriggered = false;
+  static bool bootResetTriggered = false;
 
   bool pressed = (digitalRead(BOOT_BUTTON_PIN) == LOW);
   unsigned long now = millis();
@@ -864,21 +865,33 @@ inline void handleBootButtonAndPower() {
     if (!bootWasPressed) {
       bootWasPressed = true;
       bootPressStart = now;
-      bootTriggered = false;
-      // Immediate wake if sleeping on Node or Repeater
+      bootWakeTriggered = false;
+      bootResetTriggered = false;
+      // Short press wakes sleeping local AP + WebServer on Node or Repeater
       if ((deviceRole == ROLE_BMS_NODE || deviceRole == ROLE_REPEATER) && !webServerActive) {
         startLocalWebAndAP();
-        bootTriggered = true;
+        bootWakeTriggered = true;
       }
-    } else if (!bootTriggered && (now - bootPressStart >= 2500)) {
-      bootTriggered = true;
-      if (deviceRole == ROLE_BMS_NODE || deviceRole == ROLE_REPEATER) {
-        startLocalWebAndAP();
+    } else {
+      if (!bootWakeTriggered && (now - bootPressStart >= 1500UL)) {
+        bootWakeTriggered = true;
+        if (deviceRole == ROLE_BMS_NODE || deviceRole == ROLE_REPEATER) {
+          startLocalWebAndAP();
+        }
+      }
+      if (!bootResetTriggered && (now - bootPressStart >= 5000UL)) {
+        bootResetTriggered = true;
+        Serial.println("Скидання ролі кнопкою BOOT...");
+        saveMeshConfig(ROLE_BMS_NODE, nodeId, nodeName, hubChannel);
+        Serial.flush();
+        delay(250);
+        ESP.restart();
       }
     }
   } else {
     bootWasPressed = false;
-    bootTriggered = false;
+    bootWakeTriggered = false;
+    bootResetTriggered = false;
   }
 
   if (deviceRole == ROLE_BMS_NODE) {
@@ -896,9 +909,17 @@ inline void handleBootButtonAndPower() {
       }
     }
   } else if (deviceRole == ROLE_REPEATER) {
-    // Repeater service web stays active for 5 minutes after boot or BOOT button press
-    if (webServerActive && (now - repeaterWakeTime > REPEATER_WEB_IDLE_MS) && (now - lastWebActivity > REPEATER_WEB_IDLE_MS)) {
-      stopLocalWebAndAP();
+    // Repeater 60s Service Window: keep AP + WebServer active while clients are connected;
+    // otherwise auto-disable SoftAP & WebServer after 60s and continue strictly as ESP-NOW repeater.
+    if (softApActive || webServerActive) {
+      if (WiFi.softAPgetStationNum() > 0) {
+        lastWebActivity = now;
+        repeaterWakeTime = now;
+      } else if ((now - repeaterWakeTime >= REPEATER_WEB_IDLE_MS) &&
+                 (now - lastWebActivity >= REPEATER_WEB_IDLE_MS)) {
+        Serial.println("[Repeater] 60 с без підключених клієнтів — вимикаємо AP, режим чистого репітера");
+        stopLocalWebAndAP();
+      }
     }
   }
 }

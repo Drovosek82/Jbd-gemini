@@ -1,0 +1,178 @@
+import React, { useId } from 'react';
+import { MeshNodeInfo } from '../lib/esp32WifiService';
+import { langManager, translations } from '../lib/i18n';
+
+interface BatteryIconProps {
+  node: MeshNodeInfo;
+  isSelected: boolean;
+  onSelect: (node: MeshNodeInfo) => void;
+  tempWarningThreshold?: number;
+}
+
+export const BatteryIcon: React.FC<BatteryIconProps> = ({
+  node,
+  isSelected,
+  onSelect,
+  tempWarningThreshold = 45,
+}) => {
+  const uid = useId().replace(/:/g, '');
+  const t = translations[langManager.lang].fleetHome.bank;
+
+  const isOnline = node.online;
+  const maxNodeTemp =
+    node.temperatures && node.temperatures.length > 0
+      ? Math.max(...node.temperatures.filter((x) => x > -100 && x < 140))
+      : null;
+
+  const hasWarning =
+    isOnline &&
+    (!node.bmsConnected ||
+      node.soc <= 15 ||
+      (maxNodeTemp !== null && Number.isFinite(maxNodeTemp) && maxNodeTemp >= tempWarningThreshold));
+
+  const socClamped = isOnline ? Math.max(0, Math.min(100, Math.round(node.soc || 0))) : 0;
+
+  let statusLabel = t.stateOffline;
+  if (isOnline) {
+    if (hasWarning) statusLabel = t.stateWarn;
+    else if (node.current > 0.3) statusLabel = t.stateChg;
+    else if (node.current < -0.3) statusLabel = t.stateDsg;
+    else statusLabel = t.stateOk;
+  }
+
+  // Palette colors
+  const fillColor = !isOnline
+    ? '#475569'
+    : hasWarning
+    ? '#fbbf24'
+    : '#34d399';
+  const strokeColor = isSelected
+    ? 'var(--accent-cyan)'
+    : !isOnline
+    ? 'var(--border-card)'
+    : hasWarning
+    ? 'rgba(251, 191, 36, 0.55)'
+    : 'rgba(52, 211, 153, 0.45)';
+
+  // SVG battery body coordinates: box y=10..62 (height 52)
+  const bodyTop = 12;
+  const bodyHeight = 48;
+  const fillHeight = (socClamped / 100) * bodyHeight;
+  const fillY = bodyTop + bodyHeight - fillHeight;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(node)}
+      aria-label={`${node.name || `#${node.id}`}: ${isOnline ? `${socClamped}%` : t.stateOffline}, ${statusLabel}`}
+      className="group flex flex-col items-center justify-between p-1.5 sm:p-2.5 rounded-xl border transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+      style={{
+        backgroundColor: isSelected ? 'rgba(34, 211, 238, 0.08)' : 'var(--bg-card-alt)',
+        borderColor: isSelected ? 'var(--accent-cyan)' : 'var(--border-card)',
+        opacity: isOnline ? 1 : 0.72,
+      }}
+    >
+      <div className="w-8 h-12 sm:w-10 sm:h-14 flex items-center justify-center">
+        <svg
+          viewBox="0 0 40 66"
+          className="w-full h-full overflow-visible"
+          role="img"
+          aria-hidden="true"
+        >
+          <defs>
+            <clipPath id={`bat-clip-${uid}`}>
+              <rect x="6" y="10" width="28" height="52" rx="5" />
+            </clipPath>
+          </defs>
+
+          {/* Positive Terminal */}
+          <rect
+            x="14"
+            y="4"
+            width="12"
+            height="5"
+            rx="2"
+            fill={isOnline ? fillColor : '#64748b'}
+            opacity={isOnline ? 0.85 : 0.45}
+          />
+
+          {/* Outer Glass Body */}
+          <rect
+            x="5"
+            y="9"
+            width="30"
+            height="54"
+            rx="6"
+            fill="rgba(15, 23, 42, 0.35)"
+            stroke={strokeColor}
+            strokeWidth={isSelected ? '2.2' : '1.6'}
+          />
+
+          {isOnline ? (
+            <g clipPath={`url(#bat-clip-${uid})`}>
+              {/* Liquid body */}
+              {socClamped > 0 && (
+                <>
+                  <rect
+                    x="6"
+                    y={fillY}
+                    width="28"
+                    height={fillHeight + 4}
+                    fill={fillColor}
+                    fillOpacity="0.82"
+                  />
+                  {/* Animated liquid surface wave */}
+                  {socClamped < 98 && (
+                    <g className="jbd-wave-anim" style={{ transformOrigin: 'center' }}>
+                      <path
+                        d={`M 0 ${fillY} Q 7 ${fillY - 2.6} 14 ${fillY} T 28 ${fillY} T 42 ${fillY} T 56 ${fillY} L 56 ${fillY + 8} L 0 ${fillY + 8} Z`}
+                        fill={fillColor}
+                        fillOpacity="0.95"
+                      />
+                    </g>
+                  )}
+                </>
+              )}
+              {/* Subtle vertical glass highlight */}
+              <rect x="9" y="13" width="3" height="44" rx="1.5" fill="#ffffff" opacity="0.16" />
+            </g>
+          ) : (
+            /* Offline diagonal cross */
+            <g stroke="#64748b" strokeWidth="2.2" strokeLinecap="round" opacity="0.85">
+              <line x1="13" y1="28" x2="27" y2="44" />
+              <line x1="27" y1="28" x2="13" y2="44" />
+            </g>
+          )}
+        </svg>
+      </div>
+
+      {/* Labels below battery: %, #id, short status */}
+      <div className="w-full text-center mt-1 leading-tight">
+        <div
+          className="text-[11px] sm:text-xs font-bold tabular-nums"
+          style={{
+            color: !isOnline ? 'var(--text-muted)' : hasWarning ? 'var(--accent-amber)' : 'var(--text-primary)',
+          }}
+        >
+          {isOnline ? `${socClamped}%` : '—'}
+        </div>
+        <div className="text-[10px] font-semibold tabular-nums" style={{ color: 'var(--text-muted)' }}>
+          {t.nodeShort}
+          {node.id}
+        </div>
+        <div
+          className="text-[9px] sm:text-[10px] font-medium truncate"
+          style={{
+            color: !isOnline
+              ? 'var(--text-muted)'
+              : hasWarning
+              ? 'var(--accent-amber)'
+              : 'var(--accent-emerald)',
+          }}
+        >
+          {statusLabel}
+        </div>
+      </div>
+    </button>
+  );
+};

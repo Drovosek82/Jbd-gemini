@@ -1,1 +1,109 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+  /* Light theme tokens (high-contrast >= 4.5:1) */
+  --bg-canvas: #f1f5f9;
+  --bg-glow: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(14, 165, 233, 0.14), transparent 70%);
+  --bg-card: #ffffff;
+  --bg-card-alt: #f8fafc;
+  --border-card: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-muted: #475569;
+
+  --accent-cyan: #0891b2;
+  --accent-emerald: #059669;
+  --accent-amber: #d97706;
+  --accent-violet: #7c3aed;
+  --accent-danger: #dc2626;
+}
+
+.dark {
+  /* Dark theme tokens (user palette) */
+  --bg-canvas: #050b1a;
+  --bg-glow: radial-gradient(ellipse 85% 42% at 50% -8%, rgba(34, 211, 238, 0.16), transparent 68%);
+  --bg-card: #0d1830;
+  --bg-card-alt: #091226;
+  --border-card: #1c2b4a;
+  --text-primary: #e6edf7;
+  --text-muted: #8da2bd;
+
+  --accent-cyan: #22d3ee;
+  --accent-emerald: #34d399;
+  --accent-amber: #fbbf24;
+  --accent-violet: #a78bfa;
+  --accent-danger: #f87171;
+}
+
+html,
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.jbd-canvas {
+  background-color: var(--bg-canvas);
+  background-image: var(--bg-glow);
+  background-repeat: no-repeat;
+  color: var(--text-primary);
+}
+
+.jbd-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-card);
+}
+
+.jbd-card-alt {
+  background-color: var(--bg-card-alt);
+  border: 1px solid var(--border-card);
+}
+
+@keyframes jbdWaveSlide {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes jbdFlowDash {
+  0% {
+    stroke-dashoffset: 24;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.jbd-wave-anim {
+  animation: jbdWaveSlide 3.6s linear infinite;
+}
+
+.jbd-flow-dash {
+  stroke-dasharray: 6 6;
+  animation: jbdFlowDash 1.1s linear infinite;
+}
+
+.jbd-flow-dash-rev {
+  stroke-dasharray: 6 6;
+  animation: jbdFlowDash 1.1s linear infinite reverse;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jbd-wave-anim,
+  .jbd-flow-dash,
+  .jbd-flow-dash-rev,
+  .animate-pulse,
+  .animate-spin {
+    animation: none !important;
+    transition: none !important;
+  }
+}

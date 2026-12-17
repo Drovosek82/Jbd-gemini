@@ -108,7 +108,7 @@ inline void resetWiFiConfig() {
 
 // ─── Role-specific AP SSID helper ─────────────────────────
 inline String getRoleAPName() {
-  if (deviceRole == ROLE_REPEATER) return "JBD-Repeater";
+  if (deviceRole == ROLE_REPEATER) return "JBD-Repeater-Setup";
   if (deviceRole == ROLE_WIFI_HUB) return "JBD-Hub";
   return "JBD-Node-" + String(nodeId);
 }

@@ -53,8 +53,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
   const unreadAlerts = bleManager.notifications.filter((n) => !n.isRead).length;
 
   const tabItems = [
-    { id: 'dashboard', label: t.tabs.dashboard },
     { id: 'fleet', label: t.tabs.fleet },
+    { id: 'dashboard', label: t.tabs.dashboard },
     { id: 'cells', label: t.tabs.cells },
     { id: 'charts', label: t.tabs.charts },
     { id: 'notifications', label: t.tabs.notifications, badge: unreadAlerts },
@@ -66,9 +66,12 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
 
   return (
     <header
-      className={`sticky top-0 z-40 backdrop-blur border-b transition-colors ${
-        isDark ? 'bg-slate-900/90 border-slate-800 text-slate-100' : 'bg-white/90 border-slate-200 text-slate-900 shadow-sm'
-      }`}
+      className="sticky top-0 z-40 backdrop-blur border-b transition-colors"
+      style={{
+        backgroundColor: isDark ? 'rgba(13, 24, 48, 0.92)' : 'rgba(255, 255, 255, 0.92)',
+        borderColor: 'var(--border-card)',
+        color: 'var(--text-primary)',
+      }}
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16 gap-2">
@@ -219,77 +222,78 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
           </div>
         </div>
 
-        {/* 10-Battery Quick Switcher Bar */}
-        <div
-          className={`border-t py-1.5 flex items-center justify-between gap-2 overflow-x-auto scrollbar-none text-xs ${
-            isDark ? 'border-slate-800/60' : 'border-slate-200/80'
-          }`}
-        >
-          {/* Summary */}
-          <div className="flex items-center space-x-2 shrink-0 pr-2 border-r border-slate-800/80">
-            <span className="text-[10px] uppercase font-bold text-slate-400">{t.header.networkLabel}:</span>
-            <span className="font-mono font-bold text-cyan-400 text-xs">
-              {Math.abs(esp32WifiService.totalPower)} W
-            </span>
-            <span className="text-[10px] text-slate-400">
-              ({esp32WifiService.onlineCount}/10)
-            </span>
-          </div>
+        {/* 10-Battery Quick Switcher Bar (shown on detail tabs, hidden on redesigned Home tab) */}
+        {activeTab !== 'fleet' && (
+          <div
+            className="border-t py-1.5 flex items-center justify-between gap-2 overflow-x-auto scrollbar-none text-xs"
+            style={{ borderColor: 'var(--border-card)' }}
+          >
+            {/* Summary */}
+            <div className="flex items-center space-x-2 shrink-0 pr-2 border-r" style={{ borderColor: 'var(--border-card)' }}>
+              <span className="text-[10px] uppercase font-bold" style={{ color: 'var(--text-muted)' }}>
+                {t.header.networkLabel}:
+              </span>
+              <span className="font-mono font-bold text-cyan-400 text-xs tabular-nums">
+                {Math.abs(esp32WifiService.totalPower)} W
+              </span>
+              <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                ({esp32WifiService.onlineCount}/10)
+              </span>
+            </div>
 
-          {/* 10 Battery Pills */}
-          <div className="flex items-center space-x-1.5 overflow-x-auto">
-            {esp32WifiService.nodesList.map((node) => {
-              const isSelected = esp32WifiService.selectedNodeId === node.id;
-              return (
-                <button
-                  key={node.id}
-                  onClick={() => {
-                    esp32WifiService.selectNode(node.id);
-                  }}
-                  title={`${node.name}: ${
-                    node.online ? `${node.voltage.toFixed(2)}V, ${node.soc}%, ${node.power}W` : t.header.offlineLabel
-                  }`}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-mono flex items-center space-x-1.5 transition-all shrink-0 cursor-pointer ${
-                    isSelected
-                      ? isDark
-                        ? 'bg-cyan-600 text-white font-bold shadow-sm ring-1 ring-cyan-400'
-                        : 'bg-cyan-600 text-white font-bold shadow-sm'
-                      : isDark
-                      ? 'bg-slate-800/70 hover:bg-slate-800 text-slate-300 border border-slate-700/60'
-                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
-                  }`}
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      node.online
-                        ? isSelected
-                          ? 'bg-white'
-                          : 'bg-emerald-400 animate-pulse'
-                        : 'bg-slate-500'
+            {/* 10 Battery Pills */}
+            <div className="flex items-center space-x-1.5 overflow-x-auto">
+              {esp32WifiService.nodesList.map((node) => {
+                const isSelected = esp32WifiService.selectedNodeId === node.id;
+                return (
+                  <button
+                    key={node.id}
+                    type="button"
+                    onClick={() => {
+                      esp32WifiService.selectNode(node.id);
+                    }}
+                    title={`${node.name}: ${
+                      node.online ? `${node.voltage.toFixed(2)}V, ${node.soc}%, ${node.power}W` : t.header.offlineLabel
                     }`}
-                  />
-                  <span>#{node.id}</span>
-                  {node.online && (
-                    <span className="opacity-90 font-sans text-[10px]">
-                      {node.soc}%
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-mono flex items-center space-x-1.5 transition-all shrink-0 cursor-pointer ${
+                      isSelected
+                        ? 'bg-cyan-600 text-white font-bold shadow-sm ring-1 ring-cyan-400'
+                        : isDark
+                        ? 'bg-slate-800/70 hover:bg-slate-800 text-slate-300 border border-slate-700/60'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        node.online
+                          ? isSelected
+                            ? 'bg-white'
+                            : 'bg-emerald-400 animate-pulse'
+                          : 'bg-slate-500'
+                      }`}
+                    />
+                    <span>#{node.id}</span>
+                    {node.online && (
+                      <span className="opacity-90 font-sans text-[10px]">
+                        {node.soc}%
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* Navigation Tabs */}
         {/* Desktop Navigation */}
         <div
-          className={`hidden md:flex space-x-1 border-t pt-2 pb-1 overflow-x-auto scrollbar-none ${
-            isDark ? 'border-slate-800/80' : 'border-slate-200'
-          }`}
+          className="hidden md:flex space-x-1 border-t pt-2 pb-1 overflow-x-auto scrollbar-none"
+          style={{ borderColor: 'var(--border-card)' }}
         >
           {tabItems.map((tab) => (
             <button
               key={tab.id}
+              type="button"
               id={`tab-${tab.id}`}
               onClick={() => setActiveTab(tab.id)}
               className={`px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap flex items-center space-x-1.5 cursor-pointer ${
@@ -310,85 +314,6 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
               ) : null}
             </button>
           ))}
-        </div>
-
-        {/* Mobile Navigation */}
-        <div
-          className={`flex md:hidden flex-wrap items-center justify-between border-t pt-2 pb-1 gap-1.5 ${
-            isDark ? 'border-slate-800/80' : 'border-slate-200'
-          }`}
-        >
-          <div className="flex flex-1 space-x-1 min-w-0">
-            {[
-              { id: 'dashboard', label: t.mobileTabs.dashboard },
-              { id: 'fleet', label: t.mobileTabs.fleet },
-              { id: 'cells', label: t.mobileTabs.cells },
-              { id: 'flasher', label: t.mobileTabs.flasher },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex-1 py-1.5 px-2 text-[11px] font-bold rounded-lg text-center truncate cursor-pointer transition-colors ${
-                  activeTab === tab.id
-                    ? isDark
-                      ? 'bg-cyan-600/20 text-cyan-400 border border-cyan-500/30'
-                      : 'bg-cyan-50 text-cyan-700 border border-cyan-300 shadow-xs'
-                    : isDark
-                    ? 'bg-slate-900 border border-slate-800/50 text-slate-400 hover:text-slate-200'
-                    : 'bg-slate-100/80 border border-slate-200 text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="relative w-28 shrink-0">
-            <select
-              value={['dashboard', 'fleet', 'cells', 'flasher'].includes(activeTab) ? '' : activeTab}
-              onChange={(e) => {
-                if (e.target.value) {
-                  setActiveTab(e.target.value);
-                }
-              }}
-              className={`w-full py-1.5 pl-2 pr-5 text-[11px] font-bold rounded-lg border appearance-none cursor-pointer focus:outline-none transition-colors ${
-                !['dashboard', 'fleet', 'cells', 'flasher'].includes(activeTab)
-                  ? isDark
-                    ? 'bg-cyan-600/20 border-cyan-500/30 text-cyan-400'
-                    : 'bg-cyan-50 border-cyan-300 text-cyan-700 shadow-xs'
-                  : isDark
-                  ? 'bg-slate-900 border-slate-800/50 text-slate-400 hover:text-slate-200'
-                  : 'bg-slate-100/80 border border-slate-200 text-slate-600 hover:text-slate-900'
-              }`}
-              style={{
-                backgroundImage: `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='${
-                  !['dashboard', 'fleet', 'cells', 'flasher'].includes(activeTab)
-                    ? (isDark ? '%2322d3ee' : '%230369a1')
-                    : '%2394a3b8'
-                }' stroke-linecap='round' stroke-linejoin='round' stroke-width='2.5'><path d='m3 4.5 3 3 3-3'/></svg>")`,
-                backgroundRepeat: 'no-repeat',
-                backgroundPosition: 'right 6px center',
-                backgroundSize: '10px',
-              }}
-            >
-              <option value="" disabled className={isDark ? 'bg-slate-950 text-slate-400' : 'bg-white text-slate-500'}>
-                {!['dashboard', 'fleet', 'cells', 'flasher'].includes(activeTab)
-                  ? tabItems.find((t) => t.id === activeTab)?.label || t.header.moreLabel
-                  : t.header.moreLabel}
-              </option>
-              {tabItems
-                .filter((t) => !['dashboard', 'fleet', 'cells', 'flasher'].includes(t.id))
-                .map((tab) => (
-                  <option
-                    key={tab.id}
-                    value={tab.id}
-                    className={isDark ? 'bg-slate-950 text-slate-200' : 'bg-white text-slate-800'}
-                  >
-                    {tab.label} {tab.badge ? ` (${tab.badge})` : ''}
-                  </option>
-                ))}
-            </select>
-          </div>
         </div>
       </div>
     </header>

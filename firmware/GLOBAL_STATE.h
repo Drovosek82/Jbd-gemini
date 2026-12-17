@@ -163,7 +163,7 @@ inline const unsigned long WIFI_CONNECT_TIMEOUT = 15000;
 inline const unsigned long WIFI_CHECK_INTERVAL = 10000;
 inline const unsigned long NODE_WEB_IDLE_SLEEP_MS = 180000;  // 3 min idle -> sleep when Hub online
 inline const unsigned long NODE_HUB_LOST_MS = 45000;         // 45 sec no Hub heartbeat -> wake AP+Web
-inline const unsigned long REPEATER_WEB_IDLE_MS = 300000;    // 5 min service web window
+inline const unsigned long REPEATER_WEB_IDLE_MS = 60000;     // 60 sec service web window at startup
 inline const unsigned long HUB_HEARTBEAT_INTERVAL = 5000;
 inline const unsigned long HUB_HISTORY_INTERVAL = 30000;     // 30 sec history sample in PSRAM
 
