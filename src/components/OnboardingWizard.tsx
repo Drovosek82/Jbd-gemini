@@ -250,7 +250,14 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         port,
         buildProvisionPayload(),
         (st) => setProvStage(st),
-        { rebootDelayMs: autoMode ? 2000 : 200, timeoutMs: 45000, signal: controller.signal }
+        {
+          rebootDelayMs: autoMode ? 2000 : 200,
+          timeoutMs: 45000,
+          signal: controller.signal,
+          onResolvedPort: (resolved) => {
+            espWebFlasher.lastFlashedPort = resolved;
+          },
+        }
       );
       handleProvisionResult(res);
     } catch (e: any) {
@@ -259,11 +266,12 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       }
       const msg = e?.message || (uk ? 'Помилка передачі конфігурації по USB.' : 'USB provisioning failed.');
       setProvTransport('ble');
-      setProvStage('idle');
+      setProvStage('error');
+      setProvError(msg);
       setUsbFallbackNote(
         uk
-          ? `Не вдалося завершити по USB (${msg}). Ви можете повторити USB або передати налаштування через Bluetooth (BLE).`
-          : `USB provisioning did not complete (${msg}). Retry USB or continue via Bluetooth (BLE).`
+          ? `USB-передача не завершилася: ${msg}. Ви можете повторити «Надіслати по USB» або перейти на Bluetooth (BLE).`
+          : `USB provisioning failed: ${msg}. You can retry "Send via USB" or switch to Bluetooth (BLE).`
       );
     } finally {
       if (usbAbortRef.current === controller) {
@@ -299,7 +307,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
   // Automatically try USB (Web Serial) provisioning first after flashing finishes; fall back to BLE if unavailable.
   useEffect(() => {
-    if (!flashDone || autoPromptAttemptedRef.current || !canProvision) return;
+    if (!flashDone) {
+      autoPromptAttemptedRef.current = false;
+      return;
+    }
+    if (autoPromptAttemptedRef.current || !canProvision) return;
     autoPromptAttemptedRef.current = true;
     if (isWebSerialSupported() && espWebFlasher.lastFlashedPort) {
       startUsbProvisioning(true).catch(() => {

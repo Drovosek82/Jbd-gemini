@@ -746,6 +746,11 @@ inline void handleUpdateUpload() {
       otaFullSize = server.header("Content-Length").toInt();
       Serial.printf("[OTA] Start: %s (Content-Length=%u)\n",
                     safeCStr(upload.filename.c_str(), "firmware.bin"), (unsigned)otaFullSize);
+      if (otaFullSize > 2000000UL) {
+        otaErrorMsg = "Файл завеликий для OTA (оберіть *.app.bin, а не *.merged.bin)";
+        Serial.printf("[OTA] Rejected oversized image: %u bytes\n", (unsigned)otaFullSize);
+        break;
+      }
       otaUpdateStart();
       if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
         otaErrorMsg = Update.errorString();
@@ -812,7 +817,8 @@ inline void handleUpdateResponse() {
     return;
   }
 
-  String msg = otaErrorMsg.length() > 0 ? sanitizeJsonString(otaErrorMsg) : String("Update failed");
+  String rawErr = otaErrorMsg.length() > 0 ? otaErrorMsg : (Update.hasError() ? String(Update.errorString()) : String("Update failed"));
+  String msg = sanitizeJsonString(rawErr);
   msg.replace("\"", "'");
   otaUploadOk = false;
   otaInProgress = false;
@@ -1105,7 +1111,7 @@ inline void handleBMSGetEEPROM() {
   cmd[4] = (cs >> 8) & 0xFF;
   cmd[5] = cs & 0xFF;
   delay(40);
-  if (sendBMSCommand(cmd, sizeof(cmd), 550) && bmsResponseLength >= 27 && bmsResponse[2] == 0x00) {
+  if (sendBMSCommand(cmd, sizeof(cmd), 550) && bmsResponseLength >= 27 && bmsResponse[1] == REG_ERROR_CNTS && bmsResponse[2] == 0x00) {
     for (int i = 0; i < MESH_ERROR_CNTS; i++) {
       errs[i] = (bmsResponse[4 + i * 2] << 8) | bmsResponse[4 + i * 2 + 1];
     }

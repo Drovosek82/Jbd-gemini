@@ -709,7 +709,7 @@ inline void processPendingNodeCommand() {
       errCmd[4] = (cs >> 8) & 0xFF;
       errCmd[5] = cs & 0xFF;
       delay(40);
-      if (sendBMSCommand(errCmd, sizeof(errCmd), 550) && bmsResponseLength >= 27 && bmsResponse[2] == 0x00) {
+      if (sendBMSCommand(errCmd, sizeof(errCmd), 550) && bmsResponseLength >= 27 && bmsResponse[1] == REG_ERROR_CNTS && bmsResponse[2] == 0x00) {
         for (int i = 0; i < MESH_ERROR_CNTS; i++) {
           ack.errorCounts[i] = (bmsResponse[4 + i * 2] << 8) | bmsResponse[4 + i * 2 + 1];
         }

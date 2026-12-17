@@ -30,6 +30,7 @@ import {
 import {
   espWebFlasher,
   isWebSerialSupported,
+  DownloadProgress,
   FlashState,
   FirmwareBoard,
   getFirmwareTarget,
@@ -173,6 +174,11 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const [flashState, setFlashState] = useState<FlashState>(espWebFlasher.state);
   const [logs, setLogs] = useState<string[]>([...espWebFlasher.logs]);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress>({
+    loaded: 0,
+    total: 0,
+    percent: null,
+  });
   const [uiError, setUiError] = useState<string | null>(null);
 
   // Advanced USB options (collapsed by default)
@@ -186,7 +192,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const [boardIp, setBoardIp] = useState<string>(() => loadSavedBoardAddress());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const logEndRef = useRef<HTMLDivElement>(null);
+  const logContainerRef = useRef<HTMLDivElement>(null);
+  const autoScrollLogsRef = useRef<boolean>(true);
 
   const lang = langManager.lang;
   const t = translations[lang].flasherPage;
@@ -267,8 +274,9 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   }, [target.mergedFile]);
 
   useEffect(() => {
-    if (advancedOpen && logEndRef.current) {
-      logEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    const el = logContainerRef.current;
+    if (advancedOpen && el && autoScrollLogsRef.current) {
+      el.scrollTop = el.scrollHeight;
     }
   }, [logs, advancedOpen]);
 
@@ -344,10 +352,17 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
         targetAddress = flashAddress;
       } else {
         setIsDownloading(true);
+        setDownloadProgress({
+          loaded: 0,
+          total: availableSizeBytes || 0,
+          percent: 0,
+        });
         try {
           const downloaded = await espWebFlasher.loadGitHubRawBinary(
             target.mergedFile,
-            githubBinUrl
+            githubBinUrl,
+            (prog) => setDownloadProgress(prog),
+            availableSizeBytes
           );
           binaryData = downloaded.data;
           fileName = downloaded.name;
@@ -381,8 +396,24 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
     }
   };
 
+  const downloadDetail = (() => {
+    if (!isDownloading) return '';
+    const loadedKb = Math.round(downloadProgress.loaded / 1024);
+    const totalKb = downloadProgress.total > 0 ? Math.round(downloadProgress.total / 1024) : 0;
+    if (downloadProgress.percent !== null) {
+      return totalKb > 0
+        ? `${downloadProgress.percent}% (${loadedKb}/${totalKb} KB)`
+        : `${downloadProgress.percent}%`;
+    }
+    return loadedKb > 0 ? `${loadedKb} KB` : '...';
+  })();
+
   const statusLabel = (() => {
-    if (isDownloading) return t.flashingDownloading;
+    if (isDownloading) {
+      return downloadProgress.percent !== null
+        ? `${t.flashingDownloading} ${downloadProgress.percent}%`
+        : t.flashingDownloading;
+    }
     switch (flashState.status) {
       case 'connecting':
         return t.flashingConnecting;
@@ -710,12 +741,16 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
             {/* Progress bar */}
             {(isFlashing || flashState.status === 'done') && (
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-medium">
+                <div className="flex items-center justify-between text-xs font-medium gap-2">
                   <span className={isDark ? 'text-slate-300' : 'text-slate-700'}>
                     {statusLabel}
                   </span>
-                  <span className="font-mono font-bold text-cyan-500">
-                    {isDownloading ? '...' : `${flashState.percent}%`}
+                  <span className="font-mono font-bold text-cyan-500 shrink-0">
+                    {isDownloading
+                      ? downloadDetail
+                      : flashState.status === 'connecting' || flashState.status === 'erasing'
+                      ? '...'
+                      : `${flashState.percent}%`}
                   </span>
                 </div>
                 <div
@@ -724,13 +759,25 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                   }`}
                 >
                   <div
-                    className={`h-full transition-all duration-200 ${
+                    className={`h-full transition-all duration-150 ${
                       flashState.status === 'done'
                         ? 'bg-emerald-500'
+                        : (isDownloading && downloadProgress.percent === null) ||
+                          flashState.status === 'connecting' ||
+                          flashState.status === 'erasing'
+                        ? 'bg-gradient-to-r from-cyan-500 via-sky-400 to-blue-500 animate-pulse'
                         : 'bg-gradient-to-r from-cyan-500 to-blue-500'
                     }`}
                     style={{
-                      width: `${isDownloading ? 12 : flashState.percent}%`,
+                      width: `${
+                        isDownloading
+                          ? downloadProgress.percent !== null
+                            ? Math.max(4, downloadProgress.percent)
+                            : 100
+                          : flashState.status === 'connecting' || flashState.status === 'erasing'
+                          ? 100
+                          : flashState.percent
+                      }%`,
                     }}
                   />
                 </div>
@@ -930,6 +977,13 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                     </button>
                   </div>
                   <div
+                    ref={logContainerRef}
+                    onScroll={() => {
+                      const el = logContainerRef.current;
+                      if (!el) return;
+                      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                      autoScrollLogsRef.current = distFromBottom < 24;
+                    }}
                     className={`h-44 overflow-y-auto rounded-xl border p-3 font-mono text-[11px] leading-relaxed ${
                       isDark
                         ? 'bg-slate-950 border-slate-800 text-slate-300'
@@ -945,7 +999,6 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                         </div>
                       ))
                     )}
-                    <div ref={logEndRef} />
                   </div>
                 </div>
               </div>

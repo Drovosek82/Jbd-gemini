@@ -3,8 +3,143 @@ import type { ProvisionPayload, ProvisionResult } from './bleProvisioning';
 
 export type SerialProvisionStage = 'waiting_reboot' | 'opening' | 'sending' | 'waiting';
 
+const ESPRESSIF_USB_VID = 0x303a;
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('USB-налаштування пропущено користувачем.'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new Error('USB-налаштування пропущено користувачем.'));
+    };
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function safeClosePortIfOpen(port: SerialPort): Promise<void> {
+  if (!port.readable && !port.writable) return;
+  try {
+    if (port.readable?.locked) {
+      // Cannot cancel locked reader externally without reference, port.close() below will still be attempted
+    }
+    await port.close();
+  } catch {
+    // ignore close errors on already disconnected/closing port
+  }
+  await new Promise((r) => setTimeout(r, 150));
+}
+
+async function findMatchingReenumeratedPort(
+  previousPort: SerialPort,
+  waitMs: number,
+  signal?: AbortSignal
+): Promise<SerialPort> {
+  if (typeof navigator === 'undefined' || !('serial' in navigator)) {
+    return previousPort;
+  }
+
+  const origInfo = previousPort.getInfo?.() || {};
+  const matchScore = (candidate: SerialPort): number => {
+    const info = candidate.getInfo?.() || {};
+    if (
+      origInfo.usbVendorId &&
+      info.usbVendorId === origInfo.usbVendorId &&
+      origInfo.usbProductId &&
+      info.usbProductId === origInfo.usbProductId
+    ) {
+      return candidate === previousPort ? 4 : 5;
+    }
+    if (origInfo.usbVendorId && info.usbVendorId === origInfo.usbVendorId) {
+      return candidate === previousPort ? 2 : 3;
+    }
+    if (info.usbVendorId === ESPRESSIF_USB_VID) {
+      return candidate === previousPort ? 1 : 2;
+    }
+    return candidate === previousPort ? 1 : 0;
+  };
+
+  const pickBest = async (): Promise<SerialPort | null> => {
+    try {
+      const ports = await navigator.serial.getPorts();
+      if (!ports.length) return null;
+      let best: SerialPort | null = null;
+      let bestScore = -1;
+      for (const p of ports) {
+        const sc = matchScore(p);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = p;
+        }
+      }
+      return bestScore > 0 ? best : ports[0];
+    } catch {
+      return null;
+    }
+  };
+
+  const immediate = await pickBest();
+  if (immediate && immediate !== previousPort) {
+    return immediate;
+  }
+
+  return await new Promise<SerialPort>((resolve, reject) => {
+    let settled = false;
+
+    const finish = async (p: SerialPort) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      resolve(p);
+    };
+
+    const onConnect = (ev: Event) => {
+      const connectedPort = (ev as unknown as { target?: SerialPort }).target;
+      if (connectedPort) {
+        finish(connectedPort);
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      reject(new Error('USB-налаштування пропущено користувачем.'));
+    };
+
+    const pollTimer = setInterval(async () => {
+      const found = await pickBest();
+      if (found && found !== previousPort) {
+        finish(found);
+      }
+    }, 250);
+
+    const timeoutTimer = setTimeout(async () => {
+      const found = await pickBest();
+      finish(found || previousPort);
+    }, waitMs);
+
+    const cleanupListeners = () => {
+      clearInterval(pollTimer);
+      clearTimeout(timeoutTimer);
+      navigator.serial.removeEventListener('connect', onConnect);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    navigator.serial.addEventListener('connect', onConnect);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /**
- * Send JSON {"cmd":"provision",...} over an existing (or freshly requested) USB SerialPort
+ * Send JSON {"cmd":"provision",...} over an existing (or freshly re-enumerated) USB SerialPort
  * at 115200 baud and wait for the standalone JSON response line from firmware.
  */
 export async function provisionBoardOverSerial(
@@ -15,6 +150,7 @@ export async function provisionBoardOverSerial(
     rebootDelayMs?: number;
     timeoutMs?: number;
     signal?: AbortSignal;
+    onResolvedPort?: (resolved: SerialPort) => void;
   }
 ): Promise<ProvisionResult> {
   const rebootDelayMs = options?.rebootDelayMs ?? 2000;
@@ -27,43 +163,38 @@ export async function provisionBoardOverSerial(
     }
   };
 
+  let activePort = port;
+
   if (rebootDelayMs > 0) {
     onStatus?.('waiting_reboot');
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(resolve, rebootDelayMs);
-      if (signal) {
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(t);
-            reject(new Error('USB-налаштування пропущено користувачем.'));
-          },
-          { once: true }
-        );
-      }
-    });
+    // Wait rebootDelayMs while also listening for ESP32-S3 Native USB CDC re-enumeration
+    const [resolved] = await Promise.all([
+      findMatchingReenumeratedPort(port, rebootDelayMs, signal),
+      waitWithAbort(rebootDelayMs, signal),
+    ]);
+    activePort = resolved;
+  } else {
+    activePort = await findMatchingReenumeratedPort(port, 350, signal);
   }
 
+  options?.onResolvedPort?.(activePort);
   checkAborted();
   onStatus?.('opening');
 
-  // If the port is still open (e.g. from esptool-js), close & reopen cleanly at 115200 baud.
-  if (port.readable || port.writable) {
-    try {
-      await port.close();
-    } catch {
-      // ignore if already closing
-    }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-
-  // Native USB CDC (ESP32-S3/C3) briefly re-enumerates after hard reset; retry open once or twice.
+  // Native USB CDC (ESP32-S3/C3) briefly re-enumerates after hard reset; search fresh port across retries.
   let opened = false;
   let lastOpenErr: unknown = null;
-  for (let attempt = 0; attempt < 3 && !opened; attempt++) {
+  for (let attempt = 0; attempt < 4 && !opened; attempt++) {
     checkAborted();
+    if (attempt > 0) {
+      activePort = await findMatchingReenumeratedPort(activePort, 500, signal);
+      options?.onResolvedPort?.(activePort);
+    }
+
+    await safeClosePortIfOpen(activePort);
+
     try {
-      await port.open({ baudRate: 115200 });
+      await activePort.open({ baudRate: 115200 });
       opened = true;
     } catch (err: any) {
       lastOpenErr = err;
@@ -72,7 +203,7 @@ export async function provisionBoardOverSerial(
         opened = true;
         break;
       }
-      await new Promise((r) => setTimeout(r, 500));
+      await waitWithAbort(500, signal);
     }
   }
 
@@ -103,18 +234,12 @@ export async function provisionBoardOverSerial(
     } catch {
       // ignore
     }
-    try {
-      if (port.readable || port.writable) {
-        await port.close();
-      }
-    } catch {
-      // ignore
-    }
+    await safeClosePortIfOpen(activePort);
   };
 
   try {
     checkAborted();
-    if (!port.writable || !port.readable) {
+    if (!activePort.writable || !activePort.readable) {
       throw new Error('USB-порт не готовий до читання/запису.');
     }
 
@@ -122,13 +247,18 @@ export async function provisionBoardOverSerial(
     const jsonLine = `${JSON.stringify(payload)}\n`;
     const bytes = new TextEncoder().encode(jsonLine);
 
-    writer = port.writable.getWriter();
+    // Acquire reader before sending so fast firmware replies are never missed
+    reader = activePort.readable.getReader();
+
+    // Send twice at a 500ms interval in case the first packet lands during ESP32-S3 USB CDC warm-up
+    writer = activePort.writable.getWriter();
+    await writer.write(bytes);
+    await waitWithAbort(500, signal);
     await writer.write(bytes);
     writer.releaseLock();
     writer = null;
 
     onStatus?.('waiting');
-    reader = port.readable.getReader();
 
     const decoder = new TextDecoder('utf-8');
     let buffer = '';

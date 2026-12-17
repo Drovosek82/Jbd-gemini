@@ -19,8 +19,21 @@ inline String provRxBuffer = "";
 inline String provPendingPayload = "";
 
 inline String provSerialBuffer = "";
+inline String provLastHandledPayload = "";
+inline unsigned long provLastHandledAtMs = 0;
+inline bool provLastOk = false;
+inline bool provLastWifiOk = false;
+inline String provLastIp = "";
+inline bool provLastMqttOk = false;
+inline String provLastErr = "";
 
 inline void provSendResult(bool ok, bool wifiOk, const String& ipStr, bool mqttOk, const String& errMsg) {
+  provLastOk = ok;
+  provLastWifiOk = wifiOk;
+  provLastIp = ipStr;
+  provLastMqttOk = mqttOk;
+  provLastErr = errMsg;
+
   StaticJsonDocument<512> res;
   res["ok"] = ok;
   res["wifi"] = wifiOk;
@@ -148,7 +161,7 @@ inline void provPollSerial() {
         provPending = true;
         return;
       }
-    } else if (provSerialBuffer.length() < 2048) {
+    } else if (provSerialBuffer.length() < 1024) {
       provSerialBuffer += c;
     } else {
       // Prevent unbounded growth on noisy/binary input
@@ -166,6 +179,12 @@ inline void handleBleProvisioning() {
   String raw = provPendingPayload;
   provPendingPayload = "";
 
+  // Deduplicate immediate USB retry (sent 500ms apart) and echo last result without reconnecting
+  if (provLastHandledAtMs > 0 && (millis() - provLastHandledAtMs) < 10000UL && raw == provLastHandledPayload) {
+    provSendResult(provLastOk, provLastWifiOk, provLastIp, provLastMqttOk, provLastErr);
+    return;
+  }
+
   DynamicJsonDocument doc(1536);
   if (deserializeJson(doc, raw)) {
     provSendResult(false, false, "", false, "Некоректний JSON команди налаштування");
@@ -177,6 +196,9 @@ inline void handleBleProvisioning() {
     provSendResult(false, false, "", false, "Невідома команда (очікується provision)");
     return;
   }
+
+  provLastHandledPayload = raw;
+  provLastHandledAtMs = millis();
 
   String ssid = doc["wifi_ssid"] | "";
   String pass = doc["wifi_pass"] | "";

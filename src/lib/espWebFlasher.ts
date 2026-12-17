@@ -94,6 +94,12 @@ export function isWebSerialSupported(): boolean {
   return typeof navigator !== 'undefined' && 'serial' in navigator;
 }
 
+export interface DownloadProgress {
+  loaded: number;
+  total: number; // 0 if unknown
+  percent: number | null;
+}
+
 class EspWebFlasherService {
   public state: FlashState = {
     status: 'idle',
@@ -251,10 +257,13 @@ class EspWebFlasherService {
 
   /**
    * Download prebuilt merged binary directly from GitHub Raw into Uint8Array
+   * with real streaming progress reporting.
    */
   public async loadGitHubRawBinary(
     mergedFileName: string = FIRMWARE_TARGETS.s3_display.mergedFile,
-    preferredUrl?: string | null
+    preferredUrl?: string | null,
+    onProgress?: (progress: DownloadProgress) => void,
+    knownSizeBytes?: number | null
   ): Promise<{ name: string; data: Uint8Array; url: string }> {
     const defaultCandidates = this.getGithubRawCandidates(mergedFileName);
     const candidates =
@@ -266,14 +275,61 @@ class EspWebFlasherService {
     for (const baseUrl of candidates) {
       const fetchUrl = `${baseUrl}?t=${Date.now()}`;
       this.appendLog(`[GitHub] Завантаження ${mergedFileName}...`);
+      onProgress?.({ loaded: 0, total: knownSizeBytes || 0, percent: 0 });
       try {
         const res = await fetch(fetchUrl, { cache: 'no-store' });
         lastStatus = res.status;
         if (res.status !== 200) continue;
 
         const contentType = res.headers.get('content-type') || '';
-        const buf = await res.arrayBuffer();
-        const data = new Uint8Array(buf);
+        const lenHeader = res.headers.get('content-length');
+        const parsedLen = lenHeader ? parseInt(lenHeader, 10) : 0;
+        const totalBytes =
+          Number.isFinite(parsedLen) && parsedLen > 0
+            ? parsedLen
+            : knownSizeBytes && knownSizeBytes > 0
+            ? knownSizeBytes
+            : 0;
+
+        let data: Uint8Array;
+        const reader = res.body?.getReader();
+
+        if (reader) {
+          const chunks: Uint8Array[] = [];
+          let loaded = 0;
+          let lastEmitMs = 0;
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              chunks.push(value);
+              loaded += value.byteLength;
+              const now = performance.now();
+              if (now - lastEmitMs >= 60) {
+                lastEmitMs = now;
+                const effectiveTotal = totalBytes > 0 ? Math.max(totalBytes, loaded) : 0;
+                const pct =
+                  effectiveTotal > 0
+                    ? Math.min(99, Math.round((loaded / effectiveTotal) * 100))
+                    : null;
+                onProgress?.({ loaded, total: effectiveTotal, percent: pct });
+              }
+            }
+          }
+
+          data = new Uint8Array(loaded);
+          let offset = 0;
+          for (const c of chunks) {
+            data.set(c, offset);
+            offset += c.byteLength;
+          }
+          onProgress?.({ loaded, total: loaded, percent: 100 });
+        } else {
+          const buf = await res.arrayBuffer();
+          data = new Uint8Array(buf);
+          onProgress?.({ loaded: data.length, total: data.length, percent: 100 });
+        }
 
         const headerAscii = String.fromCharCode(...data.slice(0, Math.min(15, data.length))).toLowerCase();
         if (
@@ -524,6 +580,34 @@ class EspWebFlasherService {
         this.appendLog('[ESPLoader] USB-порт переініціалізовано після перезавантаження плати.');
       }
 
+      // Explicit hardware reset pulse (DTR=false, RTS=true -> 100ms -> RTS=false) to guarantee ESP32-S3 exits Download Mode
+      if (port && (port.readable || port.writable)) {
+        try {
+          await port.setSignals({ dataTerminalReady: false, requestToSend: true });
+          await new Promise((r) => setTimeout(r, 100));
+          await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+        } catch {
+          // Ignore if USB CDC already disconnected during hard reset
+        }
+      }
+
+      // Always release esptool transport & serial port BEFORE notifying status='done' so Web Serial provisioning has exclusive access
+      if (transport) {
+        try {
+          await transport.disconnect();
+        } catch {
+          // ignore disconnect errors after reset
+        }
+        transport = null;
+      }
+      if (port && (port.readable || port.writable)) {
+        try {
+          await port.close();
+        } catch {
+          // ignore if already closed by transport
+        }
+      }
+
       this.lastFlashedPort = port;
       this.state.status = 'done';
       this.appendLog('[OK] ✅ Прошивку успішно завершено! Можна переходити до Кроку 3.');
@@ -564,7 +648,7 @@ class EspWebFlasherService {
           // ignore disconnect errors after reset
         }
       }
-      if (port && port.readable) {
+      if (port && (port.readable || port.writable)) {
         try {
           await port.close();
         } catch {

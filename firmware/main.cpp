@@ -12,6 +12,7 @@
 #include "web_server.h"
 
 void setup() {
+  Serial.setRxBufferSize(1024);
   Serial.begin(115200);
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
 

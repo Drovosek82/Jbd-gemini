@@ -528,9 +528,12 @@ function gNav(id, el) {
     <h3>⬆ OTA Оновлення прошивки (.bin)</h3>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       <input type="file" id="otaFile" accept=".bin" style="font-size:11px;color:var(--txt)">
-      <button class="bwn" onclick="otaUpload()">🚀 Зашити OTA</button>
+      <button class="bwn" id="otaBtn" onclick="otaUpload()">🚀 Зашити OTA</button>
     </div>
-    <div class="hint" id="otaStat" style="margin-top:6px">Оберіть скомпільований .bin файл прошивки</div>
+    <div id="otaProgWrap" style="display:none;margin-top:8px">
+      <div class="bar" style="height:10px"><div class="bar-f" id="otaProgBar" style="width:0%;background:var(--ac);transition:width .15s"></div></div>
+    </div>
+    <div class="hint" id="otaStat" style="margin-top:6px">Оберіть скомпільований *.app.bin файл прошивки (до 1.9 МБ)</div>
   </div>
 </div>
 
@@ -1390,24 +1393,86 @@ function loadBleNetState() {
 
 function otaUpload() {
   const inp = document.getElementById('otaFile');
+  const btn = document.getElementById('otaBtn');
+  const wrap = document.getElementById('otaProgWrap');
+  const bar = document.getElementById('otaProgBar');
+  const stat = document.getElementById('otaStat');
   const file = inp && inp.files && inp.files[0];
   if (!file) { toast('Оберіть .bin файл прошивки', 'er'); return; }
-  const stat = document.getElementById('otaStat');
-  if (stat) stat.textContent = 'Завантаження прошивки (' + (file.size / 1024).toFixed(0) + ' КБ)...';
+
+  const maxOtaBytes = Math.floor(1.9 * 1024 * 1024);
+  if (file.size > maxOtaBytes) {
+    const warnMsg = 'Обрано завеликий файл (ймовірно merged.bin). Для OTA оберіть лише app.bin!';
+    if (wrap) wrap.style.display = 'none';
+    if (stat) {
+      stat.style.color = 'var(--err)';
+      stat.textContent = '⚠ ' + warnMsg;
+    }
+    toast(warnMsg, 'er');
+    return;
+  }
+
+  if (stat) {
+    stat.style.color = 'var(--mut)';
+    stat.textContent = 'Завантаження прошивки: 0% (' + (file.size / 1024).toFixed(0) + ' КБ)...';
+  }
+  if (wrap) wrap.style.display = 'block';
+  if (bar) { bar.style.width = '0%'; bar.style.background = 'var(--ac)'; }
+  if (btn) btn.disabled = true;
+
   const fd = new FormData();
   fd.append('update', file, file.name);
-  fetch(EP_UPDATE, { method: 'POST', body: fd })
-    .then(r => r.json())
-    .then(d => {
-      if (d.status === 'ok') {
-        if (stat) stat.textContent = '✓ Прошивку оновлено! Перезавантаження...';
-        toast('✓ OTA успішне, перезапуск...', 'ok');
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', EP_UPDATE, true);
+
+  xhr.upload.onprogress = function(ev) {
+    if (!ev.lengthComputable || ev.total <= 0) return;
+    const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+    if (bar) bar.style.width = pct + '%';
+    if (stat) {
+      if (pct >= 100) {
+        stat.style.color = 'var(--warn)';
+        stat.textContent = 'Запис у флеш та перезавантаження (10 с)...';
       } else {
-        if (stat) stat.textContent = 'Помилка: ' + (d.message || 'OTA failed');
-        toast('Помилка OTA', 'er');
+        stat.textContent = 'Передача прошивки: ' + pct + '% (' + (ev.loaded / 1024).toFixed(0) + ' / ' + (ev.total / 1024).toFixed(0) + ' КБ)';
       }
-    })
-    .catch(() => toast('Помилка з’єднання під час OTA', 'er'));
+    }
+  };
+
+  xhr.onload = function() {
+    if (btn) btn.disabled = false;
+    let d = null;
+    try { d = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
+    if (xhr.status >= 200 && xhr.status < 300 && d && d.status === 'ok') {
+      if (bar) { bar.style.width = '100%'; bar.style.background = 'var(--ac2)'; }
+      if (stat) {
+        stat.style.color = 'var(--ac2)';
+        stat.textContent = '✓ Прошивку оновлено! Запис у флеш та перезавантаження (10 с)...';
+      }
+      toast('✓ OTA успішне, перезапуск...', 'ok');
+    } else {
+      const errMsg = (d && d.message) ? d.message : ('HTTP ' + xhr.status);
+      if (bar) bar.style.background = 'var(--err)';
+      if (stat) {
+        stat.style.color = 'var(--err)';
+        stat.textContent = 'Помилка OTA: ' + errMsg;
+      }
+      toast('Помилка OTA: ' + errMsg, 'er');
+    }
+  };
+
+  xhr.onerror = function() {
+    if (btn) btn.disabled = false;
+    if (bar) bar.style.background = 'var(--err)';
+    if (stat) {
+      stat.style.color = 'var(--err)';
+      stat.textContent = 'Помилка з’єднання під час OTA';
+    }
+    toast('Помилка з’єднання під час OTA', 'er');
+  };
+
+  xhr.send(fd);
 }
 
 let updatingMosfet = false;
