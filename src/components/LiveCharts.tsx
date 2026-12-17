@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { bleManager } from '../lib/bleManager';
+import { langManager, translations } from '../lib/i18n';
 import { TelemetryHistoryPoint } from '../types/bms';
 import {
   AreaChart,
@@ -40,12 +41,18 @@ export const LiveCharts: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (isPaused) return;
-    return bleManager.subscribe(() => setTick((t) => t + 1));
+    const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
+    if (isPaused) return unsubLang;
+    const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
+    return () => {
+      unsubBle();
+      unsubLang();
+    };
   }, [isPaused]);
 
   const rawHistory = bleManager.history;
   const thresholds = bleManager.thresholds;
+  const t = translations[langManager.lang].chartsPage;
 
   // Filter history based on selected time window
   const filteredHistory = useMemo(() => {
@@ -178,17 +185,17 @@ export const LiveCharts: React.FC = () => {
           bleManager.history = imported;
           localStorage.setItem('jbd_bms_history', JSON.stringify(imported));
           setTick((t) => t + 1);
-          alert(`Успішно імпортовано ${imported.length} точок історичних даних!`);
+          alert(`${t.importSuccess} ${imported.length}`);
         }
       } catch (err) {
-        alert('Помилка при читанні CSV файлу.');
+        alert(t.importError);
       }
     };
     reader.readAsText(file);
   };
 
   const handleClearHistory = () => {
-    if (confirm('Очистити всю збережену історію телеметрії?')) {
+    if (confirm(t.clearConfirm)) {
       bleManager.history = [];
       localStorage.removeItem('jbd_bms_history');
       setTick((t) => t + 1);
@@ -202,10 +209,10 @@ export const LiveCharts: React.FC = () => {
         <div>
           <h2 className="text-lg font-bold text-white flex items-center gap-2">
             <BarChart3 className="w-5 h-5 text-cyan-400" />
-            <span>Візуалізація Телеметрії та Історичні Графіки</span>
+            <span>{t.title}</span>
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Моніторинг в реальному часі та аналіз динаміки SOC %, напруги, струму й температур за обраний період
+            {t.subtitle}
           </p>
         </div>
 
@@ -213,11 +220,11 @@ export const LiveCharts: React.FC = () => {
           {/* Time Filter Buttons */}
           <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800">
             {[
-              { id: '5m', label: '5 хв (Live)' },
-              { id: '1h', label: '1 год' },
-              { id: '24h', label: '24 год' },
-              { id: '7d', label: '7 днів' },
-              { id: 'all', label: 'Всі' },
+              { id: '5m', label: t.ranges.r5m },
+              { id: '1h', label: t.ranges.r1h },
+              { id: '24h', label: t.ranges.r24h },
+              { id: '7d', label: t.ranges.r7d },
+              { id: 'all', label: t.ranges.rAll },
             ].map((range) => (
               <button
                 key={range.id}
@@ -242,7 +249,7 @@ export const LiveCharts: React.FC = () => {
             }`}
           >
             {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-            <span>{isPaused ? 'Відновити' : 'Пауза'}</span>
+            <span>{isPaused ? t.resume : t.pause}</span>
           </button>
 
           <button
@@ -251,7 +258,7 @@ export const LiveCharts: React.FC = () => {
             className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-white flex items-center space-x-1.5 shadow-sm disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Експорт</span>
+            <span>{t.exportBtn}</span>
           </button>
 
           <input
@@ -266,7 +273,7 @@ export const LiveCharts: React.FC = () => {
             className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 flex items-center space-x-1.5"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>Імпорт</span>
+            <span>{t.importBtn}</span>
           </button>
 
           <button
@@ -285,14 +292,14 @@ export const LiveCharts: React.FC = () => {
         <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
           <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1">
             <Battery className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Заряд (SOC)</span>
+            <span>{t.stats.socTitle}</span>
           </span>
           <div className="my-1">
             <span className="text-xl font-bold font-mono text-white">{stats.avgSoc}%</span>
           </div>
           <div className="text-[10px] text-slate-400 flex justify-between font-mono">
-            <span>Мін: {stats.minSoc}%</span>
-            <span>Макс: {stats.maxSoc}%</span>
+            <span>{t.stats.min} {stats.minSoc}%</span>
+            <span>{t.stats.max} {stats.maxSoc}%</span>
           </div>
         </div>
 
@@ -300,14 +307,14 @@ export const LiveCharts: React.FC = () => {
         <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
           <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1">
             <Zap className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Сер. Напруга</span>
+            <span>{t.stats.avgVoltage}</span>
           </span>
           <div className="my-1">
             <span className="text-xl font-bold font-mono text-white">{stats.avgVoltage} V</span>
           </div>
           <div className="text-[10px] text-slate-400 flex justify-between font-mono">
-            <span>Мін: {stats.minVoltage}V</span>
-            <span>Макс: {stats.maxVoltage}V</span>
+            <span>{t.stats.min} {stats.minVoltage}V</span>
+            <span>{t.stats.max} {stats.maxVoltage}V</span>
           </div>
         </div>
 
@@ -315,37 +322,37 @@ export const LiveCharts: React.FC = () => {
         <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
           <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1">
             <Activity className="w-3.5 h-3.5 text-amber-400" />
-            <span>Пік Розряду</span>
+            <span>{t.stats.peakDischarge}</span>
           </span>
           <div className="my-1">
             <span className="text-xl font-bold font-mono text-amber-400">-{stats.maxDischargeCurrent.toFixed(1)} A</span>
           </div>
-          <div className="text-[10px] text-slate-400 font-mono">Максимальний відтік</div>
+          <div className="text-[10px] text-slate-400 font-mono">{t.stats.maxOutflow}</div>
         </div>
 
         {/* Peak Charge Current */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
           <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1">
             <Activity className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Пік Заряду</span>
+            <span>{t.stats.peakCharge}</span>
           </span>
           <div className="my-1">
             <span className="text-xl font-bold font-mono text-emerald-400">+{stats.maxChargeCurrent.toFixed(1)} A</span>
           </div>
-          <div className="text-[10px] text-slate-400 font-mono">Максимальний приплив</div>
+          <div className="text-[10px] text-slate-400 font-mono">{t.stats.maxInflow}</div>
         </div>
 
         {/* Max Temperature */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
           <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1">
             <Thermometer className="w-3.5 h-3.5 text-rose-400" />
-            <span>Макс. Температура</span>
+            <span>{t.stats.maxTemp}</span>
           </span>
           <div className="my-1">
             <span className="text-xl font-bold font-mono text-white">{stats.maxTemp.toFixed(1)} °C</span>
           </div>
           <div className="text-[10px] text-slate-400 font-mono">
-            Поріг: {thresholds.tempHigh}°C
+            {t.stats.threshold} {thresholds.tempHigh}°C
           </div>
         </div>
 
@@ -353,23 +360,23 @@ export const LiveCharts: React.FC = () => {
         <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
           <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1">
             <Layers className="w-3.5 h-3.5 text-purple-400" />
-            <span>Макс. Розбаланс</span>
+            <span>{t.stats.maxImbalance}</span>
           </span>
           <div className="my-1">
             <span className="text-xl font-bold font-mono text-purple-300">{stats.maxDelta} mV</span>
           </div>
-          <div className="text-[10px] text-slate-400 font-mono">ΔV між осередками</div>
+          <div className="text-[10px] text-slate-400 font-mono">{t.stats.deltaDesc}</div>
         </div>
       </div>
 
       {/* Chart Category Switcher */}
       <div className="flex border-b border-slate-800 space-x-2 pb-2">
         {[
-          { id: 'all', label: 'Усі Графіки' },
-          { id: 'soc', label: 'Рівень Заряду (SOC %)' },
-          { id: 'vi', label: 'Напруга (V) & Струм (A)' },
-          { id: 'temp', label: 'Температури (°C)' },
-          { id: 'cells', label: 'Осередки Min/Max & ΔV' },
+          { id: 'all', label: t.tabs.all },
+          { id: 'soc', label: t.tabs.soc },
+          { id: 'vi', label: t.tabs.vi },
+          { id: 'temp', label: t.tabs.temp },
+          { id: 'cells', label: t.tabs.cells },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -391,10 +398,10 @@ export const LiveCharts: React.FC = () => {
           <div className="flex items-center justify-between mb-4">
             <h4 className="text-sm font-bold text-slate-200 flex items-center gap-2">
               <Battery className="w-4 h-4 text-emerald-400" />
-              <span>Динаміка Рівня Заряду (SOC %)</span>
+              <span>{t.graphSocTitle}</span>
             </h4>
             <span className="text-xs text-slate-400 font-mono">
-              Точок у вибірці: {filteredHistory.length}
+              {t.pointsCount} {filteredHistory.length}
             </span>
           </div>
 
@@ -414,12 +421,12 @@ export const LiveCharts: React.FC = () => {
                   <Tooltip
                     contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '0.75rem', color: '#fff' }}
                   />
-                  <ReferenceLine y={thresholds.socLow} label={{ value: `Поріг Низький ${thresholds.socLow}%`, fill: '#f59e0b', fontSize: 10 }} stroke="#f59e0b" strokeDasharray="3 3" />
-                  <ReferenceLine y={thresholds.socCriticalLow} label={{ value: `Критичний ${thresholds.socCriticalLow}%`, fill: '#f43f5e', fontSize: 10 }} stroke="#f43f5e" strokeDasharray="3 3" />
+                  <ReferenceLine y={thresholds.socLow} label={{ value: `${t.lowThreshold} ${thresholds.socLow}%`, fill: '#f59e0b', fontSize: 10 }} stroke="#f59e0b" strokeDasharray="3 3" />
+                  <ReferenceLine y={thresholds.socCriticalLow} label={{ value: `${t.criticalThreshold} ${thresholds.socCriticalLow}%`, fill: '#f43f5e', fontSize: 10 }} stroke="#f43f5e" strokeDasharray="3 3" />
                   <Area
                     type="monotone"
                     dataKey="soc"
-                    name="Заряд SOC (%)"
+                    name={t.socSeriesName}
                     stroke="#10b981"
                     strokeWidth={2}
                     fillOpacity={1}
@@ -429,7 +436,7 @@ export const LiveCharts: React.FC = () => {
               </ResponsiveContainer>
             ) : (
               <div className="h-full flex items-center justify-center text-slate-500 text-xs">
-                Очікування даних історії...
+                {t.waitingHistory}
               </div>
             )}
           </div>
@@ -442,7 +449,7 @@ export const LiveCharts: React.FC = () => {
           <div className="flex items-center justify-between mb-4">
             <h4 className="text-sm font-bold text-slate-200 flex items-center gap-2">
               <Zap className="w-4 h-4 text-cyan-400" />
-              <span>Загальна Напруга (V) та Струм (A)</span>
+              <span>{t.graphViTitle}</span>
             </h4>
           </div>
 
@@ -462,7 +469,7 @@ export const LiveCharts: React.FC = () => {
                     yAxisId="left"
                     type="monotone"
                     dataKey="voltage"
-                    name="Напруга (V)"
+                    name={t.voltageSeries}
                     stroke="#38bdf8"
                     strokeWidth={2}
                     dot={false}
@@ -471,7 +478,7 @@ export const LiveCharts: React.FC = () => {
                     yAxisId="right"
                     type="monotone"
                     dataKey="current"
-                    name="Струм (A)"
+                    name={t.currentSeries}
                     stroke="#f59e0b"
                     strokeWidth={2}
                     dot={false}
@@ -480,7 +487,7 @@ export const LiveCharts: React.FC = () => {
               </ResponsiveContainer>
             ) : (
               <div className="h-full flex items-center justify-center text-slate-500 text-xs">
-                Немає даних телеметрії
+                {t.noTelemetry}
               </div>
             )}
           </div>
@@ -493,7 +500,7 @@ export const LiveCharts: React.FC = () => {
           <div className="flex items-center justify-between mb-4">
             <h4 className="text-sm font-bold text-slate-200 flex items-center gap-2">
               <Thermometer className="w-4 h-4 text-amber-400" />
-              <span>Температури Датчиків NTC1 та NTC2 (°C)</span>
+              <span>{t.graphTempTitle}</span>
             </h4>
           </div>
 
@@ -508,11 +515,11 @@ export const LiveCharts: React.FC = () => {
                     contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '0.75rem', color: '#fff' }}
                   />
                   <Legend wrapperStyle={{ paddingTop: '10px' }} />
-                  <ReferenceLine y={thresholds.tempHigh} label={{ value: `Поріг перегріву ${thresholds.tempHigh}°C`, fill: '#ef4444', fontSize: 10 }} stroke="#ef4444" strokeDasharray="4 4" />
+                  <ReferenceLine y={thresholds.tempHigh} label={{ value: `${t.overheatThreshold} ${thresholds.tempHigh}°C`, fill: '#ef4444', fontSize: 10 }} stroke="#ef4444" strokeDasharray="4 4" />
                   <Line
                     type="monotone"
                     dataKey="temp1"
-                    name="NTC1 Осередки (°C)"
+                    name={t.ntc1Series}
                     stroke="#f59e0b"
                     strokeWidth={2}
                     dot={false}
@@ -520,7 +527,7 @@ export const LiveCharts: React.FC = () => {
                   <Line
                     type="monotone"
                     dataKey="temp2"
-                    name="NTC2 Батарея (°C)"
+                    name={t.ntc2Series}
                     stroke="#ec4899"
                     strokeWidth={2}
                     dot={false}
@@ -529,7 +536,7 @@ export const LiveCharts: React.FC = () => {
               </ResponsiveContainer>
             ) : (
               <div className="h-full flex items-center justify-center text-slate-500 text-xs">
-                Немає температурних даних
+                {t.noTempData}
               </div>
             )}
           </div>
@@ -542,7 +549,7 @@ export const LiveCharts: React.FC = () => {
           <div className="flex items-center justify-between mb-4">
             <h4 className="text-sm font-bold text-slate-200 flex items-center gap-2">
               <Layers className="w-4 h-4 text-purple-400" />
-              <span>Осередки: Min/Max V та ΔV (мВ)</span>
+              <span>{t.graphCellsTitle}</span>
             </h4>
           </div>
 
@@ -562,7 +569,7 @@ export const LiveCharts: React.FC = () => {
                     yAxisId="left"
                     type="monotone"
                     dataKey="maxCell"
-                    name="Max Cell (V)"
+                    name={t.maxCellSeries}
                     stroke="#a855f7"
                     strokeWidth={2}
                     dot={false}
@@ -571,7 +578,7 @@ export const LiveCharts: React.FC = () => {
                     yAxisId="left"
                     type="monotone"
                     dataKey="minCell"
-                    name="Min Cell (V)"
+                    name={t.minCellSeries}
                     stroke="#eab308"
                     strokeWidth={2}
                     dot={false}
@@ -580,7 +587,7 @@ export const LiveCharts: React.FC = () => {
                     yAxisId="right"
                     type="monotone"
                     dataKey="delta"
-                    name="Delta ΔV (mV)"
+                    name={t.deltaSeries}
                     stroke="#ec4899"
                     strokeWidth={1.5}
                     strokeDasharray="4 4"
@@ -590,7 +597,7 @@ export const LiveCharts: React.FC = () => {
               </ResponsiveContainer>
             ) : (
               <div className="h-full flex items-center justify-center text-slate-500 text-xs">
-                Немає даних осередків
+                {t.noCellsData}
               </div>
             )}
           </div>

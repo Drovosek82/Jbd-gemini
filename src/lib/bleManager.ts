@@ -9,6 +9,7 @@ import {
 } from '../types/bms';
 import { playWarningBeep, playDangerAlarm } from './soundAlerts';
 import { esp32WifiService } from './esp32WifiService';
+import { langManager } from './i18n';
 import {
   JBD_SERVICE_UUID,
   JBD_NOTIFY_CHAR_UUID,
@@ -311,7 +312,7 @@ export function createEmptyBmsData(): BmsData {
     maxCellIndex: 0,
     minCellIndex: 0,
     deltaVoltage: 0,
-    hardwareName: 'Не підключено',
+    hardwareName: langManager.lang === 'uk' ? 'Не підключено' : 'Disconnected',
     softwareVersion: '—',
     lastUpdated: new Date(),
   };
@@ -447,9 +448,10 @@ export class BmsBleManager {
   }
 
   public addLog(type: 'tx' | 'rx' | 'info' | 'error', hex: string, description: string, command?: string) {
+    const locale = langManager.lang === 'uk' ? 'uk-UA' : 'en-GB';
     const entry: BleLogEntry = {
       id: Math.random().toString(36).substring(2, 9),
-      timestamp: new Date().toLocaleTimeString('uk-UA', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 }),
+      timestamp: new Date().toLocaleTimeString(locale, { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 }),
       type,
       hex,
       description,
@@ -467,8 +469,13 @@ export class BmsBleManager {
    * Connect to real JBD BMS BLE device
    */
   public async connectRealDevice(acceptAllDevices = true): Promise<void> {
+    const uk = langManager.lang === 'uk';
     if (!this.isWebBluetoothSupported()) {
-      throw new Error('Web Bluetooth не підтримується у даному браузері! Скористайтеся Chrome, Edge або Opera на ПК чи Android.');
+      throw new Error(
+        uk
+          ? 'Web Bluetooth не підтримується у даному браузері! Скористайтеся Chrome, Edge або Opera на ПК чи Android.'
+          : 'Web Bluetooth is not supported in this browser! Use Chrome, Edge, or Opera on Desktop or Android.'
+      );
     }
 
     try {
@@ -477,7 +484,7 @@ export class BmsBleManager {
       this.autoReconnectAttempts = 0;
 
       this.connectionState = 'connecting';
-      this.addLog('info', '', 'Пошук пристроїв Bluetooth...');
+      this.addLog('info', '', uk ? 'Пошук пристроїв Bluetooth...' : 'Scanning for Bluetooth devices...');
       this.notify();
 
       const requestOptions: RequestDeviceOptions = acceptAllDevices
@@ -519,17 +526,25 @@ export class BmsBleManager {
         localStorage.setItem('jbd_bms_last_device', this.lastConnectedDeviceName);
       } catch (e) {}
 
-      this.addLog('info', '', `Знахiдно пристрiй: ${this.lastConnectedDeviceName}`);
+      this.addLog(
+        'info',
+        '',
+        uk ? `Знайдено пристрій: ${this.lastConnectedDeviceName}` : `Device found: ${this.lastConnectedDeviceName}`
+      );
 
       this.device.removeEventListener('gattserverdisconnected', this.handleDisconnectBound);
       this.device.addEventListener('gattserverdisconnected', this.handleDisconnectBound);
 
       if (!this.device.gatt) {
-        throw new Error('GATT сервер недоступний');
+        throw new Error(uk ? 'GATT сервер недоступний' : 'GATT server unavailable');
       }
 
       this.gattServer = await this.device.gatt.connect();
-      this.addLog('info', '', 'GATT Сервер підключено. Отримання сервісів...');
+      this.addLog(
+        'info',
+        '',
+        uk ? 'GATT Сервер підключено. Отримання сервісів...' : 'GATT Server connected. Discovering services...'
+      );
 
       const service = await this.gattServer.getPrimaryService(JBD_SERVICE_UUID).catch(async () => {
         // Fallback for short 16-bit UUID
@@ -551,17 +566,26 @@ export class BmsBleManager {
       this.connectionState = 'connected';
       this.isSimulationMode = false;
       this.stopSimulation();
-      this.addLog('info', '', `Успішно підключено до ${this.lastConnectedDeviceName}!`);
+      this.addLog(
+        'info',
+        '',
+        uk
+          ? `Успішно підключено до ${this.lastConnectedDeviceName}!`
+          : `Successfully connected to ${this.lastConnectedDeviceName}!`
+      );
 
       // Read Hardware Name
-      await this.sendCommand(JBD_COMMANDS.READ_HARDWARE_NAME, 'Зчитування імені пристрою');
+      await this.sendCommand(
+        JBD_COMMANDS.READ_HARDWARE_NAME,
+        uk ? 'Зчитування імені пристрою' : 'Reading device hardware name'
+      );
 
       // Start polling
       this.startPolling();
       this.notify();
     } catch (err: any) {
       this.connectionState = 'error';
-      this.addLog('error', '', `Помилка підключення: ${err.message || err}`);
+      this.addLog('error', '', `${uk ? 'Помилка підключення' : 'Connection error'}: ${err.message || err}`);
       this.notify();
       throw err;
     }
@@ -584,7 +608,13 @@ export class BmsBleManager {
     this.stopAutoReconnectTimer();
     this.connectionState = 'disconnected';
     this.autoReconnectAttempts = 0;
-    this.addLog('info', '', 'Автоматичне перепідключення скасовано користувачем.');
+    this.addLog(
+      'info',
+      '',
+      langManager.lang === 'uk'
+        ? 'Автоматичне перепідключення скасовано користувачем.'
+        : 'Auto-reconnect cancelled by user.'
+    );
     this.notify();
   }
 
@@ -596,6 +626,7 @@ export class BmsBleManager {
   }
 
   private handleDisconnect() {
+    const uk = langManager.lang === 'uk';
     this.stopPolling();
     this.gattServer = null;
     this.writeChar = null;
@@ -604,28 +635,37 @@ export class BmsBleManager {
     if (this.isUserInitiatedDisconnect || !this.autoReconnectEnabled) {
       this.connectionState = 'disconnected';
       this.device = null;
-      this.addLog('info', '', 'Пристрій відключено користувачем.');
+      this.addLog('info', '', uk ? 'Пристрій відключено користувачем.' : 'Device disconnected by user.');
       this.notify();
     } else {
       // Accidental disconnect detected! Launch auto-reconnect sequence
-      this.addLog('error', '', `[Auto-Reconnect] Зв'язок з пристроєм '${this.lastConnectedDeviceName || 'BMS'}' випадково втрачено!`);
+      this.addLog(
+        'error',
+        '',
+        uk
+          ? `[Auto-Reconnect] Зв'язок з пристроєм '${this.lastConnectedDeviceName || 'BMS'}' випадково втрачено!`
+          : `[Auto-Reconnect] Connection to '${this.lastConnectedDeviceName || 'BMS'}' lost unexpectedly!`
+      );
       this.startAutoReconnectSequence();
     }
   }
 
   private startAutoReconnectSequence() {
+    const uk = langManager.lang === 'uk';
     this.stopAutoReconnectTimer();
     this.autoReconnectAttempts = 0;
     this.connectionState = 'reconnecting';
 
     this.activeToastAlert = {
       id: Math.random().toString(),
-      timestamp: new Date().toLocaleTimeString('uk-UA'),
+      timestamp: new Date().toLocaleTimeString(uk ? 'uk-UA' : 'en-GB'),
       isoTime: new Date().toISOString(),
       paramKey: 'protection',
-      title: 'Втрачено зв\'язок по Bluetooth!',
-      message: `Випадковий розрив з'єднання з ${this.lastConnectedDeviceName || 'BMS'}. Спроба авто-перепідключення...`,
-      currentValue: 'Перепідключення',
+      title: uk ? "Втрачено зв'язок по Bluetooth!" : 'Bluetooth connection lost!',
+      message: uk
+        ? `Випадковий розрив з'єднання з ${this.lastConnectedDeviceName || 'BMS'}. Спроба авто-перепідключення...`
+        : `Unexpected disconnect from ${this.lastConnectedDeviceName || 'BMS'}. Attempting auto-reconnect...`,
+      currentValue: uk ? 'Перепідключення' : 'Reconnecting',
       severity: 'warning',
       isRead: false,
     };
@@ -637,7 +677,9 @@ export class BmsBleManager {
     this.addLog(
       'info',
       '',
-      `[Auto-Reconnect] Запущено процес авто-відновлення підключення (макс. ${this.maxAutoReconnectAttempts} спроб)`
+      uk
+        ? `[Auto-Reconnect] Запущено процес авто-відновлення підключення (макс. ${this.maxAutoReconnectAttempts} спроб)`
+        : `[Auto-Reconnect] Started auto-reconnect sequence (max ${this.maxAutoReconnectAttempts} attempts)`
     );
     this.notify();
 
@@ -656,23 +698,28 @@ export class BmsBleManager {
     if (this.isUserInitiatedDisconnect || !this.autoReconnectEnabled) {
       return;
     }
+    const uk = langManager.lang === 'uk';
 
     if (this.autoReconnectAttempts >= this.maxAutoReconnectAttempts) {
       this.connectionState = 'error';
       this.addLog(
         'error',
         '',
-        `[Auto-Reconnect] Не вдалося автоматично відновити з'єднання після ${this.maxAutoReconnectAttempts} спроб.`
+        uk
+          ? `[Auto-Reconnect] Не вдалося автоматично відновити з'єднання після ${this.maxAutoReconnectAttempts} спроб.`
+          : `[Auto-Reconnect] Failed to restore connection after ${this.maxAutoReconnectAttempts} attempts.`
       );
 
       this.activeToastAlert = {
         id: Math.random().toString(),
-        timestamp: new Date().toLocaleTimeString('uk-UA'),
+        timestamp: new Date().toLocaleTimeString(uk ? 'uk-UA' : 'en-GB'),
         isoTime: new Date().toISOString(),
         paramKey: 'protection',
-        title: 'Помилка авто-перепідключення',
-        message: `Не вдалося зв'язатися з ${this.lastConnectedDeviceName || 'BMS'}. Натисніть "Підключити" у верхньому меню.`,
-        currentValue: 'Перервано',
+        title: uk ? 'Помилка авто-перепідключення' : 'Auto-reconnect failed',
+        message: uk
+          ? `Не вдалося зв'язатися з ${this.lastConnectedDeviceName || 'BMS'}. Натисніть "Підключити" у верхньому меню.`
+          : `Could not reach ${this.lastConnectedDeviceName || 'BMS'}. Click "Connect" in the top bar.`,
+        currentValue: uk ? 'Перервано' : 'Aborted',
         severity: 'danger',
         isRead: false,
       };
@@ -690,7 +737,9 @@ export class BmsBleManager {
     this.addLog(
       'info',
       '',
-      `[Auto-Reconnect] Спроба ${this.autoReconnectAttempts}/${this.maxAutoReconnectAttempts} відновлення підключення до '${this.lastConnectedDeviceName || 'BMS'}'...`
+      uk
+        ? `[Auto-Reconnect] Спроба ${this.autoReconnectAttempts}/${this.maxAutoReconnectAttempts} відновлення підключення до '${this.lastConnectedDeviceName || 'BMS'}'...`
+        : `[Auto-Reconnect] Attempt ${this.autoReconnectAttempts}/${this.maxAutoReconnectAttempts} to reconnect to '${this.lastConnectedDeviceName || 'BMS'}'...`
     );
     this.notify();
 
@@ -722,22 +771,29 @@ export class BmsBleManager {
         this.addLog(
           'info',
           '',
-          `[Auto-Reconnect] 🎉 Успішно відновлено з'єднання з ${this.device.name || 'JBD BMS'} (спроба ${attemptsUsed})!`
+          uk
+            ? `[Auto-Reconnect] 🎉 Успішно відновлено з'єднання з ${this.device.name || 'JBD BMS'} (спроба ${attemptsUsed})!`
+            : `[Auto-Reconnect] 🎉 Successfully reconnected to ${this.device.name || 'JBD BMS'} (attempt ${attemptsUsed})!`
         );
 
         this.activeToastAlert = {
           id: Math.random().toString(),
-          timestamp: new Date().toLocaleTimeString('uk-UA'),
+          timestamp: new Date().toLocaleTimeString(uk ? 'uk-UA' : 'en-GB'),
           isoTime: new Date().toISOString(),
           paramKey: 'protection',
-          title: 'Зв\'язок Відновлено!',
-          message: `Автоматичне підключення до ${this.device.name || 'BMS'} пройшло успішно.`,
-          currentValue: 'Успіх',
+          title: uk ? "Зв'язок Відновлено!" : 'Connection Restored!',
+          message: uk
+            ? `Автоматичне підключення до ${this.device.name || 'BMS'} пройшло успішно.`
+            : `Auto-reconnect to ${this.device.name || 'BMS'} succeeded.`,
+          currentValue: uk ? 'Успіх' : 'OK',
           severity: 'info',
           isRead: false,
         };
 
-        await this.sendCommand(JBD_COMMANDS.READ_HARDWARE_NAME, 'Зчитування імені пристрою');
+        await this.sendCommand(
+          JBD_COMMANDS.READ_HARDWARE_NAME,
+          uk ? 'Зчитування імені пристрою' : 'Reading device hardware name'
+        );
         this.startPolling();
         this.notify();
         return;
@@ -757,15 +813,26 @@ export class BmsBleManager {
         }
       }
 
-      throw new Error('Пристрій недоступний або знаходяться поза зоною дії BLE');
+      throw new Error(
+        uk
+          ? 'Пристрій недоступний або знаходиться поза зоною дії BLE'
+          : 'Device is unavailable or out of BLE range'
+      );
     } catch (err: any) {
-      this.addLog('error', '', `[Auto-Reconnect] Спроба ${this.autoReconnectAttempts} не вдалася: ${err.message || 'Невдало'}`);
+      this.addLog(
+        'error',
+        '',
+        uk
+          ? `[Auto-Reconnect] Спроба ${this.autoReconnectAttempts} не вдалася: ${err.message || 'Невдало'}`
+          : `[Auto-Reconnect] Attempt ${this.autoReconnectAttempts} failed: ${err.message || 'Failed'}`
+      );
       // Schedule next attempt with 3.5s delay
       this.scheduleNextReconnectAttempt(3500);
     }
   }
 
   public toggleSimulationMode(enable: boolean) {
+    const uk = langManager.lang === 'uk';
     if (enable) {
       if (this.connectionState === 'connected' && !this.isSimulationMode) {
         this.disconnectDevice();
@@ -779,7 +846,13 @@ export class BmsBleManager {
       this.bmsData = createMockBmsData(this.parameters.cellCount || 16, chem);
       this.seedDemoHistory();
       this.startSimulation();
-      this.addLog('info', '', '[DEMO] Увімкнено демо-режим (усі дані симульовані, не з реальної BMS)');
+      this.addLog(
+        'info',
+        '',
+        uk
+          ? '[DEMO] Увімкнено демо-режим (усі дані симульовані, не з реальної BMS)'
+          : '[DEMO] Demo mode enabled (all telemetry is simulated, not real hardware)'
+      );
     } else {
       this.stopSimulation();
       this.isSimulationMode = false;
@@ -789,7 +862,7 @@ export class BmsBleManager {
         this.history = this.savedRealHistory;
         this.savedRealHistory = null;
       }
-      this.addLog('info', '', '[DEMO] Демо-режим вимкнено.');
+      this.addLog('info', '', uk ? '[DEMO] Демо-режим вимкнено.' : '[DEMO] Demo mode disabled.');
     }
     this.notify();
   }
@@ -852,6 +925,7 @@ export class BmsBleManager {
     const baseMin = this.bmsData.minCellVoltage || 3.305;
     const baseMax = this.bmsData.maxCellVoltage || 3.325;
 
+    const locale = langManager.lang === 'uk' ? 'uk-UA' : 'en-GB';
     this.history = Array.from({ length: 24 }, (_, idx) => {
       const ts = now - (23 - idx) * 30000;
       const d = new Date(ts);
@@ -863,8 +937,8 @@ export class BmsBleManager {
       const maxCell = Math.round((baseMax + wave * 0.005) * 1000) / 1000;
       return {
         timestamp: ts,
-        time: d.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-        dateStr: d.toLocaleString('uk-UA', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        time: d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        dateStr: d.toLocaleString(locale, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
         voltage,
         current,
         soc: Math.min(100, Math.max(5, Math.round(baseSoc + wave * 1.5))),
@@ -878,10 +952,11 @@ export class BmsBleManager {
     });
   }
 
-  public resetToZero(name: string = 'Офлайн') {
+  public resetToZero(name?: string) {
+    const fallback = langManager.lang === 'uk' ? 'Офлайн' : 'Offline';
     this.bmsData = {
       ...createEmptyBmsData(),
-      hardwareName: name,
+      hardwareName: name ?? fallback,
       lastUpdated: new Date(),
     };
     this.notify();
@@ -906,11 +981,12 @@ export class BmsBleManager {
       return;
     }
 
-    // Якщо пристрій офлайн - усі показники мають бути 0
+    // If device is offline - zero out all telemetry
     if (rec.isOnline === false) {
+      const offlineText = langManager.lang === 'uk' ? 'Офлайн' : 'Offline';
       this.bmsData = {
         ...createEmptyBmsData(),
-        hardwareName: `${rec.device_name || 'ESP32-BMS'} (Офлайн)`,
+        hardwareName: `${rec.device_name || 'ESP32-BMS'} (${offlineText})`,
         lastUpdated: new Date(rec.created_at || Date.now()),
       };
       this.notify();
@@ -978,8 +1054,9 @@ export class BmsBleManager {
       return;
     }
 
+    const uk = langManager.lang === 'uk';
     if (!this.writeChar || this.connectionState !== 'connected') {
-      throw new Error('Bluetooth пристрій не підключено');
+      throw new Error(uk ? 'Bluetooth пристрій не підключено' : 'Bluetooth device not connected');
     }
 
     const requestPacket = buildReadRequest(cmd);
@@ -988,7 +1065,13 @@ export class BmsBleManager {
     try {
       await this.writeChar.writeValue(requestPacket);
     } catch (e: any) {
-      this.addLog('error', '', `Помилка відправки команди 0x${cmd.toString(16)}: ${e.message}`);
+      this.addLog(
+        'error',
+        '',
+        uk
+          ? `Помилка відправки команди 0x${cmd.toString(16)}: ${e.message}`
+          : `Failed to send command 0x${cmd.toString(16)}: ${e.message}`
+      );
     }
   }
 
@@ -1017,26 +1100,39 @@ export class BmsBleManager {
     description: string,
     timeoutMs = 550
   ): Promise<Uint8Array> {
+    const uk = langManager.lang === 'uk';
     if (!this.writeChar || this.connectionState !== 'connected') {
-      throw new Error('Bluetooth пристрій не підключено');
+      throw new Error(uk ? 'Bluetooth пристрій не підключено' : 'Bluetooth device not connected');
     }
 
     const maxAttempts = 3;
-    let lastError: Error = new Error(`Таймаут відповіді (0x${expectedCmd.toString(16).toUpperCase()})`);
+    let lastError: Error = new Error(
+      uk
+        ? `Таймаут відповіді (0x${expectedCmd.toString(16).toUpperCase()})`
+        : `Response timeout (0x${expectedCmd.toString(16).toUpperCase()})`
+    );
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         const frame = await new Promise<Uint8Array>((resolve, reject) => {
           if (this.pendingFrameWaiter) {
             clearTimeout(this.pendingFrameWaiter.timer);
-            this.pendingFrameWaiter.reject(new Error('Перервано новим запитом'));
+            this.pendingFrameWaiter.reject(
+              new Error(uk ? 'Перервано новим запитом' : 'Interrupted by new request')
+            );
             this.pendingFrameWaiter = null;
           }
 
           const timer = setTimeout(() => {
             if (this.pendingFrameWaiter?.cmd === expectedCmd) {
               this.pendingFrameWaiter = null;
-              reject(new Error(`Таймаут BLE (${timeoutMs}мс) для 0x${expectedCmd.toString(16).toUpperCase()}`));
+              reject(
+                new Error(
+                  uk
+                    ? `Таймаут BLE (${timeoutMs}мс) для 0x${expectedCmd.toString(16).toUpperCase()}`
+                    : `BLE timeout (${timeoutMs}ms) for 0x${expectedCmd.toString(16).toUpperCase()}`
+                )
+              );
             }
           }, timeoutMs);
 
@@ -1056,7 +1152,11 @@ export class BmsBleManager {
         });
 
         if (!this.verifyFrameChecksum(frame)) {
-          throw new Error(`Помилка контрольної суми (CRC) для 0x${expectedCmd.toString(16).toUpperCase()}`);
+          throw new Error(
+            uk
+              ? `Помилка контрольної суми (CRC) для 0x${expectedCmd.toString(16).toUpperCase()}`
+              : `Checksum (CRC) error for 0x${expectedCmd.toString(16).toUpperCase()}`
+          );
         }
         return frame;
       } catch (e: any) {
@@ -1069,49 +1169,99 @@ export class BmsBleManager {
   }
 
   private async enterFactoryMode(): Promise<void> {
+    const uk = langManager.lang === 'uk';
     const pkt = buildWriteRequest(0x00, [0x56, 0x78]);
-    const frame = await this.sendAndWait(pkt, 0x00, 'Вхід у Factory Mode (0x00 -> 56 78)', 550);
+    const frame = await this.sendAndWait(
+      pkt,
+      0x00,
+      uk ? 'Вхід у Factory Mode (0x00 -> 56 78)' : 'Enter Factory Mode (0x00 -> 56 78)',
+      550
+    );
     if (frame[2] !== 0x00) {
-      throw new Error(`Відмова входу у Factory Mode (статус 0x${frame[2].toString(16)})`);
+      throw new Error(
+        uk
+          ? `Відмова входу у Factory Mode (статус 0x${frame[2].toString(16)})`
+          : `Failed to enter Factory Mode (status 0x${frame[2].toString(16)})`
+      );
     }
   }
 
   private async exitFactoryModeSave(): Promise<void> {
+    const uk = langManager.lang === 'uk';
     const pkt = buildWriteRequest(0x01, [0x28, 0x28]);
-    const frame = await this.sendAndWait(pkt, 0x01, 'Вихід з Factory Mode зі збереженням (0x01 -> 28 28)', 550);
+    const frame = await this.sendAndWait(
+      pkt,
+      0x01,
+      uk ? 'Вихід з Factory Mode зі збереженням (0x01 -> 28 28)' : 'Exit Factory Mode & Save (0x01 -> 28 28)',
+      550
+    );
     if (frame[2] !== 0x00) {
-      throw new Error(`Помилка збереження EEPROM (статус 0x${frame[2].toString(16)})`);
+      throw new Error(
+        uk
+          ? `Помилка збереження EEPROM (статус 0x${frame[2].toString(16)})`
+          : `Failed to save EEPROM (status 0x${frame[2].toString(16)})`
+      );
     }
   }
 
   private async exitFactoryModeWithoutSave(): Promise<void> {
     // Exact CRC packet: DD 5A 01 02 00 00 FF FD 77
+    const uk = langManager.lang === 'uk';
     const pkt = new Uint8Array([0xDD, 0x5A, 0x01, 0x02, 0x00, 0x00, 0xFF, 0xFD, 0x77]);
     try {
-      await this.sendAndWait(pkt, 0x01, 'Вихід з Factory Mode без збереження (FF FD)', 550);
+      await this.sendAndWait(
+        pkt,
+        0x01,
+        uk ? 'Вихід з Factory Mode без збереження (FF FD)' : 'Exit Factory Mode without saving (FF FD)',
+        550
+      );
     } catch {
       // Best-effort exit on cleanup
     }
   }
 
   private async readEEPROMReg(regAddr: number): Promise<number> {
+    const uk = langManager.lang === 'uk';
     await new Promise((r) => setTimeout(r, 35));
     const pkt = buildReadRequest(regAddr);
-    const frame = await this.sendAndWait(pkt, regAddr, `Читання регістру 0x${regAddr.toString(16).toUpperCase()}`, 550);
+    const frame = await this.sendAndWait(
+      pkt,
+      regAddr,
+      uk
+        ? `Читання регістру 0x${regAddr.toString(16).toUpperCase()}`
+        : `Reading register 0x${regAddr.toString(16).toUpperCase()}`,
+      550
+    );
     if (frame.length < 7 || frame[2] !== 0x00) {
-      throw new Error(`Помилка читання 0x${regAddr.toString(16)} (статус 0x${frame[2]?.toString(16)})`);
+      throw new Error(
+        uk
+          ? `Помилка читання 0x${regAddr.toString(16)} (статус 0x${frame[2]?.toString(16)})`
+          : `Failed to read 0x${regAddr.toString(16)} (status 0x${frame[2]?.toString(16)})`
+      );
     }
     return (frame[4] << 8) | frame[5];
   }
 
   private async writeEEPROMReg(regAddr: number, value: number): Promise<void> {
+    const uk = langManager.lang === 'uk';
     await new Promise((r) => setTimeout(r, 40));
     const hi = (value >> 8) & 0xFF;
     const lo = value & 0xFF;
     const pkt = buildWriteRequest(regAddr, [hi, lo]);
-    const frame = await this.sendAndWait(pkt, regAddr, `Запис 0x${regAddr.toString(16).toUpperCase()} = ${value}`, 550);
+    const frame = await this.sendAndWait(
+      pkt,
+      regAddr,
+      uk
+        ? `Запис 0x${regAddr.toString(16).toUpperCase()} = ${value}`
+        : `Writing 0x${regAddr.toString(16).toUpperCase()} = ${value}`,
+      550
+    );
     if (frame.length < 6 || frame[2] !== 0x00) {
-      throw new Error(`BMS відхилила запис 0x${regAddr.toString(16).toUpperCase()} (статус 0x${frame[2]?.toString(16)} — можливо встановлено пароль)`);
+      throw new Error(
+        uk
+          ? `BMS відхилила запис 0x${regAddr.toString(16).toUpperCase()} (статус 0x${frame[2]?.toString(16)} — можливо встановлено пароль)`
+          : `BMS rejected write to 0x${regAddr.toString(16).toUpperCase()} (status 0x${frame[2]?.toString(16)} — password may be set)`
+      );
     }
   }
 
@@ -1119,11 +1269,14 @@ export class BmsBleManager {
    * Send MOS Control command (0xE1: Charge ON/OFF, Discharge ON/OFF)
    */
   public async setMosfetState(charge: boolean, discharge: boolean): Promise<void> {
+    const uk = langManager.lang === 'uk';
     // JBD 0xE1 mask: bit 0 = 1 disables CHG, bit 1 = 1 disables DSG
     const mask = (!charge ? 0x01 : 0x00) | (!discharge ? 0x02 : 0x00);
     const dataBytes = [0x00, mask];
     const writeReq = buildWriteRequest(0xE1, dataBytes);
-    const desc = `Керування ключами (0xE1): Заряд ${charge ? 'УВІМК' : 'ВИМК'}, Розряд ${discharge ? 'УВІМК' : 'ВИМК'}`;
+    const desc = uk
+      ? `Керування ключами (0xE1): Заряд ${charge ? 'УВІМК' : 'ВИМК'}, Розряд ${discharge ? 'УВІМК' : 'ВИМК'}`
+      : `MOSFET Control (0xE1): Charge ${charge ? 'ON' : 'OFF'}, Discharge ${discharge ? 'ON' : 'OFF'}`;
 
     this.addLog('tx', bytesToHex(writeReq), desc, '0xE1 MOSFET');
 
@@ -1136,7 +1289,11 @@ export class BmsBleManager {
       if (!charge && this.bmsData.current > 0) this.bmsData.current = 0;
       if (!discharge && this.bmsData.current < 0) this.bmsData.current = 0;
       this.bmsData.power = Math.round(this.bmsData.totalVoltage * this.bmsData.current * 10) / 10;
-      this.addLog('rx', 'DD E1 00 00 FF 1D 77', 'Успішно змінено стан MOSFET');
+      this.addLog(
+        'rx',
+        'DD E1 00 00 FF 1D 77',
+        uk ? 'Успішно змінено стан MOSFET' : 'MOSFET state updated successfully'
+      );
       this.notify();
       return;
     }
@@ -1155,9 +1312,21 @@ export class BmsBleManager {
           body: JSON.stringify({ mask }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        this.addLog('rx', `POST /api/bms/mosfet?node=${nodeId} mask=${mask}`, `MOSFET батареї #${nodeId} оновлено через ESP32`);
+        this.addLog(
+          'rx',
+          `POST /api/bms/mosfet?node=${nodeId} mask=${mask}`,
+          uk
+            ? `MOSFET батареї #${nodeId} оновлено через ESP32`
+            : `Battery #${nodeId} MOSFET updated via ESP32`
+        );
       } catch (e: any) {
-        this.addLog('error', '', `Помилка керування MOSFET через ESP32: ${e.message}`);
+        this.addLog(
+          'error',
+          '',
+          uk
+            ? `Помилка керування MOSFET через ESP32: ${e.message}`
+            : `ESP32 MOSFET control error: ${e.message}`
+        );
       }
       return;
     }
@@ -1166,9 +1335,17 @@ export class BmsBleManager {
     if (this.writeChar) {
       try {
         await this.writeChar.writeValue(writeReq);
-        this.addLog('rx', 'DD E1 00 00 FF 1D 77', 'Команду MOSFET (0xE1) надіслано успішно');
+        this.addLog(
+          'rx',
+          'DD E1 00 00 FF 1D 77',
+          uk ? 'Команду MOSFET (0xE1) надіслано успішно' : 'MOSFET command (0xE1) sent successfully'
+        );
       } catch (e: any) {
-        this.addLog('error', '', `Помилка керування MOSFET: ${e.message}`);
+        this.addLog(
+          'error',
+          '',
+          uk ? `Помилка керування MOSFET: ${e.message}` : `MOSFET control error: ${e.message}`
+        );
       }
     }
   }
@@ -1222,6 +1399,7 @@ export class BmsBleManager {
   private processIncomingFrame(frame: Uint8Array) {
     if (frame.length < 7 || frame[0] !== 0xDD || frame[frame.length - 1] !== 0x77) return;
 
+    const uk = langManager.lang === 'uk';
     const cmd = frame[1];
     const status = frame[2];
     const hexStr = bytesToHex(frame);
@@ -1231,13 +1409,25 @@ export class BmsBleManager {
       const waiter = this.pendingFrameWaiter;
       this.pendingFrameWaiter = null;
       clearTimeout(waiter.timer);
-      this.addLog(status === 0x00 ? 'rx' : 'error', hexStr, `Відповідь 0x${cmd.toString(16).toUpperCase()} (статус 0x${status.toString(16).toUpperCase()})`);
+      this.addLog(
+        status === 0x00 ? 'rx' : 'error',
+        hexStr,
+        uk
+          ? `Відповідь 0x${cmd.toString(16).toUpperCase()} (статус 0x${status.toString(16).toUpperCase()})`
+          : `Response 0x${cmd.toString(16).toUpperCase()} (status 0x${status.toString(16).toUpperCase()})`
+      );
       waiter.resolve(frame);
       return;
     }
 
     if (status !== 0x00 && status !== 0xA5) {
-      this.addLog('error', hexStr, `Помилка виконання команди 0x${cmd.toString(16)} (Статус ${status})`);
+      this.addLog(
+        'error',
+        hexStr,
+        uk
+          ? `Помилка виконання команди 0x${cmd.toString(16)} (Статус ${status})`
+          : `Command execution error 0x${cmd.toString(16)} (Status ${status})`
+      );
       return;
     }
 
@@ -1264,18 +1454,36 @@ export class BmsBleManager {
         if (tempsDiag.length > 0) updated.temperatures = tempsDiag;
       }
       this.bmsData = { ...this.bmsData, ...updated };
-      this.addLog('rx', hexStr, `Отримано базову інформацію: U=${this.bmsData.totalVoltage}V, I=${this.bmsData.current}A, SOC=${this.bmsData.soc}%`);
+      this.addLog(
+        'rx',
+        hexStr,
+        uk
+          ? `Отримано базову інформацію: U=${this.bmsData.totalVoltage}V, I=${this.bmsData.current}A, SOC=${this.bmsData.soc}%`
+          : `Received basic info: U=${this.bmsData.totalVoltage}V, I=${this.bmsData.current}A, SOC=${this.bmsData.soc}%`
+      );
       this.recordTelemetryPoint();
     } else if (cmd === JBD_COMMANDS.READ_CELL_VOLTAGES) {
       const updated = parseCellVoltagesResponse(frame, this.bmsData);
       this.bmsData = { ...this.bmsData, ...updated };
-      this.addLog('rx', hexStr, `Отримано напруги ${this.bmsData.cellCount} осередків (ΔV=${this.bmsData.deltaVoltage}mV)`);
+      this.addLog(
+        'rx',
+        hexStr,
+        uk
+          ? `Отримано напруги ${this.bmsData.cellCount} осередків (ΔV=${this.bmsData.deltaVoltage}mV)`
+          : `Received voltages for ${this.bmsData.cellCount} cells (ΔV=${this.bmsData.deltaVoltage}mV)`
+      );
     } else if (cmd === JBD_COMMANDS.READ_HARDWARE_NAME) {
       const hwName = parseHardwareNameResponse(frame);
       this.bmsData.hardwareName = hwName;
-      this.addLog('rx', hexStr, `Назва BMS: ${hwName}`);
+      this.addLog('rx', hexStr, `${uk ? 'Назва BMS' : 'BMS Name'}: ${hwName}`);
     } else {
-      this.addLog('rx', hexStr, `Відповідь на команду 0x${cmd.toString(16).toUpperCase()}`);
+      this.addLog(
+        'rx',
+        hexStr,
+        uk
+          ? `Відповідь на команду 0x${cmd.toString(16).toUpperCase()}`
+          : `Response for command 0x${cmd.toString(16).toUpperCase()}`
+      );
     }
 
     this.notify();
@@ -1285,11 +1493,12 @@ export class BmsBleManager {
     this.stopPolling();
     const pollFunc = async () => {
       if (this.connectionState === 'connected' && !this.isSimulationMode && !this.isEepromBusy) {
+        const uk = langManager.lang === 'uk';
         try {
-          await this.sendCommand(JBD_COMMANDS.READ_BASIC_INFO, 'Опитування стану');
+          await this.sendCommand(JBD_COMMANDS.READ_BASIC_INFO, uk ? 'Опитування стану' : 'Polling status');
           await new Promise((r) => setTimeout(r, 200));
           if (!this.isEepromBusy) {
-            await this.sendCommand(JBD_COMMANDS.READ_CELL_VOLTAGES, 'Опитування осередків');
+            await this.sendCommand(JBD_COMMANDS.READ_CELL_VOLTAGES, uk ? 'Опитування осередків' : 'Polling cells');
           }
         } catch (e) {}
       }
@@ -1373,20 +1582,29 @@ export class BmsBleManager {
 
   private simulateRxResponse(cmd: number) {
     setTimeout(() => {
+      const uk = langManager.lang === 'uk';
       if (cmd === JBD_COMMANDS.READ_BASIC_INFO) {
         this.addLog(
           'rx',
           'DD 03 00 1B 14 A0 00 00 1E 80 27 10 00 2A 2E D9 00 00 00 00 25 4E 03 02 0B B2 0B BC 4A FA 77',
-          `Отримано базові дані: U=${this.bmsData.totalVoltage}V, I=${this.bmsData.current}A`
+          uk
+            ? `Отримано базові дані: U=${this.bmsData.totalVoltage}V, I=${this.bmsData.current}A`
+            : `Received basic info: U=${this.bmsData.totalVoltage}V, I=${this.bmsData.current}A`
         );
       } else if (cmd === JBD_COMMANDS.READ_CELL_VOLTAGES) {
         this.addLog(
           'rx',
           'DD 04 00 20 0C F3 0C F5 0C F2 0C F8 0C F1 0C F4 0C F7 0C F0 0C F6 0C F3 0C F5 0C F2 0C F4 0C F1 0C F8 0C F5 AB C4 77',
-          `Отримано напруги ${this.bmsData.cellCount} осередків`
+          uk
+            ? `Отримано напруги ${this.bmsData.cellCount} осередків`
+            : `Received voltages for ${this.bmsData.cellCount} cells`
         );
       } else if (cmd === JBD_COMMANDS.READ_HARDWARE_NAME) {
-        this.addLog('rx', 'DD 05 00 0C 4A 42 44 2D 53 50 31 36 53 30 30 31 BC D2 77', `Ім'я BMS: ${this.bmsData.hardwareName}`);
+        this.addLog(
+          'rx',
+          'DD 05 00 0C 4A 42 44 2D 53 50 31 36 53 30 30 31 BC D2 77',
+          `${uk ? "Ім'я BMS" : 'BMS Name'}: ${this.bmsData.hardwareName}`
+        );
       }
     }, 150);
   }
@@ -1402,10 +1620,11 @@ export class BmsBleManager {
     }
     this.lastAlertTimeMap.set(cooldownKey, now);
 
+    const locale = langManager.lang === 'uk' ? 'uk-UA' : 'en-GB';
     const fullItem: AlertNotificationItem = {
       ...item,
       id: Math.random().toString(36).substring(2, 9),
-      timestamp: new Date().toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      timestamp: new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       isoTime: new Date().toISOString(),
       isRead: false,
     };
@@ -1446,14 +1665,17 @@ export class BmsBleManager {
   public checkNotificationThresholds() {
     const d = this.bmsData;
     const t = this.thresholds;
+    const uk = langManager.lang === 'uk';
 
     // 1. SOC Thresholds
     if (t.socEnabled) {
       if (d.soc <= t.socCriticalLow) {
         this.triggerNotification({
           paramKey: 'soc',
-          title: 'Критично низький рівень заряду (SOC)!',
-          message: `Рівень заряду знизився до ${d.soc}%. Поріг: ${t.socCriticalLow}%. Необхідна термінова зарядка!`,
+          title: uk ? 'Критично низький рівень заряду (SOC)!' : 'Critically Low Charge Level (SOC)!',
+          message: uk
+            ? `Рівень заряду знизився до ${d.soc}%. Поріг: ${t.socCriticalLow}%. Необхідна термінова зарядка!`
+            : `State of charge dropped to ${d.soc}%. Threshold: ${t.socCriticalLow}%. Urgent charging required!`,
           currentValue: `${d.soc}%`,
           thresholdValue: `${t.socCriticalLow}%`,
           unit: '%',
@@ -1462,8 +1684,10 @@ export class BmsBleManager {
       } else if (d.soc <= t.socLow) {
         this.triggerNotification({
           paramKey: 'soc',
-          title: 'Низький рівень заряду (SOC)',
-          message: `Рівень заряду акумулятора ${d.soc}%. Поріг: ${t.socLow}%.`,
+          title: uk ? 'Низький рівень заряду (SOC)' : 'Low Charge Level (SOC)',
+          message: uk
+            ? `Рівень заряду акумулятора ${d.soc}%. Поріг: ${t.socLow}%.`
+            : `Battery state of charge is ${d.soc}%. Threshold: ${t.socLow}%.`,
           currentValue: `${d.soc}%`,
           thresholdValue: `${t.socLow}%`,
           unit: '%',
@@ -1472,8 +1696,10 @@ export class BmsBleManager {
       } else if (d.soc >= t.socHigh && d.current > 0.5) {
         this.triggerNotification({
           paramKey: 'soc',
-          title: 'Акумулятор повністю заряджено',
-          message: `Заряд досяг ${d.soc}%. Поріг: ${t.socHigh}%.`,
+          title: uk ? 'Акумулятор повністю заряджено' : 'Battery Fully Charged',
+          message: uk
+            ? `Заряд досяг ${d.soc}%. Поріг: ${t.socHigh}%.`
+            : `Charge reached ${d.soc}%. Threshold: ${t.socHigh}%.`,
           currentValue: `${d.soc}%`,
           thresholdValue: `${t.socHigh}%`,
           unit: '%',
@@ -1490,8 +1716,10 @@ export class BmsBleManager {
       if (maxTemp >= t.tempCriticalHigh) {
         this.triggerNotification({
           paramKey: 'temp',
-          title: 'НЕБЕЗПЕКА: Критичний перегрів!',
-          message: `Температура батареї досягла ${maxTemp.toFixed(1)}°C! Критичний поріг: ${t.tempCriticalHigh}°C.`,
+          title: uk ? 'НЕБЕЗПЕКА: Критичний перегрів!' : 'DANGER: Critical Overtemperature!',
+          message: uk
+            ? `Температура батареї досягла ${maxTemp.toFixed(1)}°C! Критичний поріг: ${t.tempCriticalHigh}°C.`
+            : `Battery temperature reached ${maxTemp.toFixed(1)}°C! Critical threshold: ${t.tempCriticalHigh}°C.`,
           currentValue: `${maxTemp.toFixed(1)}°C`,
           thresholdValue: `${t.tempCriticalHigh}°C`,
           unit: '°C',
@@ -1500,8 +1728,10 @@ export class BmsBleManager {
       } else if (maxTemp >= t.tempHigh) {
         this.triggerNotification({
           paramKey: 'temp',
-          title: 'Попередження: Висока температура',
-          message: `Температура батареї підвищилася до ${maxTemp.toFixed(1)}°C. Поріг: ${t.tempHigh}°C.`,
+          title: uk ? 'Попередження: Висока температура' : 'Warning: High Temperature',
+          message: uk
+            ? `Температура батареї підвищилася до ${maxTemp.toFixed(1)}°C. Поріг: ${t.tempHigh}°C.`
+            : `Battery temperature rose to ${maxTemp.toFixed(1)}°C. Threshold: ${t.tempHigh}°C.`,
           currentValue: `${maxTemp.toFixed(1)}°C`,
           thresholdValue: `${t.tempHigh}°C`,
           unit: '°C',
@@ -1510,8 +1740,10 @@ export class BmsBleManager {
       } else if (minTemp <= t.tempLow) {
         this.triggerNotification({
           paramKey: 'temp',
-          title: 'Попередження: Низька температура',
-          message: `Температура батареї опустилася до ${minTemp.toFixed(1)}°C. Поріг: ${t.tempLow}°C.`,
+          title: uk ? 'Попередження: Низька температура' : 'Warning: Low Temperature',
+          message: uk
+            ? `Температура батареї опустилася до ${minTemp.toFixed(1)}°C. Поріг: ${t.tempLow}°C.`
+            : `Battery temperature dropped to ${minTemp.toFixed(1)}°C. Threshold: ${t.tempLow}°C.`,
           currentValue: `${minTemp.toFixed(1)}°C`,
           thresholdValue: `${t.tempLow}°C`,
           unit: '°C',
@@ -1525,8 +1757,10 @@ export class BmsBleManager {
       if (d.totalVoltage <= t.voltageLow) {
         this.triggerNotification({
           paramKey: 'voltage',
-          title: 'Критично низька напруга батареї',
-          message: `Загальна напруга впала до ${d.totalVoltage.toFixed(2)}V! Поріг: ${t.voltageLow}V.`,
+          title: uk ? 'Критично низька напруга батареї' : 'Critically Low Battery Voltage',
+          message: uk
+            ? `Загальна напруга впала до ${d.totalVoltage.toFixed(2)}V! Поріг: ${t.voltageLow}V.`
+            : `Total pack voltage dropped to ${d.totalVoltage.toFixed(2)}V! Threshold: ${t.voltageLow}V.`,
           currentValue: `${d.totalVoltage.toFixed(2)}V`,
           thresholdValue: `${t.voltageLow}V`,
           unit: 'V',
@@ -1535,8 +1769,10 @@ export class BmsBleManager {
       } else if (d.totalVoltage >= t.voltageHigh) {
         this.triggerNotification({
           paramKey: 'voltage',
-          title: 'Перевищення максимальної напруги',
-          message: `Загальна напруга досягла ${d.totalVoltage.toFixed(2)}V! Поріг: ${t.voltageHigh}V.`,
+          title: uk ? 'Перевищення максимальної напруги' : 'Maximum Voltage Exceeded',
+          message: uk
+            ? `Загальна напруга досягла ${d.totalVoltage.toFixed(2)}V! Поріг: ${t.voltageHigh}V.`
+            : `Total pack voltage reached ${d.totalVoltage.toFixed(2)}V! Threshold: ${t.voltageHigh}V.`,
           currentValue: `${d.totalVoltage.toFixed(2)}V`,
           thresholdValue: `${t.voltageHigh}V`,
           unit: 'V',
@@ -1550,8 +1786,10 @@ export class BmsBleManager {
       if (-d.current >= t.currentDischargeMax) {
         this.triggerNotification({
           paramKey: 'current',
-          title: 'Перевищення струму розряду!',
-          message: `Струм розряду досяг ${Math.abs(d.current).toFixed(1)}A! Поріг: ${t.currentDischargeMax}A.`,
+          title: uk ? 'Перевищення струму розряду!' : 'Discharge Current Exceeded!',
+          message: uk
+            ? `Струм розряду досяг ${Math.abs(d.current).toFixed(1)}A! Поріг: ${t.currentDischargeMax}A.`
+            : `Discharge current reached ${Math.abs(d.current).toFixed(1)}A! Threshold: ${t.currentDischargeMax}A.`,
           currentValue: `${Math.abs(d.current).toFixed(1)}A`,
           thresholdValue: `${t.currentDischargeMax}A`,
           unit: 'A',
@@ -1560,8 +1798,10 @@ export class BmsBleManager {
       } else if (d.current >= t.currentChargeMax) {
         this.triggerNotification({
           paramKey: 'current',
-          title: 'Перевищення струму заряду',
-          message: `Струм заряду досяг ${d.current.toFixed(1)}A. Поріг: ${t.currentChargeMax}A.`,
+          title: uk ? 'Перевищення струму заряду' : 'Charge Current Exceeded',
+          message: uk
+            ? `Струм заряду досяг ${d.current.toFixed(1)}A. Поріг: ${t.currentChargeMax}A.`
+            : `Charge current reached ${d.current.toFixed(1)}A. Threshold: ${t.currentChargeMax}A.`,
           currentValue: `${d.current.toFixed(1)}A`,
           thresholdValue: `${t.currentChargeMax}A`,
           unit: 'A',
@@ -1574,8 +1814,10 @@ export class BmsBleManager {
     if (t.deltaEnabled && d.deltaVoltage >= t.deltaVoltageMax) {
       this.triggerNotification({
         paramKey: 'delta',
-        title: 'Високий розбаланс осередків (ΔV)',
-        message: `Різниця напруг осередків досягла ${d.deltaVoltage} мВ! Поріг: ${t.deltaVoltageMax} мВ.`,
+        title: uk ? 'Високий розбаланс осередків (ΔV)' : 'High Cell Imbalance (ΔV)',
+        message: uk
+          ? `Різниця напруг осередків досягла ${d.deltaVoltage} мВ! Поріг: ${t.deltaVoltageMax} мВ.`
+          : `Cell voltage delta reached ${d.deltaVoltage} mV! Threshold: ${t.deltaVoltageMax} mV.`,
         currentValue: `${d.deltaVoltage}mV`,
         thresholdValue: `${t.deltaVoltageMax}mV`,
         unit: 'mV',
@@ -1586,8 +1828,9 @@ export class BmsBleManager {
 
   private recordTelemetryPoint() {
     const now = new Date();
-    const timeStr = now.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const dateStr = now.toLocaleString('uk-UA', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const locale = langManager.lang === 'uk' ? 'uk-UA' : 'en-GB';
+    const timeStr = now.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const dateStr = now.toLocaleString(locale, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
     const point: TelemetryHistoryPoint = {
       timestamp: now.getTime(),
@@ -1658,7 +1901,13 @@ export class BmsBleManager {
       this.notify();
     }
 
-    this.addLog('info', '', `Застосовано профіль хімії ${chemistry} (${cellCount}S)`);
+    this.addLog(
+      'info',
+      '',
+      langManager.lang === 'uk'
+        ? `Застосовано профіль хімії ${chemistry} (${cellCount}S)`
+        : `Applied chemistry profile ${chemistry} (${cellCount}S)`
+    );
   }
 
   /**
@@ -1666,11 +1915,18 @@ export class BmsBleManager {
    * Supports Mode A (ESP32 HTTP GET /api/bms/eeprom) and Mode B (Direct BLE Factory Mode)
    */
   public async readAllEEPROM(): Promise<BmsParameters> {
+    const uk = langManager.lang === 'uk';
     // Mode A: ESP32 Wi-Fi HTTP / MQTT Cloud
     if (esp32WifiService.isConnected()) {
       const baseUrl = esp32WifiService.getBaseUrl();
       const nodeId = esp32WifiService.selectedNodeId;
-      this.addLog('tx', `GET ${baseUrl}/api/bms/eeprom?node=${nodeId}`, `Зчитування 52 регістрів EEPROM батареї #${nodeId} через ESP32`);
+      this.addLog(
+        'tx',
+        `GET ${baseUrl}/api/bms/eeprom?node=${nodeId}`,
+        uk
+          ? `Зчитування 52 регістрів EEPROM батареї #${nodeId} через ESP32`
+          : `Reading 52 EEPROM registers for battery #${nodeId} via ESP32`
+      );
       const res = await fetch(`${baseUrl}/api/bms/eeprom?node=${nodeId}`, {
         headers: esp32WifiService.getHeaders(),
       });
@@ -1679,7 +1935,13 @@ export class BmsBleManager {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
       this.mergeRawEepromIntoParameters(data);
-      this.addLog('rx', `200 OK (/api/bms/eeprom?node=${nodeId})`, `Успішно зчитано 52 регістри EEPROM та лічильники аварій 0xAA для батареї #${nodeId}`);
+      this.addLog(
+        'rx',
+        `200 OK (/api/bms/eeprom?node=${nodeId})`,
+        uk
+          ? `Успішно зчитано 52 регістри EEPROM та лічильники аварій 0xAA для батареї #${nodeId}`
+          : `Successfully read 52 EEPROM registers and 0xAA error counters for battery #${nodeId}`
+      );
       this.notify();
       return this.parameters;
     }
@@ -1703,14 +1965,24 @@ export class BmsBleManager {
           puvp_err_cnt: 0,
         },
       };
-      this.addLog('rx', 'SIM EEPROM (52 regs + 0xAA)', 'Зчитано симульовану карту 52 регістрів EEPROM та 0xAA');
+      this.addLog(
+        'rx',
+        'SIM EEPROM (52 regs + 0xAA)',
+        uk
+          ? 'Зчитано симульовану карту 52 регістрів EEPROM та 0xAA'
+          : 'Read simulated 52 EEPROM registers map and 0xAA counters'
+      );
       this.notify();
       return this.parameters;
     }
 
     // Mode B: Direct BLE
     if (!this.writeChar || this.connectionState !== 'connected') {
-      throw new Error('Немає підключення до BMS (ні через BLE, ні через ESP32 Wi-Fi)');
+      throw new Error(
+        uk
+          ? 'Немає підключення до BMS (ні через BLE, ні через ESP32 Wi-Fi)'
+          : 'Not connected to BMS (neither via BLE nor ESP32 Wi-Fi)'
+      );
     }
 
     this.isEepromBusy = true;
@@ -1752,7 +2024,12 @@ export class BmsBleManager {
       // 3. Read 11 Error Counters from 0xAA
       try {
         await new Promise((r) => setTimeout(r, 40));
-        const errFrame = await this.sendAndWait(buildReadRequest(EEPROM_REGS.ERROR_CNTS), EEPROM_REGS.ERROR_CNTS, 'Читання лічильників аварій (0xAA)', 550);
+        const errFrame = await this.sendAndWait(
+          buildReadRequest(EEPROM_REGS.ERROR_CNTS),
+          EEPROM_REGS.ERROR_CNTS,
+          uk ? 'Читання лічильників аварій (0xAA)' : 'Reading error counters (0xAA)',
+          550
+        );
         if (errFrame.length >= 29 && errFrame[2] === 0x00) {
           const dv = new DataView(errFrame.buffer, errFrame.byteOffset + 4, 22);
           raw.error_counts_obj = {
@@ -1829,7 +2106,13 @@ export class BmsBleManager {
       await unpackDelays(EEPROM_REGS.DSGOC_DELAYS, 'dsgoc_delay', 'dsgoc_rel');
 
       this.mergeRawEepromIntoParameters(raw);
-      this.addLog('info', '', 'Успішно зчитано всі 52 регістри EEPROM + лічильники аварій 0xAA по BLE');
+      this.addLog(
+        'info',
+        '',
+        uk
+          ? 'Успішно зчитано всі 52 регістри EEPROM + лічильники аварій 0xAA по BLE'
+          : 'Successfully read all 52 EEPROM registers + 0xAA error counters over BLE'
+      );
       this.notify();
       return this.parameters;
     } finally {
@@ -1873,27 +2156,28 @@ export class BmsBleManager {
    * Save Parameter Changes to BMS EEPROM (Supports Mode A: ESP32 HTTP & Mode B: Direct BLE)
    */
   public async saveParameters(newParams: BmsParameters): Promise<void> {
+    const uk = langManager.lang === 'uk';
     // Validation matching web_server.h
     if (newParams.covp < 2500 || newParams.covp > 4500) {
-      throw new Error('COVP має бути в межах 2500 – 4500 мВ');
+      throw new Error(uk ? 'COVP має бути в межах 2500 – 4500 мВ' : 'COVP must be within 2500 – 4500 mV');
     }
     if (newParams.cuvp < 2000 || newParams.cuvp > 3500) {
-      throw new Error('CUVP має бути в межах 2000 – 3500 мВ');
+      throw new Error(uk ? 'CUVP має бути в межах 2000 – 3500 мВ' : 'CUVP must be within 2000 – 3500 mV');
     }
     if (newParams.covp <= newParams.covp_rel) {
-      throw new Error('COVP має бути більшим за відновлення COVP');
+      throw new Error(uk ? 'COVP має бути більшим за відновлення COVP' : 'COVP must be greater than COVP release');
     }
     if (newParams.cuvp >= newParams.cuvp_rel) {
-      throw new Error('CUVP має бути меншим за відновлення CUVP');
+      throw new Error(uk ? 'CUVP має бути меншим за відновлення CUVP' : 'CUVP must be less than CUVP release');
     }
     if (newParams.povp <= newParams.povp_rel) {
-      throw new Error('POVP має бути більшим за відновлення POVP');
+      throw new Error(uk ? 'POVP має бути більшим за відновлення POVP' : 'POVP must be greater than POVP release');
     }
     if (newParams.puvp >= newParams.puvp_rel) {
-      throw new Error('PUVP має бути меншим за відновлення PUVP');
+      throw new Error(uk ? 'PUVP має бути меншим за відновлення PUVP' : 'PUVP must be less than PUVP release');
     }
     if (newParams.cell_cnt < 3 || newParams.cell_cnt > 32) {
-      throw new Error('Кількість комірок має бути від 3 до 32');
+      throw new Error(uk ? 'Кількість комірок має бути від 3 до 32' : 'Cell count must be between 3 and 32');
     }
 
     this.mergeRawEepromIntoParameters(newParams);
@@ -1963,7 +2247,13 @@ export class BmsBleManager {
     if (esp32WifiService.isConnected()) {
       const baseUrl = esp32WifiService.getBaseUrl();
       const nodeId = esp32WifiService.selectedNodeId;
-      this.addLog('tx', `POST ${baseUrl}/api/bms/eeprom?node=${nodeId}`, `Запис 52 регістрів EEPROM батареї #${nodeId} через ESP32`);
+      this.addLog(
+        'tx',
+        `POST ${baseUrl}/api/bms/eeprom?node=${nodeId}`,
+        uk
+          ? `Запис 52 регістрів EEPROM батареї #${nodeId} через ESP32`
+          : `Writing 52 EEPROM registers for battery #${nodeId} via ESP32`
+      );
       const res = await fetch(`${baseUrl}/api/bms/eeprom?node=${nodeId}`, {
         method: 'POST',
         headers: {
@@ -1976,7 +2266,13 @@ export class BmsBleManager {
       if (!res.ok || data.error) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      this.addLog('rx', `200 OK (/api/bms/eeprom?node=${nodeId})`, `Параметри успішно записані в EEPROM батареї #${nodeId} через ESP32!`);
+      this.addLog(
+        'rx',
+        `200 OK (/api/bms/eeprom?node=${nodeId})`,
+        uk
+          ? `Параметри успішно записані в EEPROM батареї #${nodeId} через ESP32!`
+          : `Parameters successfully written to EEPROM of battery #${nodeId} via ESP32!`
+      );
       this.notify();
       return;
     }
@@ -1984,14 +2280,22 @@ export class BmsBleManager {
     // Simulation Mode
     if (this.isSimulationMode) {
       await new Promise((r) => setTimeout(r, 600));
-      this.addLog('rx', 'DD 01 00 00 FF FF 77', 'Параметри EEPROM успішно збережено (Симуляція)!');
+      this.addLog(
+        'rx',
+        'DD 01 00 00 FF FF 77',
+        uk ? 'Параметри EEPROM успішно збережено (Симуляція)!' : 'EEPROM parameters saved successfully (Simulation)!'
+      );
       this.notify();
       return;
     }
 
     // Mode B: Direct BLE
     if (!this.writeChar || this.connectionState !== 'connected') {
-      throw new Error('Немає підключення до BMS (ні через BLE, ні через ESP32 Wi-Fi)');
+      throw new Error(
+        uk
+          ? 'Немає підключення до BMS (ні через BLE, ні через ESP32 Wi-Fi)'
+          : 'Not connected to BMS (neither via BLE nor ESP32 Wi-Fi)'
+      );
     }
 
     this.isEepromBusy = true;
@@ -2089,7 +2393,13 @@ export class BmsBleManager {
       await new Promise((r) => setTimeout(r, 50));
       await this.exitFactoryModeSave();
       saved = true;
-      this.addLog('info', '', 'Всі параметри EEPROM успішно записані та збережені в BMS!');
+      this.addLog(
+        'info',
+        '',
+        uk
+          ? 'Всі параметри EEPROM успішно записані та збережені в BMS!'
+          : 'All EEPROM parameters written and saved to BMS!'
+      );
       this.notify();
     } finally {
       if (!saved) {

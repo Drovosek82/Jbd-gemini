@@ -99,9 +99,10 @@ interface FormattedError {
   tips?: string[];
 }
 
-function formatErrorMessage(rawError: string | null): FormattedError | null {
+function formatErrorMessage(rawError: string | null, lang: 'uk' | 'en'): FormattedError | null {
   if (!rawError) return null;
   const lower = rawError.toLowerCase();
+  const errs = translations[lang].flasherPage.errors;
 
   if (lower.includes('невідповідність плати') || lower.includes('chip mismatch')) {
     return {
@@ -111,7 +112,7 @@ function formatErrorMessage(rawError: string | null): FormattedError | null {
 
   if (lower.includes('notfounderror') || lower.includes('скасовано') || lower.includes('cancelled')) {
     return {
-      title: 'Вибір USB-порту скасовано. Натисніть «Прошити» та оберіть порт плати ESP32.',
+      title: errs.portCancelledTitle,
     };
   }
 
@@ -125,21 +126,15 @@ function formatErrorMessage(rawError: string | null): FormattedError | null {
     lower.includes('access')
   ) {
     return {
-      title: 'Не вдалося відкрити USB-порт плати.',
-      tips: [
-        'Закрийте програми, які можуть займати COM-порт (Arduino IDE, Монітор порту, PlatformIO, PuTTY або інші вкладки браузера).',
-        'Переведіть плату у режим прошивки вручну: затисніть BOOT, коротко натисніть і відпустіть RESET, відпустіть BOOT — і знову натисніть «Прошити».',
-        'Підключіть плату напряму до USB-порту ПК (без хаба) кабелем із передачею даних. На Linux перевірте права групи dialout.',
-      ],
+      title: errs.openPortTitle,
+      tips: errs.openPortTips,
     };
   }
 
   if (lower.includes('failed to connect') || lower.includes('timed out') || lower.includes('sync')) {
     return {
-      title: 'Плата не відповідає на запит завантажувача.',
-      tips: [
-        'Затисніть кнопку BOOT на платі, коротко натисніть і відпустіть RESET, потім відпустіть BOOT і натисніть «Прошити» ще раз.',
-      ],
+      title: errs.noResponseTitle,
+      tips: errs.noResponseTips,
     };
   }
 
@@ -301,8 +296,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const boardUrl = useMemo(() => normalizeBoardUrl(boardIp), [boardIp]);
 
   const displayedError = useMemo(
-    () => formatErrorMessage(uiError || flashState.error),
-    [uiError, flashState.error]
+    () => formatErrorMessage(uiError || flashState.error, lang),
+    [uiError, flashState.error, lang]
   );
 
   const handleLocalFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1056,7 +1051,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                     type="text"
                     value={boardIp}
                     onChange={(e) => setBoardIp(e.target.value)}
-                    placeholder="192.168.4.1 / ваш-домен"
+                    placeholder={t.wifiIpPlaceholder}
                     className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
                   />
                 </div>

@@ -1,16 +1,23 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
+import { langManager, translations } from '../lib/i18n';
 import { Layers, Zap, Scale, Award, Info } from 'lucide-react';
 
 export const CellVoltages: React.FC = () => {
   const [, setTick] = useState(0);
 
   useEffect(() => {
-    return bleManager.subscribe(() => setTick((t) => t + 1));
+    const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
+    const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
+    return () => {
+      unsubBle();
+      unsubLang();
+    };
   }, []);
 
   const bms = bleManager.bmsData;
   const params = bleManager.parameters;
+  const t = translations[langManager.lang].cellsPage;
 
   // Compute cell min/max range based on chemistry
   const minThreshold = params.cellUnderVoltage || 2.5;
@@ -26,11 +33,11 @@ export const CellVoltages: React.FC = () => {
         {/* Max Cell */}
         <div className="bg-slate-900/80 border border-purple-500/30 rounded-2xl p-4 shadow-lg flex items-center justify-between">
           <div>
-            <div className="text-xs text-purple-400 font-medium">Максимальний Осередок (MAX)</div>
+            <div className="text-xs text-purple-400 font-medium">{t.maxCellTitle}</div>
             <div className="text-2xl font-extrabold font-mono text-white mt-1">
-              {bms.maxCellVoltage.toFixed(3)} <span className="text-sm font-normal text-slate-400">В</span>
+              {bms.maxCellVoltage.toFixed(3)} <span className="text-sm font-normal text-slate-400">{t.voltUnit}</span>
             </div>
-            <div className="text-xs text-slate-400 mt-0.5">Номер осередку: <span className="text-purple-300 font-semibold">№{bms.maxCellIndex}</span></div>
+            <div className="text-xs text-slate-400 mt-0.5">{t.cellNum} <span className="text-purple-300 font-semibold">#{bms.maxCellIndex}</span></div>
           </div>
           <div className="w-10 h-10 rounded-xl bg-purple-500/10 text-purple-400 border border-purple-500/20 flex items-center justify-center">
             <Award className="w-5 h-5" />
@@ -40,11 +47,11 @@ export const CellVoltages: React.FC = () => {
         {/* Min Cell */}
         <div className="bg-slate-900/80 border border-amber-500/30 rounded-2xl p-4 shadow-lg flex items-center justify-between">
           <div>
-            <div className="text-xs text-amber-400 font-medium">Мінімальний Осередок (MIN)</div>
+            <div className="text-xs text-amber-400 font-medium">{t.minCellTitle}</div>
             <div className="text-2xl font-extrabold font-mono text-white mt-1">
-              {bms.minCellVoltage.toFixed(3)} <span className="text-sm font-normal text-slate-400">В</span>
+              {bms.minCellVoltage.toFixed(3)} <span className="text-sm font-normal text-slate-400">{t.voltUnit}</span>
             </div>
-            <div className="text-xs text-slate-400 mt-0.5">Номер осередку: <span className="text-amber-300 font-semibold">№{bms.minCellIndex}</span></div>
+            <div className="text-xs text-slate-400 mt-0.5">{t.cellNum} <span className="text-amber-300 font-semibold">#{bms.minCellIndex}</span></div>
           </div>
           <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center justify-center">
             <Scale className="w-5 h-5" />
@@ -54,7 +61,7 @@ export const CellVoltages: React.FC = () => {
         {/* Delta Voltage */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-lg flex items-center justify-between">
           <div>
-            <div className="text-xs text-slate-400 font-medium">Різниця Напруг (ΔV)</div>
+            <div className="text-xs text-slate-400 font-medium">{t.deltaTitle}</div>
             <div
               className={`text-2xl font-extrabold font-mono mt-1 ${
                 bms.deltaVoltage <= 15
@@ -64,10 +71,10 @@ export const CellVoltages: React.FC = () => {
                   : 'text-rose-400'
               }`}
             >
-              {bms.deltaVoltage} <span className="text-sm font-normal text-slate-400">мВ</span>
+              {bms.deltaVoltage} <span className="text-sm font-normal text-slate-400">{t.mvUnit}</span>
             </div>
             <div className="text-xs text-slate-400 mt-0.5">
-              Пороги: <span className="text-slate-300 font-mono">&lt;15 мВ - Норма</span>
+              {t.thresholdsLabel} <span className="text-slate-300 font-mono">{t.normalThreshold}</span>
             </div>
           </div>
           <div className="w-10 h-10 rounded-xl bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 flex items-center justify-center">
@@ -78,18 +85,18 @@ export const CellVoltages: React.FC = () => {
         {/* Balancing Status */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-lg flex items-center justify-between">
           <div>
-            <div className="text-xs text-slate-400 font-medium">Стан Балансування</div>
+            <div className="text-xs text-slate-400 font-medium">{t.balancingTitle}</div>
             <div className="text-xl font-bold font-mono text-white mt-1">
               {balancingCells.length > 0 ? (
                 <span className="text-amber-400 flex items-center gap-1">
-                  <Zap className="w-4 h-4 animate-bounce" /> {balancingCells.length} осередк(ів)
+                  <Zap className="w-4 h-4 animate-bounce" /> {balancingCells.length} {t.cellsSuffix}
                 </span>
               ) : (
-                <span className="text-emerald-400">Пасивний</span>
+                <span className="text-emerald-400">{t.passive}</span>
               )}
             </div>
             <div className="text-xs text-slate-400 mt-0.5">
-              Поріг початку: <span className="text-slate-300 font-mono">{params.balanceStartVoltage}V</span>
+              {t.balanceStart} <span className="text-slate-300 font-mono">{params.balanceStartVoltage}V</span>
             </div>
           </div>
           <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center justify-center">
@@ -104,24 +111,24 @@ export const CellVoltages: React.FC = () => {
           <div>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <Layers className="w-5 h-5 text-cyan-400" />
-              <span>Напруги по осередках ({bms.cellCount}S)</span>
+              <span>{t.gridTitle} ({bms.cellCount}S)</span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Детальний розклад напруг шкірного осередку акумуляторного блоку
+              {t.gridSubtitle}
             </p>
           </div>
 
           <div className="flex items-center space-x-2 text-xs text-slate-400 bg-slate-950/60 px-3 py-1.5 rounded-xl border border-slate-800">
             <Info className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Хімія: <strong className="text-cyan-300">{params.chemistry}</strong> (Мін: {minThreshold}V, Макс: {maxThreshold}V)</span>
+            <span>{t.chemistry} <strong className="text-cyan-300">{params.chemistry}</strong> ({t.minLabel} {minThreshold}V, {t.maxLabel} {maxThreshold}V)</span>
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
           {bms.cells.length === 0 ? (
             <div className="col-span-full py-12 text-center text-slate-400 bg-slate-950/40 border border-slate-800 rounded-xl text-xs space-y-1">
-              <p className="font-semibold text-slate-300">ESP32 або BMS офлайн</p>
-              <p className="text-slate-500">Усі показники осередків дорівнюють 0 В (зв'язок відсутній)</p>
+              <p className="font-semibold text-slate-300">{t.offlineTitle}</p>
+              <p className="text-slate-500">{t.offlineDesc}</p>
             </div>
           ) : (
             bms.cells.map((cell) => {
@@ -145,7 +152,7 @@ export const CellVoltages: React.FC = () => {
                 {/* Header */}
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center space-x-1.5">
-                    <span className="text-xs font-bold text-slate-300">Осередок #{cell.id}</span>
+                    <span className="text-xs font-bold text-slate-300">{t.cellLabel} #{cell.id}</span>
                     {isMax && (
                       <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
                         MAX
@@ -160,7 +167,7 @@ export const CellVoltages: React.FC = () => {
 
                   {cell.isBalancing && (
                     <span className="flex items-center text-[10px] font-semibold text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/30 animate-pulse">
-                      <Zap className="w-3 h-3 mr-0.5" /> Баланс
+                      <Zap className="w-3 h-3 mr-0.5" /> {t.balancingBadge}
                     </span>
                   )}
                 </div>
@@ -174,7 +181,7 @@ export const CellVoltages: React.FC = () => {
                   >
                     {cell.voltage.toFixed(3)}
                   </span>
-                  <span className="text-xs font-medium text-slate-400">В</span>
+                  <span className="text-xs font-medium text-slate-400">{t.voltUnit}</span>
                 </div>
 
                 {/* Progress bar */}
@@ -197,9 +204,9 @@ export const CellVoltages: React.FC = () => {
 
                 {/* Deviation from average */}
                 <div className="mt-2 text-[11px] text-slate-500 flex justify-between">
-                  <span>Відхилення:</span>
+                  <span>{t.deviation}</span>
                   <span className="font-mono text-slate-400">
-                    {((cell.voltage - bms.totalVoltage / bms.cellCount) * 1000).toFixed(0)} мВ
+                    {((cell.voltage - bms.totalVoltage / bms.cellCount) * 1000).toFixed(0)} {t.mvUnit}
                   </span>
                 </div>
               </div>

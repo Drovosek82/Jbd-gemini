@@ -209,16 +209,16 @@ export function useEnergySource() {
   const activeProtections: string[] = [];
   const prot = bms.protection;
   if (prot) {
-    if (prot.cellOverVoltage) activeProtections.push('Cell OVP');
-    if (prot.cellUnderVoltage) activeProtections.push('Cell UVP');
-    if (prot.packOverVoltage) activeProtections.push('Pack OVP');
-    if (prot.packUnderVoltage) activeProtections.push('Pack UVP');
-    if (prot.chargeOverTemp || prot.dischargeOverTemp) activeProtections.push('Overtemp');
-    if (prot.chargeUnderTemp || prot.dischargeUnderTemp) activeProtections.push('Undertemp');
-    if (prot.chargeOverCurrent || prot.dischargeOverCurrent) activeProtections.push('Overcurrent');
-    if (prot.shortCircuit) activeProtections.push('Short Circuit');
-    if (prot.icError) activeProtections.push('AFE Error');
-    if (prot.mosfetLock) activeProtections.push('MOS Lock');
+    if (prot.cellOverVoltage) activeProtections.push(t.warnings.protections.cellOverVoltage);
+    if (prot.cellUnderVoltage) activeProtections.push(t.warnings.protections.cellUnderVoltage);
+    if (prot.packOverVoltage) activeProtections.push(t.warnings.protections.packOverVoltage);
+    if (prot.packUnderVoltage) activeProtections.push(t.warnings.protections.packUnderVoltage);
+    if (prot.chargeOverTemp || prot.dischargeOverTemp) activeProtections.push(t.warnings.protections.overTemp);
+    if (prot.chargeUnderTemp || prot.dischargeUnderTemp) activeProtections.push(t.warnings.protections.underTemp);
+    if (prot.chargeOverCurrent || prot.dischargeOverCurrent) activeProtections.push(t.warnings.protections.overCurrent);
+    if (prot.shortCircuit) activeProtections.push(t.warnings.protections.shortCircuit);
+    if (prot.icError) activeProtections.push(t.warnings.protections.afeError);
+    if (prot.mosfetLock) activeProtections.push(t.warnings.protections.mosLock);
   }
 
   const highTempThreshold = bleManager.thresholds?.tempHigh ?? 45;

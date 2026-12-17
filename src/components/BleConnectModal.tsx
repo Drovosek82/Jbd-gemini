@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService, Esp32Device } from '../lib/esp32WifiService';
+import { langManager, translations } from '../lib/i18n';
 import {
   DEFAULT_MQTT_HOST,
   DEFAULT_MQTT_PREFIX,
@@ -47,13 +48,21 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
   const [mqttPass, setMqttPass] = useState(mqttCloudService.config.password);
   const [mqttPrefix, setMqttPrefix] = useState(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
 
+  const [, setLangTick] = useState(0);
+
   useEffect(() => {
     const unsubWifi = esp32WifiService.subscribe(() => {
       setDiscoveredWifi([...esp32WifiService.discoveredDevices]);
       setIsScanningWifi(esp32WifiService.isScanning);
     });
-    return unsubWifi;
+    const unsubLang = langManager.subscribe(() => setLangTick((t) => t + 1));
+    return () => {
+      unsubWifi();
+      unsubLang();
+    };
   }, []);
+
+  const t = translations[langManager.lang].bleModal;
 
   if (!isOpen) return null;
 
@@ -64,7 +73,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
       await bleManager.connectRealDevice();
       onClose();
     } catch (e: any) {
-      setErrorMsg(e.message || 'Не вдалося підключитися по Bluetooth');
+      setErrorMsg(e.message || t.bleError);
     } finally {
       setIsConnecting(false);
     }
@@ -78,10 +87,10 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
       if (ok) {
         onClose();
       } else {
-        setErrorMsg(esp32WifiService.status.lastError || `Помилка зв'язку з http://${ip}`);
+        setErrorMsg(esp32WifiService.status.lastError || `${t.wifiErrorPrefix}${ip}`);
       }
     } catch (e: any) {
-      setErrorMsg(e.message || 'Не вдалося підключитися через Wi-Fi');
+      setErrorMsg(e.message || t.wifiConnectError);
     } finally {
       setIsConnecting(false);
     }
@@ -89,7 +98,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
 
   const handleConnectMqtt = async () => {
     if (!mqttHost.trim() || !mqttPrefix.trim()) {
-      setErrorMsg('Вкажіть Host брокера та префікс теми');
+      setErrorMsg(t.cloudValidationError);
       return;
     }
     setIsConnecting(true);
@@ -104,7 +113,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
       });
       onClose();
     } catch (e: any) {
-      setErrorMsg(e.message || 'Помилка підключення до MQTT Cloud');
+      setErrorMsg(e.message || t.cloudConnectError);
     } finally {
       setIsConnecting(false);
     }
@@ -116,7 +125,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
     try {
       await esp32WifiService.scanWifiDevices();
     } catch (e: any) {
-      setErrorMsg(e.message || 'Помилка сканування підмережі');
+      setErrorMsg(e.message || t.wifiScanError);
     } finally {
       setIsScanningWifi(false);
     }
@@ -145,8 +154,8 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
             <Radio className="w-6 h-6" />
           </div>
           <div>
-            <h3 className="font-bold text-lg text-white">Центр Підключення JBD Smart BMS</h3>
-            <p className="text-xs text-slate-400">Виберіть канал зв'язку з акумуляторною системою</p>
+            <h3 className="font-bold text-lg text-white">{t.title}</h3>
+            <p className="text-xs text-slate-400">{t.subtitle}</p>
           </div>
         </div>
 
@@ -159,7 +168,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
             }`}
           >
             <Bluetooth className="w-3.5 h-3.5" />
-            <span className="truncate">BLE (Прямий)</span>
+            <span className="truncate">{t.tabBle}</span>
           </button>
 
           <button
@@ -169,7 +178,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
             }`}
           >
             <Wifi className="w-3.5 h-3.5" />
-            <span className="truncate">Локальний Wi-Fi</span>
+            <span className="truncate">{t.tabWifi}</span>
           </button>
 
           <button
@@ -179,7 +188,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
             }`}
           >
             <Cloud className="w-3.5 h-3.5" />
-            <span className="truncate">Хмара (MQTT)</span>
+            <span className="truncate">{t.tabCloud}</span>
           </button>
 
           <button
@@ -189,7 +198,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span className="truncate">Демо</span>
+            <span className="truncate">{t.tabDemo}</span>
           </button>
         </div>
 
@@ -199,15 +208,15 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
             <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 space-y-3">
               <div className="flex items-center space-x-2 text-cyan-400 text-sm font-semibold">
                 <Bluetooth className="w-4 h-4" />
-                <span>Пряме підключення зі смартфона / ПК до плати BMS</span>
+                <span>{t.bleHeading}</span>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Працює через стандартний Web Bluetooth API у Chrome/Edge. Не потребує жодних проміжних шлюзів чи серверів.
+                {t.bleDesc}
               </p>
               <ul className="text-xs text-slate-300 space-y-1.5 list-disc list-inside">
-                <li>Повний доступ до всіх 52 регістрів EEPROM у Factory Mode</li>
-                <li>Миттєве керування захисними ключами MOSFET (команда 0xE1)</li>
-                <li>Читання лічильників помилок та аварійних спрацьовувань (0xAA)</li>
+                <li>{t.bleFeat1}</li>
+                <li>{t.bleFeat2}</li>
+                <li>{t.bleFeat3}</li>
               </ul>
             </div>
 
@@ -219,12 +228,12 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
               {isConnecting ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Пошук BLE пристроїв поруч...</span>
+                  <span>{t.bleScanning}</span>
                 </>
               ) : (
                 <>
                   <Bluetooth className="w-4 h-4" />
-                  <span>Знайти та підключити BMS по Bluetooth</span>
+                  <span>{t.bleConnectBtn}</span>
                 </>
               )}
             </button>
@@ -236,14 +245,14 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
           <div className="space-y-4">
             <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-300">ESP32 Точка доступу або Локальна IP:</span>
+                <span className="text-xs font-bold text-slate-300">{t.wifiHeading}</span>
                 <button
                   onClick={handleScanWifi}
                   disabled={isScanningWifi}
                   className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center space-x-1 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isScanningWifi ? 'animate-spin' : ''}`} />
-                  <span>{isScanningWifi ? 'Сканування...' : 'Сканувати мережу'}</span>
+                  <span>{isScanningWifi ? t.wifiScanning : t.wifiScanBtn}</span>
                 </button>
               </div>
 
@@ -265,7 +274,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                         disabled={isConnecting}
                         className="px-3 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer"
                       >
-                        Обрати
+                        {t.wifiSelectBtn}
                       </button>
                     </div>
                   ))}
@@ -273,7 +282,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
               )}
 
               <div className="pt-2">
-                <label className="text-[11px] text-slate-400 block mb-1">Ручне введення IP адреси:</label>
+                <label className="text-[11px] text-slate-400 block mb-1">{t.wifiManualLabel}</label>
                 <div className="flex space-x-2">
                   <input
                     type="text"
@@ -287,7 +296,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                     disabled={isConnecting || !customIp}
                     className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
-                    З'єднатися
+                    {t.wifiConnectBtn}
                   </button>
                 </div>
               </div>
@@ -301,15 +310,15 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
             <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 space-y-3">
               <div className="flex items-center space-x-2 text-cyan-400 text-sm font-semibold">
                 <Cloud className="w-4 h-4" />
-                <span>Віддалений моніторинг через Хмару (MQTT WSS)</span>
+                <span>{t.cloudHeading}</span>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Підключення до EMQX Cloud або іншого MQTT-брокера по захищеному WebSocket (wss://host:{DEFAULT_MQTT_WS_PORT}/mqtt).
+                {t.cloudDescPrefix}{DEFAULT_MQTT_WS_PORT}{t.cloudDescSuffix}
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
                 <div className="sm:col-span-2">
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">Host брокера:</label>
+                  <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudHostLabel}</label>
                   <input
                     type="text"
                     value={mqttHost}
@@ -319,7 +328,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">Порт WSS:</label>
+                  <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudPortLabel}</label>
                   <input
                     type="number"
                     value={mqttPort}
@@ -331,7 +340,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">Логін (лише читання):</label>
+                  <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudUserLabel}</label>
                   <input
                     type="text"
                     value={mqttUser}
@@ -341,7 +350,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">Пароль:</label>
+                  <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudPassLabel}</label>
                   <div className="relative">
                     <input
                       type="password"
@@ -355,7 +364,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                 </div>
               </div>
               <div>
-                <label className="text-[11px] font-bold text-slate-300 block mb-1">Префікс теми:</label>
+                <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudPrefixLabel}</label>
                 <input
                   type="text"
                   value={mqttPrefix}
@@ -374,12 +383,12 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
               {isConnecting ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Підключення до MQTT Cloud...</span>
+                  <span>{t.cloudConnecting}</span>
                 </>
               ) : (
                 <>
                   <Server className="w-4 h-4" />
-                  <span>Підключитися до Хмари (MQTT)</span>
+                  <span>{t.cloudConnectBtn}</span>
                 </>
               )}
             </button>
@@ -392,10 +401,10 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
             <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 space-y-2">
               <div className="flex items-center space-x-2 text-amber-400 text-sm font-semibold">
                 <Sparkles className="w-4 h-4" />
-                <span>Режим Симуляції (Тестування без заліза)</span>
+                <span>{t.demoHeading}</span>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Генерує реалістичну телеметрію для 16-коміркової LiFePO4 батареї з балансуванням осередків, температурними датчиками та можливістю тестувати запис і зчитування всіх 52 регістрів EEPROM.
+                {t.demoDesc}
               </p>
             </div>
 
@@ -404,7 +413,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
               className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm shadow-lg shadow-amber-950/50 flex items-center justify-center space-x-2 transition-all cursor-pointer"
             >
               <Zap className="w-4 h-4" />
-              <span>Запустити Демо-режим</span>
+              <span>{t.demoStartBtn}</span>
             </button>
           </div>
         )}

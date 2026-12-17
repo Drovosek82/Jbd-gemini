@@ -1,9 +1,15 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { bleManager } from '../lib/bleManager';
+import { langManager, translations } from '../lib/i18n';
 import { AlertTriangle, X, ShieldAlert, Info } from 'lucide-react';
 
 export const AlertToast: React.FC = () => {
+  const [, setTick] = useState(0);
   const activeAlert = bleManager.activeToastAlert;
+
+  useEffect(() => {
+    return langManager.subscribe(() => setTick((t) => t + 1));
+  }, []);
 
   useEffect(() => {
     if (!activeAlert) return;
@@ -14,6 +20,8 @@ export const AlertToast: React.FC = () => {
   }, [activeAlert]);
 
   if (!activeAlert) return null;
+
+  const t = translations[langManager.lang].alertToast;
 
   return (
     <div className="fixed bottom-6 right-6 z-50 max-w-md w-full animate-bounce-in shadow-2xl">
@@ -41,7 +49,7 @@ export const AlertToast: React.FC = () => {
             <h4 className="font-bold text-sm text-white">{activeAlert.title}</h4>
             <p className="text-xs mt-1 text-slate-200">{activeAlert.message}</p>
             <div className="flex items-center space-x-2 mt-2 text-[10px] font-mono text-slate-400">
-              <span>Час: {activeAlert.timestamp}</span>
+              <span>{t.timeLabel} {activeAlert.timestamp}</span>
               <span>•</span>
               <span className="text-white font-bold">{activeAlert.currentValue}</span>
             </div>

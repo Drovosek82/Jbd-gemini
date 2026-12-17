@@ -167,7 +167,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
                   : (uk ? 'Хмара: брокер підключено, хаб офлайн або дані старші 30 с' : 'Cloud: broker connected, hub offline or stale (>30s)'))
               : (uk ? 'Хмара: не підключено' : 'Cloud: disconnected')}
             {mqttCloudService.lastUpdateMs > 0 && (
-              <> · {new Date(mqttCloudService.lastUpdateMs).toLocaleTimeString('uk-UA')}</>
+              <> · {new Date(mqttCloudService.lastUpdateMs).toLocaleTimeString(uk ? 'uk-UA' : 'en-GB')}</>
             )}
             {mqttCloudService.fwVersion && (
               <> · FW: {mqttCloudService.fwVersion}</>

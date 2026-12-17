@@ -1,89 +1,27 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { langManager, translations } from '../lib/i18n';
 import { AlertTriangle, Cpu, Monitor } from 'lucide-react';
 
-interface WiringConnection {
-  id: string;
+type WiringRoleId = 'vcc' | 'gnd' | 'sclk' | 'mosi' | 'rst' | 'dc' | 'cs' | 'blk';
+
+interface WiringConnectionDef {
+  id: WiringRoleId;
   espPin: string;
   displayPin: string;
-  role: string;
   color: string;
   espY: number;
   dispY: number;
 }
 
-const WIRING_CONNECTIONS: WiringConnection[] = [
-  {
-    id: 'vcc',
-    espPin: '3V3',
-    displayPin: 'VCC',
-    role: 'Живлення +3.3 В (не 5 В)',
-    color: '#ef4444',
-    espY: 64,
-    dispY: 64,
-  },
-  {
-    id: 'gnd',
-    espPin: 'GND',
-    displayPin: 'GND',
-    role: 'Загальний мінус (земля)',
-    color: '#64748b',
-    espY: 96,
-    dispY: 96,
-  },
-  {
-    id: 'sclk',
-    espPin: 'GPIO 13',
-    displayPin: 'SCL (SCLK)',
-    role: 'Тактування шини SPI',
-    color: '#f59e0b',
-    espY: 128,
-    dispY: 128,
-  },
-  {
-    id: 'mosi',
-    espPin: 'GPIO 12',
-    displayPin: 'SDA (MOSI)',
-    role: 'Передача даних SPI',
-    color: '#06b6d4',
-    espY: 160,
-    dispY: 160,
-  },
-  {
-    id: 'rst',
-    espPin: 'GPIO 11',
-    displayPin: 'RST (RES)',
-    role: 'Скидання дисплея',
-    color: '#a855f7',
-    espY: 192,
-    dispY: 192,
-  },
-  {
-    id: 'dc',
-    espPin: 'GPIO 10',
-    displayPin: 'DC (RS)',
-    role: 'Вибір команда / дані',
-    color: '#10b981',
-    espY: 224,
-    dispY: 224,
-  },
-  {
-    id: 'cs',
-    espPin: 'GPIO 9',
-    displayPin: 'CS',
-    role: 'Вибір пристрою (Chip Select)',
-    color: '#3b82f6',
-    espY: 256,
-    dispY: 256,
-  },
-  {
-    id: 'blk',
-    espPin: '3V3 (через 33 Ом)',
-    displayPin: 'BLK / LED+',
-    role: 'Підсвітка екрана',
-    color: '#f97316',
-    espY: 64,
-    dispY: 288,
-  },
+const WIRING_DEFS: WiringConnectionDef[] = [
+  { id: 'vcc', espPin: '3V3', displayPin: 'VCC', color: '#ef4444', espY: 64, dispY: 64 },
+  { id: 'gnd', espPin: 'GND', displayPin: 'GND', color: '#64748b', espY: 96, dispY: 96 },
+  { id: 'sclk', espPin: 'GPIO 13', displayPin: 'SCL (SCLK)', color: '#f59e0b', espY: 128, dispY: 128 },
+  { id: 'mosi', espPin: 'GPIO 12', displayPin: 'SDA (MOSI)', color: '#06b6d4', espY: 160, dispY: 160 },
+  { id: 'rst', espPin: 'GPIO 11', displayPin: 'RST (RES)', color: '#a855f7', espY: 192, dispY: 192 },
+  { id: 'dc', espPin: 'GPIO 10', displayPin: 'DC (RS)', color: '#10b981', espY: 224, dispY: 224 },
+  { id: 'cs', espPin: 'GPIO 9', displayPin: 'CS', color: '#3b82f6', espY: 256, dispY: 256 },
+  { id: 'blk', espPin: '', displayPin: 'BLK / LED+', color: '#f97316', espY: 64, dispY: 288 },
 ];
 
 interface Esp32DisplayWiringDiagramProps {
@@ -92,6 +30,18 @@ interface Esp32DisplayWiringDiagramProps {
 
 export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps> = ({ isDark }) => {
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [, setLangTick] = useState(0);
+
+  useEffect(() => {
+    return langManager.subscribe(() => setLangTick((t) => t + 1));
+  }, []);
+
+  const t = translations[langManager.lang].wiringDiagram;
+  const WIRING_CONNECTIONS = WIRING_DEFS.map((d) => ({
+    ...d,
+    espPin: d.id === 'blk' ? t.blkEspPin : d.espPin,
+    role: t.roles[d.id],
+  }));
 
   const cardClass = isDark
     ? 'bg-slate-900/90 border-slate-800 text-slate-100'
@@ -108,10 +58,10 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
         <div className="space-y-1">
           <h2 className="text-base font-bold flex items-center gap-2">
             <Monitor className="w-4 h-4 text-cyan-500 shrink-0" />
-            <span>Схема підключення ESP32-S3 Super Mini та дисплея</span>
+            <span>{t.title}</span>
           </h2>
           <p className={`text-xs sm:text-sm ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-            Дисплей ST7789V 240×320 (GMT020-02, SPI). Наведіть або натисніть на контакт, щоб підсвітити дріт.
+            {t.subtitle}
           </p>
         </div>
         <span
@@ -131,7 +81,7 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
           viewBox="0 0 760 330"
           className="w-full min-w-[540px] h-auto select-none"
           role="img"
-          aria-label="Схема підключення ESP32-S3 Super Mini до дисплея ST7789"
+          aria-label={t.ariaLabel}
         >
           {/* Background Grid Dots */}
           <defs>
@@ -348,7 +298,7 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
                         fill="#f97316"
                         fontFamily="monospace"
                       >
-                        33 Ом (опц.)
+                        {t.resistorOpt}
                       </text>
                     </g>
                   )}
@@ -380,7 +330,7 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
               fill="#f8fafc"
               fontFamily="sans-serif"
             >
-              Дисплей ST7789V
+              {t.displayTitle}
             </text>
             <text
               x="674"
@@ -545,12 +495,12 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
         <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
         <div className="space-y-1">
           <p className="font-semibold">
-            Підключайте живлення дисплея (VCC та BLK) лише до 3V3, не до 5V!
+            {t.warnTitle}
           </p>
           <p className="opacity-90 flex items-center gap-1.5">
             <Cpu className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
             <span>
-              Якщо екран не підключено, прошивка все одно працює через Wi-Fi та Bluetooth. Для підсвітки BLK на GMT020-02 рекомендовано резистор ~33 Ом до 3V3 (або напряму, якщо на платі дисплея вже є резистор).
+              {t.warnBody}
             </span>
           </p>
         </div>

@@ -1,4 +1,5 @@
 import { bleManager } from './bleManager';
+import { langManager } from './i18n';
 
 export interface MeshNodeInfo {
   id: number;
@@ -66,7 +67,7 @@ class Esp32WifiService {
   // 10-battery mesh nodes state (initialized with 10 slots)
   public nodesList: MeshNodeInfo[] = Array.from({ length: 10 }, (_, i) => ({
     id: i + 1,
-    name: `Акумулятор ${i + 1}`,
+    name: langManager.lang === 'uk' ? `Акумулятор ${i + 1}` : `Battery ${i + 1}`,
     online: false,
     bmsConnected: false,
     lastSeenSec: 9999,
@@ -107,6 +108,25 @@ class Esp32WifiService {
         this.selectedNodeId = parsed;
       }
     }
+
+    langManager.subscribe(() => {
+      const uk = langManager.lang === 'uk';
+      let changed = false;
+      this.nodesList = this.nodesList.map((n) => {
+        if (/^(Акумулятор|Battery) \d+$/.test(n.name)) {
+          changed = true;
+          return { ...n, name: uk ? `Акумулятор ${n.id}` : `Battery ${n.id}` };
+        }
+        if (/^DEMO • (Батарея|Battery) #\d+$/.test(n.name)) {
+          changed = true;
+          return { ...n, name: uk ? `DEMO • Батарея #${n.id}` : `DEMO • Battery #${n.id}` };
+        }
+        return n;
+      });
+      if (changed) {
+        this.notify();
+      }
+    });
   }
 
   public subscribe(listener: () => void): () => void {
@@ -147,7 +167,7 @@ class Esp32WifiService {
       connectionType: 'ip',
       activeIp: null,
       lastError: null,
-      lastFetchTime: new Date().toLocaleTimeString('uk-UA'),
+      lastFetchTime: new Date().toLocaleTimeString(langManager.lang === 'uk' ? 'uk-UA' : 'en-GB'),
     };
 
     const specs = [
@@ -163,12 +183,13 @@ class Esp32WifiService {
       { soc: 0, i: 0, cap: 100, online: false, baseV: 0, temps: [] },
     ];
 
+    const uk = langManager.lang === 'uk';
     this.nodesList = specs.map((s, idx) => {
       const id = idx + 1;
       if (!s.online) {
         return {
           id,
-          name: `DEMO • Батарея #${id}`,
+          name: uk ? `DEMO • Батарея #${id}` : `DEMO • Battery #${id}`,
           online: false,
           bmsConnected: false,
           lastSeenSec: 9999,
@@ -191,7 +212,7 @@ class Esp32WifiService {
       const power = Math.round(voltage * s.i * 10) / 10;
       return {
         id,
-        name: `DEMO • Батарея #${id}`,
+        name: uk ? `DEMO • Батарея #${id}` : `DEMO • Battery #${id}`,
         online: true,
         bmsConnected: true,
         lastSeenSec: 1 + idx,
@@ -235,9 +256,10 @@ class Esp32WifiService {
     this.totalCapacityAh = 0;
     this.remainingCapacityAh = 0;
     this.historyPoints = [];
+    const uk = langManager.lang === 'uk';
     this.nodesList = Array.from({ length: 10 }, (_, i) => ({
       id: i + 1,
-      name: `Акумулятор ${i + 1}`,
+      name: uk ? `Акумулятор ${i + 1}` : `Battery ${i + 1}`,
       online: false,
       bmsConnected: false,
       lastSeenSec: 9999,
@@ -264,7 +286,8 @@ class Esp32WifiService {
       if (node && node.online) {
         bleManager.applyDemoNode(node);
       } else {
-        bleManager.resetToZero(`DEMO • Батарея #${nodeId} [Офлайн]`);
+        const uk = langManager.lang === 'uk';
+        bleManager.resetToZero(uk ? `DEMO • Батарея #${nodeId} [Офлайн]` : `DEMO • Battery #${nodeId} [Offline]`);
       }
       this.notify();
       return;
@@ -322,7 +345,7 @@ class Esp32WifiService {
               ssid: data.ssid || (ip === '192.168.4.1' ? 'JBD_BMS_WIFI' : 'Local_WiFi'),
               rssi: data.rssi || -55,
               isOnline,
-              lastSeen: new Date().toLocaleTimeString('uk-UA'),
+              lastSeen: new Date().toLocaleTimeString(langManager.lang === 'uk' ? 'uk-UA' : 'en-GB'),
               voltage: isOnline ? data.total_voltage || 0 : 0,
               soc: isOnline ? data.soc || 0 : 0,
             };
@@ -369,9 +392,12 @@ class Esp32WifiService {
       this.notify();
       return true;
     } else {
+      const uk = langManager.lang === 'uk';
       this.status.state = 'disconnected';
-      this.status.lastError = `ESP32 не відповідає за адресою http://${ip}`;
-      bleManager.resetToZero(`ESP32 (${ip}) [Офлайн]`);
+      this.status.lastError = uk
+        ? `ESP32 не відповідає за адресою http://${ip}`
+        : `ESP32 is not responding at http://${ip}`;
+      bleManager.resetToZero(uk ? `ESP32 (${ip}) [Офлайн]` : `ESP32 (${ip}) [Offline]`);
       this.notify();
       return false;
     }
@@ -385,7 +411,7 @@ class Esp32WifiService {
       lastError: null,
       lastFetchTime: null,
     };
-    bleManager.resetToZero('Відключено');
+    bleManager.resetToZero(langManager.lang === 'uk' ? 'Відключено' : 'Disconnected');
     this.notify();
   }
 
@@ -443,7 +469,7 @@ class Esp32WifiService {
               if (idx >= 0 && idx < 10) {
                 this.nodesList[idx] = {
                   id: n.id,
-                  name: n.name || `Акумулятор ${n.id}`,
+                  name: n.name || (langManager.lang === 'uk' ? `Акумулятор ${n.id}` : `Battery ${n.id}`),
                   online: Boolean(n.online),
                   bmsConnected: Boolean(n.bmsConnected),
                   lastSeenSec: Number(n.lastSeenSec || 0),
@@ -530,24 +556,27 @@ class Esp32WifiService {
         payload = await res.json().catch(() => null);
       }
 
+      const uk = langManager.lang === 'uk';
       if (!payload) {
-        // Якщо сервер офлайн
+        // Server offline
         this.status.state = 'disconnected';
-        this.status.lastError = `Немає зв'язку з ${baseUrl}`;
-        bleManager.resetToZero(`Вузол #${this.selectedNodeId} [Офлайн]`);
+        this.status.lastError = uk ? `Немає зв'язку з ${baseUrl}` : `No connection to ${baseUrl}`;
+        bleManager.resetToZero(uk ? `Вузол #${this.selectedNodeId} [Офлайн]` : `Node #${this.selectedNodeId} [Offline]`);
         this.notify();
         return false;
       }
 
       const isBmsOnline = payload.is_online !== false && payload.bms_connected !== false;
-      const deviceName = payload.device_name || `Батарея #${this.selectedNodeId}`;
+      const deviceName = payload.device_name || (uk ? `Батарея #${this.selectedNodeId}` : `Battery #${this.selectedNodeId}`);
 
       if (!isBmsOnline) {
-        // ESP32 на зв'язку, але BMS для цього вузла офлайн
+        // ESP32 is online, but BMS for this node is offline
         this.status.state = 'connected';
-        this.status.lastError = `BMS батареї #${this.selectedNodeId} не відповідає`;
-        this.status.lastFetchTime = new Date().toLocaleTimeString('uk-UA');
-        bleManager.resetToZero(`${deviceName} [Офлайн]`);
+        this.status.lastError = uk
+          ? `BMS батареї #${this.selectedNodeId} не відповідає`
+          : `Battery #${this.selectedNodeId} BMS is not responding`;
+        this.status.lastFetchTime = new Date().toLocaleTimeString(uk ? 'uk-UA' : 'en-GB');
+        bleManager.resetToZero(uk ? `${deviceName} [Офлайн]` : `${deviceName} [Offline]`);
         this.notify();
         return true;
       }
@@ -587,16 +616,17 @@ class Esp32WifiService {
         };
       }
 
-      this.status.lastFetchTime = new Date().toLocaleTimeString('uk-UA');
+      this.status.lastFetchTime = new Date().toLocaleTimeString(langManager.lang === 'uk' ? 'uk-UA' : 'en-GB');
       this.status.state = 'connected';
       this.status.lastError = null;
       this.notify();
       return true;
     } catch (e: any) {
+      const uk = langManager.lang === 'uk';
       console.warn('ESP32 telemetry fetch error:', e);
       this.status.state = 'disconnected';
-      this.status.lastError = 'Вузол офлайн';
-      bleManager.resetToZero(`Вузол #${this.selectedNodeId} [Офлайн]`);
+      this.status.lastError = uk ? 'Вузол офлайн' : 'Node offline';
+      bleManager.resetToZero(uk ? `Вузол #${this.selectedNodeId} [Офлайн]` : `Node #${this.selectedNodeId} [Offline]`);
       this.notify();
       return false;
     }

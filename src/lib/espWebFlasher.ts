@@ -1,4 +1,5 @@
 import { ESPLoader, Transport, IEspLoaderTerminal } from 'esptool-js';
+import { langManager } from './i18n';
 
 export type FlashStatus =
   | 'idle'
@@ -133,6 +134,9 @@ class EspWebFlasherService {
   }
 
   private translateEsptoolText(text: string): string {
+    if (langManager.lang !== 'uk') {
+      return text;
+    }
     return text
       .replace(/^Serial port /g, 'Послідовний порт ')
       .replace(/^Connecting\.\.\./g, 'Підключення...')
@@ -251,7 +255,10 @@ class EspWebFlasherService {
       available: false,
       url: null,
       sizeBytes: null,
-      error: `Файл прошивки ${mergedFileName} наразі недоступний на GitHub.`,
+      error:
+        langManager.lang === 'uk'
+          ? `Файл прошивки ${mergedFileName} наразі недоступний на GitHub.`
+          : `Firmware file ${mergedFileName} is currently unavailable on GitHub.`,
     };
   }
 
@@ -274,7 +281,11 @@ class EspWebFlasherService {
     let lastStatus: number | null = null;
     for (const baseUrl of candidates) {
       const fetchUrl = `${baseUrl}?t=${Date.now()}`;
-      this.appendLog(`[GitHub] Завантаження ${mergedFileName}...`);
+      this.appendLog(
+        langManager.lang === 'uk'
+          ? `[GitHub] Завантаження ${mergedFileName}...`
+          : `[GitHub] Downloading ${mergedFileName}...`
+      );
       onProgress?.({ loaded: 0, total: knownSizeBytes || 0, percent: 0 });
       try {
         const res = await fetch(fetchUrl, { cache: 'no-store' });
@@ -341,17 +352,26 @@ class EspWebFlasherService {
           continue;
         }
 
-        this.appendLog(`[GitHub] Завантажено ${mergedFileName} (${(data.length / 1024).toFixed(1)} KB)`);
+        this.appendLog(
+          langManager.lang === 'uk'
+            ? `[GitHub] Завантажено ${mergedFileName} (${(data.length / 1024).toFixed(1)} KB)`
+            : `[GitHub] Downloaded ${mergedFileName} (${(data.length / 1024).toFixed(1)} KB)`
+        );
         return { name: mergedFileName, data, url: baseUrl };
       } catch {
         // try next candidate
       }
     }
 
+    const uk = langManager.lang === 'uk';
     throw new Error(
       lastStatus
-        ? `Не вдалося завантажити ${mergedFileName} з GitHub (HTTP ${lastStatus}). Перевірте інтернет або виберіть .bin файл у «Додатково».`
-        : `Не вдалося завантажити ${mergedFileName} з GitHub. Перевірте інтернет або виберіть .bin файл у «Додатково».`
+        ? uk
+          ? `Не вдалося завантажити ${mergedFileName} з GitHub (HTTP ${lastStatus}). Перевірте інтернет або виберіть .bin файл у «Додатково».`
+          : `Failed to download ${mergedFileName} from GitHub (HTTP ${lastStatus}). Check internet or select a .bin file in "Advanced".`
+        : uk
+        ? `Не вдалося завантажити ${mergedFileName} з GitHub. Перевірте інтернет або виберіть .bin файл у «Додатково».`
+        : `Failed to download ${mergedFileName} from GitHub. Check internet or select a .bin file in "Advanced".`
     );
   }
 
@@ -361,7 +381,11 @@ class EspWebFlasherService {
    */
   public async requestSerialPort(): Promise<SerialPort | null> {
     if (!isWebSerialSupported()) {
-      throw new Error('Потрібен Google Chrome або Microsoft Edge на комп’ютері.');
+      throw new Error(
+        langManager.lang === 'uk'
+          ? 'Потрібен Google Chrome або Microsoft Edge на комп’ютері.'
+          : 'Google Chrome or Microsoft Edge on desktop is required.'
+      );
     }
 
     try {
@@ -407,11 +431,17 @@ class EspWebFlasherService {
    */
   public async flashBinary(options: FlashBinaryOptions): Promise<boolean> {
     if (this.isBusy) {
-      throw new Error('Прошивка вже триває...');
+      throw new Error(
+        langManager.lang === 'uk' ? 'Прошивка вже триває...' : 'Flashing is already in progress...'
+      );
     }
 
     if (!isWebSerialSupported()) {
-      throw new Error('Потрібен Google Chrome або Microsoft Edge на комп’ютері.');
+      throw new Error(
+        langManager.lang === 'uk'
+          ? 'Потрібен Google Chrome або Microsoft Edge на комп’ютері.'
+          : 'Google Chrome or Microsoft Edge on desktop is required.'
+      );
     }
 
       const {
@@ -453,13 +483,16 @@ class EspWebFlasherService {
     };
 
     try {
+      const uk = langManager.lang === 'uk';
       if (!port) {
         this.appendLog(
-          `[WebSerial] Запит USB-порту (швидкість: ${baudrate} baud, адреса: 0x${address.toString(16).toUpperCase()})...`
+          uk
+            ? `[WebSerial] Запит USB-порту (швидкість: ${baudrate} baud, адреса: 0x${address.toString(16).toUpperCase()})...`
+            : `[WebSerial] Requesting USB port (baudrate: ${baudrate}, address: 0x${address.toString(16).toUpperCase()})...`
         );
         port = await this.requestSerialPort();
         if (!port) {
-          throw new Error('Вибір USB-порту скасовано.');
+          throw new Error(uk ? 'Вибір USB-порту скасовано.' : 'USB port selection cancelled.');
         }
       }
 
@@ -477,7 +510,9 @@ class EspWebFlasherService {
           debugLogging: false,
         });
 
-        this.appendLog('[ESPLoader] Підключення до завантажувача ESP32...');
+        this.appendLog(
+          uk ? '[ESPLoader] Підключення до завантажувача ESP32...' : '[ESPLoader] Connecting to ESP32 bootloader...'
+        );
         chipName = await esploader.main('default_reset');
       } catch (firstErr: any) {
         const firstMsg = (firstErr?.message || String(firstErr)).toLowerCase();
@@ -490,7 +525,11 @@ class EspWebFlasherService {
           throw firstErr;
         }
 
-        this.appendLog('[WebSerial] Повторна спроба відкрити порт через 500 мс...');
+        this.appendLog(
+          uk
+            ? '[WebSerial] Повторна спроба відкрити порт через 500 мс...'
+            : '[WebSerial] Retrying port open in 500 ms...'
+        );
         await this.ensurePortClosed(port);
         await new Promise((resolve) => setTimeout(resolve, 450));
 
@@ -517,7 +556,9 @@ class EspWebFlasherService {
             ? 'ESP32-S3 Super Mini'
             : chipName;
           throw new Error(
-            `Невідповідність плати: підключено чип «${chipName}», але обрано прошивку для ${expectedLabel}. Запис скасовано — оберіть плату «${suggestedLabel}» та спробуйте знову.`
+            uk
+              ? `Невідповідність плати: підключено чип «${chipName}», але обрано прошивку для ${expectedLabel}. Запис скасовано — оберіть плату «${suggestedLabel}» та спробуйте знову.`
+              : `Chip mismatch: connected chip is "${chipName}", but firmware for ${expectedLabel} was selected. Write aborted — select "${suggestedLabel}" and try again.`
           );
         }
       }
@@ -529,14 +570,16 @@ class EspWebFlasherService {
       if (eraseAll) {
         this.state.status = 'erasing';
         this.notify();
-        this.appendLog('[ESPLoader] Повне очищення флеш-пам’яті...');
+        this.appendLog(uk ? '[ESPLoader] Повне очищення флеш-пам’яті...' : '[ESPLoader] Erasing full flash...');
       } else {
         this.state.status = 'flashing';
         this.notify();
       }
 
       this.appendLog(
-        `[Flash] Запис ${fileName} (${data.length} байт) за адресою 0x${address.toString(16).toUpperCase()}...`
+        uk
+          ? `[Flash] Запис ${fileName} (${data.length} байт) за адресою 0x${address.toString(16).toUpperCase()}...`
+          : `[Flash] Writing ${fileName} (${data.length} bytes) at address 0x${address.toString(16).toUpperCase()}...`
       );
 
       let lastLoggedPct = -1;
@@ -562,7 +605,11 @@ class EspWebFlasherService {
 
           if (pct !== lastLoggedPct && (pct % 10 === 0 || pct === 100)) {
             lastLoggedPct = pct;
-            this.appendLog(`[Flash] Прогрес запису: ${pct}% (${written}/${total} байт)`);
+            this.appendLog(
+              uk
+                ? `[Flash] Прогрес запису: ${pct}% (${written}/${total} байт)`
+                : `[Flash] Write progress: ${pct}% (${written}/${total} bytes)`
+            );
           }
           this.notify();
         },
@@ -571,13 +618,21 @@ class EspWebFlasherService {
       this.state.status = 'resetting';
       this.state.percent = 100;
       this.notify();
-      this.appendLog('[ESPLoader] Прошивку записано! Виконуємо перезавантаження...');
+      this.appendLog(
+        uk
+          ? '[ESPLoader] Прошивку записано! Виконуємо перезавантаження...'
+          : '[ESPLoader] Firmware written! Resetting board...'
+      );
 
       try {
         await esploader.after('hard_reset', false);
       } catch {
         // Native USB CDC disconnects immediately on hard reset — this is expected on ESP32-S3
-        this.appendLog('[ESPLoader] USB-порт переініціалізовано після перезавантаження плати.');
+        this.appendLog(
+          uk
+            ? '[ESPLoader] USB-порт переініціалізовано після перезавантаження плати.'
+            : '[ESPLoader] USB port re-enumerated after board reset.'
+        );
       }
 
       // Explicit hardware reset pulse (DTR=false, RTS=true -> 100ms -> RTS=false) to guarantee ESP32-S3 exits Download Mode
@@ -610,15 +665,20 @@ class EspWebFlasherService {
 
       this.lastFlashedPort = port;
       this.state.status = 'done';
-      this.appendLog('[OK] ✅ Прошивку успішно завершено! Можна переходити до Кроку 3.');
+      this.appendLog(
+        uk
+          ? '[OK] ✅ Прошивку успішно завершено! Можна переходити до Кроку 3.'
+          : '[OK] ✅ Flashing completed! You can proceed to Step 3.'
+      );
       this.notify();
       return true;
     } catch (err: any) {
+      const uk = langManager.lang === 'uk';
       const msg = err?.message || String(err);
       const lower = msg.toLowerCase();
       this.state.status = 'error';
       this.state.error = msg;
-      this.appendLog(`[ПОМИЛКА] ❌ ${msg}`);
+      this.appendLog(uk ? `[ПОМИЛКА] ❌ ${msg}` : `[ERROR] ❌ ${msg}`);
 
       if (
         lower.includes('failed to open serial port') ||
@@ -627,7 +687,9 @@ class EspWebFlasherService {
         lower.includes('in use')
       ) {
         this.appendLog(
-          '[ПІДКАЗКА] Порт зайнятий або плата перезавантажується: 1) Закрийте Arduino IDE, монітор порту чи інші вкладки з цим портом. 2) Переведіть ESP32-S3 у режим прошивки вручну: затисніть BOOT → натисніть і відпустіть RESET → відпустіть BOOT → знову натисніть «Прошити». 3) Якщо ви на Linux, додайте права: sudo usermod -aG dialout $USER.'
+          uk
+            ? '[ПІДКАЗКА] Порт зайнятий або плата перезавантажується: 1) Закрийте Arduino IDE, монітор порту чи інші вкладки з цим портом. 2) Переведіть ESP32-S3 у режим прошивки вручну: затисніть BOOT → натисніть і відпустіть RESET → відпустіть BOOT → знову натисніть «Прошити». 3) Якщо ви на Linux, додайте права: sudo usermod -aG dialout $USER.'
+            : '[HINT] Port is busy or board is rebooting: 1) Close Arduino IDE, Serial Monitor, or other tabs using this port. 2) Enter bootloader mode manually: hold BOOT → press & release RESET → release BOOT → click "Flash" again. 3) On Linux, add permission: sudo usermod -aG dialout $USER.'
         );
       } else if (
         lower.includes('failed to connect') ||
@@ -635,7 +697,9 @@ class EspWebFlasherService {
         lower.includes('sync')
       ) {
         this.appendLog(
-          '[ПІДКАЗКА] Для ESP32-S3 Super Mini: затисніть кнопку BOOT, натисніть і відпустіть RESET, потім відпустіть BOOT і спробуйте ще раз.'
+          uk
+            ? '[ПІДКАЗКА] Для ESP32-S3 Super Mini: затисніть кнопку BOOT, натисніть і відпустіть RESET, потім відпустіть BOOT і спробуйте ще раз.'
+            : '[HINT] For ESP32-S3 Super Mini: hold the BOOT button, press and release RESET, then release BOOT and try again.'
         );
       }
       this.notify();

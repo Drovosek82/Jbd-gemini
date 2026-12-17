@@ -168,7 +168,7 @@ export default function App() {
 
       {/* 8. Mobile Bottom Tab Bar (<768px) */}
       <nav
-        aria-label="Mobile navigation"
+        aria-label={lang === 'uk' ? 'Мобільна навігація' : 'Mobile navigation'}
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t backdrop-blur-md"
         style={{
           backgroundColor: isDark ? 'rgba(13, 24, 48, 0.96)' : 'rgba(255, 255, 255, 0.96)',

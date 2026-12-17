@@ -193,7 +193,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 className="text-lg sm:text-2xl font-extrabold tabular-nums truncate"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {isOffline || avgVoltage <= 0 ? '—' : `${avgVoltage.toFixed(1)} В`}
+                {isOffline || avgVoltage <= 0 ? '—' : `${avgVoltage.toFixed(1)} ${t.metrics.voltUnit}`}
               </div>
             </div>
 
@@ -222,7 +222,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 className="text-lg sm:text-2xl font-extrabold tabular-nums truncate"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {isOffline ? '—' : `${totalCurrentA >= 0 ? '+' : '−'}${Math.abs(totalCurrentA).toFixed(1)} А`}
+                {isOffline ? '—' : `${totalCurrentA >= 0 ? '+' : '−'}${Math.abs(totalCurrentA).toFixed(1)} ${t.metrics.ampUnit}`}
               </div>
               <div
                 className="text-[10px] sm:text-[11px] font-medium truncate mt-0.5"

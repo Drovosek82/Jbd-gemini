@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService } from '../lib/esp32WifiService';
-import { langManager } from '../lib/i18n';
+import { langManager, translations } from '../lib/i18n';
 import {
   Clock,
   BatteryCharging,
@@ -27,6 +27,7 @@ export const RuntimeEstimator: React.FC = () => {
 
   const bms = bleManager.bmsData;
   const lang = langManager.lang;
+  const t = translations[lang].runtimePage;
   const onlineNodes = esp32WifiService.nodesList.filter((n) => n.online);
   const useAggregated = onlineNodes.length > 0;
   const isDemoFleet = esp32WifiService.isDemoMode;
@@ -69,7 +70,7 @@ export const RuntimeEstimator: React.FC = () => {
     timeSeconds = hoursRemaining * 3600;
 
     const etaDate = new Date(Date.now() + timeSeconds * 1000);
-    etaString = etaDate.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
+    etaString = etaDate.toLocaleTimeString(lang === 'uk' ? 'uk-UA' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
     modeLabel = lang === 'uk' ? 'До повного розряду (0%)' : 'To empty (0%)';
   } else if (isCharging) {
     const chargeCurrentA = current;
@@ -79,7 +80,7 @@ export const RuntimeEstimator: React.FC = () => {
     timeSeconds = hoursToFull * 3600;
 
     const etaDate = new Date(Date.now() + timeSeconds * 1000);
-    etaString = etaDate.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
+    etaString = etaDate.toLocaleTimeString(lang === 'uk' ? 'uk-UA' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
     modeLabel = lang === 'uk' ? 'До повного заряду (100%)' : 'To full (100%)';
   }
 
@@ -198,12 +199,12 @@ export const RuntimeEstimator: React.FC = () => {
 
           <div className="relative z-10">
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-              <span>{isCharging ? 'Очікуваний час до 100%:' : isDischarging ? 'Очікуваний залишковий час:' : 'Стан батареї:'}</span>
+              <span>{isCharging ? t.expectedToFull : isDischarging ? t.expectedRemaining : t.batteryState}</span>
             </div>
 
             <div className="my-3 flex items-baseline space-x-3">
               <span className="text-4xl sm:text-5xl font-black text-white font-mono tracking-tight">
-                {isCharging || isDischarging ? formatTimeText(timeSeconds) : 'Необмежено'}
+                {isCharging || isDischarging ? formatTimeText(timeSeconds) : t.unlimited}
               </span>
               {(isCharging || isDischarging) && (
                 <span className="text-xs sm:text-sm text-cyan-400 font-mono font-semibold bg-cyan-950/80 px-2.5 py-1 rounded-lg border border-cyan-800/50">
@@ -230,15 +231,15 @@ export const RuntimeEstimator: React.FC = () => {
           {/* Detailed Metric Strip */}
           <div className="grid grid-cols-3 gap-2 mt-4 pt-4 border-t border-slate-800/80 text-xs font-mono">
             <div>
-              <span className="text-[10px] text-slate-400 block">Залишкова Ємність</span>
+              <span className="text-[10px] text-slate-400 block">{t.remCap}</span>
               <span className="text-slate-200 font-bold">{remainingCapacity.toFixed(1)} Ah</span>
             </div>
             <div>
-              <span className="text-[10px] text-slate-400 block">Залишкова Енергія</span>
+              <span className="text-[10px] text-slate-400 block">{t.remEnergy}</span>
               <span className="text-cyan-300 font-bold">{totalWhRemaining} Wh</span>
             </div>
             <div>
-              <span className="text-[10px] text-slate-400 block">Потужність P</span>
+              <span className="text-[10px] text-slate-400 block">{t.powerP}</span>
               <span className={power > 0 ? 'text-emerald-400 font-bold' : power < 0 ? 'text-amber-400 font-bold' : 'text-slate-400'}>
                 {Math.abs(power).toFixed(0)} W
               </span>
@@ -249,22 +250,22 @@ export const RuntimeEstimator: React.FC = () => {
         {/* Battery Health & Wh Breakdown */}
         <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between">
           <div>
-            <span className="text-xs font-bold text-slate-300 block mb-2">Енергетичний Запас (Wh)</span>
+            <span className="text-xs font-bold text-slate-300 block mb-2">{t.energyReserve}</span>
             <div className="space-y-3 text-xs">
               <div className="flex justify-between items-center">
-                <span className="text-slate-400">Номінальна енергія:</span>
+                <span className="text-slate-400">{t.nominalEnergy}</span>
                 <span className="font-mono text-slate-200 font-semibold">{totalWhNominal} Wh</span>
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-slate-400">Наявний запас:</span>
+                <span className="text-slate-400">{t.availableReserve}</span>
                 <span className="font-mono text-cyan-400 font-bold">{totalWhRemaining} Wh</span>
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-slate-400">{useAggregated ? 'Середня напруга:' : 'Напруга збірки:'}</span>
+                <span className="text-slate-400">{useAggregated ? t.avgVoltage : t.packVoltage}</span>
                 <span className="font-mono text-slate-200">{totalVoltage.toFixed(2)} V</span>
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-slate-400">Швидкість зміни SOC:</span>
+                <span className="text-slate-400">{t.socRate}</span>
                 <span className="font-mono text-slate-300 font-medium">
                   {socRatePerHour}
                 </span>
@@ -274,7 +275,7 @@ export const RuntimeEstimator: React.FC = () => {
 
           <div className="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center space-x-1">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>Оцінка враховує падіння напруги під навантаженням</span>
+            <span>{t.voltageDropNote}</span>
           </div>
         </div>
       </div>
@@ -284,10 +285,10 @@ export const RuntimeEstimator: React.FC = () => {
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
           <div className="flex items-center space-x-2">
             <Sliders className="w-4 h-4 text-cyan-400" />
-            <h4 className="text-sm font-bold text-slate-200">Симулятор Залишкового Часу для Довільних Навантажень</h4>
+            <h4 className="text-sm font-bold text-slate-200">{t.simTitle}</h4>
           </div>
           <span className="text-xs text-slate-400">
-            Оцінка тривалості автономності при вибраній потужності (Вт)
+            {t.simSubtitle}
           </span>
         </div>
 
@@ -313,8 +314,8 @@ export const RuntimeEstimator: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center pt-2">
           <div className="sm:col-span-2 space-y-2">
             <div className="flex justify-between text-xs font-medium">
-              <span className="text-slate-300">Потужність споживання:</span>
-              <span className="text-cyan-400 font-mono font-bold">{customWattLoad} Вт (~{customCurrentA.toFixed(1)} A)</span>
+              <span className="text-slate-300">{t.powerConsumption}</span>
+              <span className="text-cyan-400 font-mono font-bold">{customWattLoad} {t.wattUnit} (~{customCurrentA.toFixed(1)} A)</span>
             </div>
             <input
               type="range"
@@ -328,7 +329,7 @@ export const RuntimeEstimator: React.FC = () => {
           </div>
 
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 text-center">
-            <span className="text-[11px] text-slate-400 block font-medium">Прогнозована тривалість</span>
+            <span className="text-[11px] text-slate-400 block font-medium">{t.predictedDuration}</span>
             <span className="text-xl font-extrabold text-cyan-300 font-mono">
               {formatTimeText(customSeconds)}
             </span>

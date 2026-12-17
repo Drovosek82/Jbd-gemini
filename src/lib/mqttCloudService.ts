@@ -1,6 +1,7 @@
 import mqtt, { MqttClient } from 'mqtt';
 import { esp32WifiService, MeshNodeInfo } from './esp32WifiService';
 import { bleManager } from './bleManager';
+import { langManager } from './i18n';
 
 export interface MqttCloudConfig {
   host: string;
@@ -332,7 +333,9 @@ class MqttCloudService {
         esp32WifiService.totalPower = Number(d.totalPower || 0);
         esp32WifiService.totalCapacityAh = Number(d.totalCapacityAh || 0);
         esp32WifiService.remainingCapacityAh = Number(d.remainingCapacityAh || 0);
-        esp32WifiService.status.lastFetchTime = new Date().toLocaleTimeString('uk-UA');
+        esp32WifiService.status.lastFetchTime = new Date().toLocaleTimeString(
+          langManager.lang === 'uk' ? 'uk-UA' : 'en-GB'
+        );
 
         if (Array.isArray(d.nodes)) {
           const mapped: MeshNodeInfo[] = d.nodes.slice(0, 10).map((n: any, idx: number) => ({

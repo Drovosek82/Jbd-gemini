@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
+import { langManager, translations } from '../lib/i18n';
 import { NotificationThresholds, AlertNotificationItem, AlertSeverity } from '../types/bms';
 import { playWarningBeep, playDangerAlarm } from '../lib/soundAlerts';
 import {
@@ -28,10 +29,19 @@ export const NotificationSettings: React.FC = () => {
   const [filterSeverity, setFilterSeverity] = useState<'all' | 'danger' | 'warning' | 'info'>('all');
 
   useEffect(() => {
-    return bleManager.subscribe(() => {
+    const unsubBle = bleManager.subscribe(() => {
       setTick((t) => t + 1);
     });
+    const unsubLang = langManager.subscribe(() => {
+      setTick((t) => t + 1);
+    });
+    return () => {
+      unsubBle();
+      unsubLang();
+    };
   }, []);
+
+  const t = translations[langManager.lang].notificationsPage;
 
   useEffect(() => {
     setFormState({ ...bleManager.thresholds });
@@ -89,7 +99,7 @@ export const NotificationSettings: React.FC = () => {
     if (granted) {
       setFormState((prev) => ({ ...prev, browserNotificationsEnabled: true }));
     } else {
-      alert('Дозвіл на сповіщення браузера відхилено у налаштуваннях браузера.');
+      alert(t.browserDenied);
     }
   };
 
@@ -107,10 +117,10 @@ export const NotificationSettings: React.FC = () => {
         <div>
           <h2 className="text-lg font-bold text-white flex items-center gap-2">
             <Bell className="w-5 h-5 text-cyan-400" />
-            <span>Система Сповіщень та Порогові Значення</span>
+            <span>{t.title}</span>
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Налаштування автоматичних звукових та візуальних тривог при досягненні порогових рівнів заряду, напруги та температури
+            {t.subtitle}
           </p>
         </div>
 
@@ -121,7 +131,7 @@ export const NotificationSettings: React.FC = () => {
             className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center space-x-1.5 transition-colors"
           >
             <Volume2 className="w-3.5 h-3.5 text-amber-400" />
-            <span>Тест Звук Увага</span>
+            <span>{t.testWarning}</span>
           </button>
           <button
             type="button"
@@ -129,7 +139,7 @@ export const NotificationSettings: React.FC = () => {
             className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center space-x-1.5 transition-colors"
           >
             <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
-            <span>Тест Тривога!</span>
+            <span>{t.testAlarm}</span>
           </button>
         </div>
       </div>
@@ -145,7 +155,7 @@ export const NotificationSettings: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center space-x-2">
                 <Battery className="w-5 h-5 text-emerald-400" />
-                <h3 className="text-sm font-bold text-slate-100">Рівень Заряду (SOC %)</h3>
+                <h3 className="text-sm font-bold text-slate-100">{t.socTitle}</h3>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input
@@ -161,7 +171,7 @@ export const NotificationSettings: React.FC = () => {
             <div className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1 flex justify-between">
-                  <span>Низький рівень (Увага):</span>
+                  <span>{t.socLow}</span>
                   <span className="text-amber-400 font-mono font-bold">≤ {formState.socLow}%</span>
                 </label>
                 <input
@@ -176,7 +186,7 @@ export const NotificationSettings: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1 flex justify-between">
-                  <span>Критично низький (Тривога!):</span>
+                  <span>{t.socCrit}</span>
                   <span className="text-rose-400 font-mono font-bold">≤ {formState.socCriticalLow}%</span>
                 </label>
                 <input
@@ -191,7 +201,7 @@ export const NotificationSettings: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1 flex justify-between">
-                  <span>Повний заряд (Інфо):</span>
+                  <span>{t.socFull}</span>
                   <span className="text-emerald-400 font-mono font-bold">≥ {formState.socHigh}%</span>
                 </label>
                 <input
@@ -211,7 +221,7 @@ export const NotificationSettings: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center space-x-2">
                 <Thermometer className="w-5 h-5 text-amber-400" />
-                <h3 className="text-sm font-bold text-slate-100">Температура (°C)</h3>
+                <h3 className="text-sm font-bold text-slate-100">{t.tempTitle}</h3>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input
@@ -227,7 +237,7 @@ export const NotificationSettings: React.FC = () => {
             <div className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1 flex justify-between">
-                  <span>Висока температура (Увага):</span>
+                  <span>{t.tempHigh}</span>
                   <span className="text-amber-400 font-mono font-bold">≥ {formState.tempHigh}°C</span>
                 </label>
                 <input
@@ -242,7 +252,7 @@ export const NotificationSettings: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1 flex justify-between">
-                  <span>Критичний перегрів (Тривога!):</span>
+                  <span>{t.tempCrit}</span>
                   <span className="text-rose-400 font-mono font-bold">≥ {formState.tempCriticalHigh}°C</span>
                 </label>
                 <input
@@ -257,7 +267,7 @@ export const NotificationSettings: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1 flex justify-between">
-                  <span>Низька температура (Мороз):</span>
+                  <span>{t.tempLow}</span>
                   <span className="text-cyan-400 font-mono font-bold">≤ {formState.tempLow}°C</span>
                 </label>
                 <input
@@ -277,7 +287,7 @@ export const NotificationSettings: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center space-x-2">
                 <Zap className="w-5 h-5 text-cyan-400" />
-                <h3 className="text-sm font-bold text-slate-100">Напруга Батареї (V)</h3>
+                <h3 className="text-sm font-bold text-slate-100">{t.voltageTitle}</h3>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input
@@ -292,7 +302,7 @@ export const NotificationSettings: React.FC = () => {
 
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Мін. Напруга (V)</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">{t.minVoltage}</label>
                 <input
                   type="number"
                   step="0.1"
@@ -302,7 +312,7 @@ export const NotificationSettings: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Макс. Напруга (V)</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">{t.maxVoltage}</label>
                 <input
                   type="number"
                   step="0.1"
@@ -319,7 +329,7 @@ export const NotificationSettings: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center space-x-2">
                 <Activity className="w-5 h-5 text-purple-400" />
-                <h3 className="text-sm font-bold text-slate-100">Струм (A) та Розбаланс (ΔV)</h3>
+                <h3 className="text-sm font-bold text-slate-100">{t.currentDeltaTitle}</h3>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input
@@ -334,7 +344,7 @@ export const NotificationSettings: React.FC = () => {
 
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Макс. Розряд (A)</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">{t.maxDischarge}</label>
                 <input
                   type="number"
                   value={formState.currentDischargeMax}
@@ -343,7 +353,7 @@ export const NotificationSettings: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Макс. Заряд (A)</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">{t.maxCharge}</label>
                 <input
                   type="number"
                   value={formState.currentChargeMax}
@@ -352,7 +362,7 @@ export const NotificationSettings: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Макс. ΔV (mV)</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">{t.maxDelta}</label>
                 <input
                   type="number"
                   value={formState.deltaVoltageMax}
@@ -372,13 +382,13 @@ export const NotificationSettings: React.FC = () => {
             className="px-4 py-2.5 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold flex items-center space-x-2 transition-colors"
           >
             <RotateCcw className="w-4 h-4" />
-            <span>Скинути за замовчуванням</span>
+            <span>{t.resetDefault}</span>
           </button>
 
           <div className="flex items-center space-x-3 w-full sm:w-auto">
             {saveSuccess && (
               <span className="text-xs text-emerald-400 font-semibold flex items-center">
-                <CheckCircle className="w-4 h-4 mr-1" /> Пороги успішно збережено!
+                <CheckCircle className="w-4 h-4 mr-1" /> {t.savedSuccess}
               </span>
             )}
             <button
@@ -386,7 +396,7 @@ export const NotificationSettings: React.FC = () => {
               className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs flex items-center justify-center space-x-2 shadow-lg shadow-cyan-900/30 transition-all"
             >
               <Save className="w-4 h-4" />
-              <span>Зберегти Пороги</span>
+              <span>{t.saveBtn}</span>
             </button>
           </div>
         </div>
@@ -398,15 +408,15 @@ export const NotificationSettings: React.FC = () => {
           <div>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <ShieldAlert className="w-5 h-5 text-amber-400" />
-              <span>Журнал Зафіксованих Сповіщень</span>
+              <span>{t.logTitle}</span>
               {unreadCount > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-xs font-bold">
-                  {unreadCount} нових
+                  {unreadCount} {t.newBadge}
                 </span>
               )}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Історія спрацьовування порогів напруги, струму та температури
+              {t.logSubtitle}
             </p>
           </div>
 
@@ -422,7 +432,7 @@ export const NotificationSettings: React.FC = () => {
                     filterSeverity === sev ? 'bg-slate-800 text-white shadow' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {sev === 'all' ? 'Всі' : sev === 'danger' ? 'Тривога' : sev === 'warning' ? 'Увага' : 'Інфо'}
+                  {t.filters[sev]}
                 </button>
               ))}
             </div>
@@ -434,7 +444,7 @@ export const NotificationSettings: React.FC = () => {
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-900/30 text-rose-400 border border-slate-700 text-xs font-medium flex items-center space-x-1 disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Очистити</span>
+              <span>{t.clearBtn}</span>
             </button>
           </div>
         </div>
@@ -473,9 +483,9 @@ export const NotificationSettings: React.FC = () => {
                     </div>
                     <p className="text-xs text-slate-300 mt-1">{n.message}</p>
                     <div className="flex items-center space-x-3 text-[11px] text-slate-400 mt-2 font-mono">
-                      <span>Час: {n.timestamp}</span>
-                      <span>Значення: <strong className="text-white">{n.currentValue}</strong></span>
-                      {n.thresholdValue && <span>Поріг: <strong className="text-slate-300">{n.thresholdValue}</strong></span>}
+                      <span>{t.timeLabel} {n.timestamp}</span>
+                      <span>{t.valueLabel} <strong className="text-white">{n.currentValue}</strong></span>
+                      {n.thresholdValue && <span>{t.thresholdLabel} <strong className="text-slate-300">{n.thresholdValue}</strong></span>}
                     </div>
                   </div>
                 </div>
@@ -488,7 +498,7 @@ export const NotificationSettings: React.FC = () => {
           </div>
         ) : (
           <div className="text-center py-12 text-slate-500 text-xs">
-            Немає зафіксованих сповіщень. Акумулятор працює у межах встановлених норм.
+            {t.emptyLog}
           </div>
         )}
       </div>

@@ -1,5 +1,12 @@
 // Web Serial (USB) Provisioning helper for ESP32 Onboarding Wizard
 import type { ProvisionPayload, ProvisionResult } from './bleProvisioning';
+import { langManager } from './i18n';
+
+function skippedMsg(): string {
+  return langManager.lang === 'uk'
+    ? 'USB-налаштування пропущено користувачем.'
+    : 'USB provisioning skipped by user.';
+}
 
 export type SerialProvisionStage = 'waiting_reboot' | 'opening' | 'sending' | 'waiting';
 
@@ -9,12 +16,12 @@ function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new Error('USB-налаштування пропущено користувачем.'));
+      reject(new Error(skippedMsg()));
       return;
     }
     const onAbort = () => {
       clearTimeout(t);
-      reject(new Error('USB-налаштування пропущено користувачем.'));
+      reject(new Error(skippedMsg()));
     };
     const t = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -111,7 +118,7 @@ async function findMatchingReenumeratedPort(
       if (settled) return;
       settled = true;
       cleanupListeners();
-      reject(new Error('USB-налаштування пропущено користувачем.'));
+      reject(new Error(skippedMsg()));
     };
 
     const pollTimer = setInterval(async () => {
@@ -159,7 +166,7 @@ export async function provisionBoardOverSerial(
 
   const checkAborted = () => {
     if (signal?.aborted) {
-      throw new Error('USB-налаштування пропущено користувачем.');
+      throw new Error(skippedMsg());
     }
   };
 
@@ -210,7 +217,11 @@ export async function provisionBoardOverSerial(
   if (!opened) {
     throw lastOpenErr instanceof Error
       ? lastOpenErr
-      : new Error('Не вдалося відкрити USB-порт для передачі конфігурації.');
+      : new Error(
+          langManager.lang === 'uk'
+            ? 'Не вдалося відкрити USB-порт для передачі конфігурації.'
+            : 'Failed to open USB port for sending configuration.'
+        );
   }
 
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -240,7 +251,11 @@ export async function provisionBoardOverSerial(
   try {
     checkAborted();
     if (!activePort.writable || !activePort.readable) {
-      throw new Error('USB-порт не готовий до читання/запису.');
+      throw new Error(
+        langManager.lang === 'uk'
+          ? 'USB-порт не готовий до читання/запису.'
+          : 'USB port is not ready for read/write.'
+      );
     }
 
     onStatus?.('sending');
@@ -274,7 +289,14 @@ export async function provisionBoardOverSerial(
         reader.read(),
         new Promise<{ done: true; value: undefined }>((_, reject) => {
           readTimer = setTimeout(
-            () => reject(new Error('Час очікування відповіді по USB вийшов.')),
+            () =>
+              reject(
+                new Error(
+                  langManager.lang === 'uk'
+                    ? 'Час очікування відповіді по USB вийшов.'
+                    : 'USB response timed out.'
+                )
+              ),
             remainingMs
           );
           if (signal) {
@@ -282,7 +304,7 @@ export async function provisionBoardOverSerial(
               'abort',
               () => {
                 if (readTimer) clearTimeout(readTimer);
-                reject(new Error('USB-налаштування пропущено користувачем.'));
+                reject(new Error(skippedMsg()));
               },
               { once: true }
             );
@@ -328,7 +350,11 @@ export async function provisionBoardOverSerial(
       }
     }
 
-    throw new Error('Не отримано JSON-відповідь від плати по USB за відведений час.');
+    throw new Error(
+      langManager.lang === 'uk'
+        ? 'Не отримано JSON-відповідь від плати по USB за відведений час.'
+        : 'No JSON response received from the board over USB within the timeout.'
+    );
   } finally {
     await cleanup();
   }

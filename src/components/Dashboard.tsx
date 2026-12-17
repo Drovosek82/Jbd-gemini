@@ -36,6 +36,7 @@ export const Dashboard: React.FC = () => {
 
   const bms = bleManager.bmsData;
   const lang = langManager.lang;
+  const t = translations[lang].dashboardPage;
   const tAgg = translations[lang].dashboardAgg;
   const tDemo = translations[lang].demo;
   const isCharging = bms.current > 0.1;
@@ -97,14 +98,20 @@ export const Dashboard: React.FC = () => {
     const totalMins = Math.floor(hours * 60);
     const h = Math.floor(totalMins / 60);
     const m = totalMins % 60;
-    quickTimeEstimateStr = h > 0 ? `~${h}г ${m}хв до 0%` : `~${m}хв до 0%`;
+    quickTimeEstimateStr =
+      h > 0
+        ? `~${h}${t.hShort} ${m}${t.mShort} ${t.toEmptyPrefix}`
+        : `~${m}${t.mShort} ${t.toEmptyPrefix}`;
   } else if (isCharging && bms.current > 0.1) {
     const missing = Math.max(0, bms.nominalCapacity - bms.remainingCapacity);
     const hours = (missing / bms.current) * 1.05;
     const totalMins = Math.floor(hours * 60);
     const h = Math.floor(totalMins / 60);
     const m = totalMins % 60;
-    quickTimeEstimateStr = h > 0 ? `~${h}г ${m}хв до 100%` : `~${m}хв до 100%`;
+    quickTimeEstimateStr =
+      h > 0
+        ? `~${h}${t.hShort} ${m}${t.mShort} ${t.toFullPrefix}`
+        : `~${m}${t.mShort} ${t.toFullPrefix}`;
   }
 
   const handleToggleChargeMos = async () => {
@@ -126,18 +133,18 @@ export const Dashboard: React.FC = () => {
   };
 
   const protectionList = [
-    { key: 'cellOverVoltage', label: 'Овервольтаж осередку (Cell OV)' },
-    { key: 'cellUnderVoltage', label: 'Андервольтаж осередку (Cell UV)' },
-    { key: 'packOverVoltage', label: 'Овервольтаж батареї (Pack OV)' },
-    { key: 'packUnderVoltage', label: 'Андервольтаж батареї (Pack UV)' },
-    { key: 'chargeOverTemp', label: 'Перегрів під час заряду' },
-    { key: 'chargeUnderTemp', label: 'Переохолодження заряду' },
-    { key: 'dischargeOverTemp', label: 'Перегрів під час розряду' },
-    { key: 'dischargeUnderTemp', label: 'Переохолодження розряду' },
-    { key: 'chargeOverCurrent', label: 'Перевищення струму заряду' },
-    { key: 'dischargeOverCurrent', label: 'Перевищення струму розряду' },
-    { key: 'shortCircuit', label: 'Коротке замикання (Short Circuit)' },
-    { key: 'icError', label: 'Помилка чипу BMS (IC failure)' },
+    { key: 'cellOverVoltage', label: t.protections.cellOverVoltage },
+    { key: 'cellUnderVoltage', label: t.protections.cellUnderVoltage },
+    { key: 'packOverVoltage', label: t.protections.packOverVoltage },
+    { key: 'packUnderVoltage', label: t.protections.packUnderVoltage },
+    { key: 'chargeOverTemp', label: t.protections.chargeOverTemp },
+    { key: 'chargeUnderTemp', label: t.protections.chargeUnderTemp },
+    { key: 'dischargeOverTemp', label: t.protections.dischargeOverTemp },
+    { key: 'dischargeUnderTemp', label: t.protections.dischargeUnderTemp },
+    { key: 'chargeOverCurrent', label: t.protections.chargeOverCurrent },
+    { key: 'dischargeOverCurrent', label: t.protections.dischargeOverCurrent },
+    { key: 'shortCircuit', label: t.protections.shortCircuit },
+    { key: 'icError', label: t.protections.icError },
   ];
 
   const activeProtections = protectionList.filter(
@@ -316,7 +323,7 @@ export const Dashboard: React.FC = () => {
         {/* SOC Ring Gauge */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 flex flex-col items-center justify-center relative overflow-hidden shadow-xl">
           <div className="text-xs uppercase tracking-wider text-slate-400 font-medium mb-3">
-            Рівень Заряду (SOC)
+            {t.socTitle}
           </div>
 
           <div className="relative w-44 h-44 flex items-center justify-center">
@@ -352,14 +359,14 @@ export const Dashboard: React.FC = () => {
               <div className="flex items-center space-x-1 mt-1 text-xs font-medium">
                 {isCharging ? (
                   <span className="text-emerald-400 flex items-center">
-                    <ArrowUpRight className="w-3.5 h-3.5 mr-0.5" /> Зарядка
+                    <ArrowUpRight className="w-3.5 h-3.5 mr-0.5" /> {t.charging}
                   </span>
                 ) : isDischarging ? (
                   <span className="text-amber-400 flex items-center">
-                    <ArrowDownRight className="w-3.5 h-3.5 mr-0.5" /> Розрядка
+                    <ArrowDownRight className="w-3.5 h-3.5 mr-0.5" /> {t.discharging}
                   </span>
                 ) : (
-                  <span className="text-slate-400">Спокій</span>
+                  <span className="text-slate-400">{t.idle}</span>
                 )}
               </div>
               {quickTimeEstimateStr && (
@@ -374,7 +381,7 @@ export const Dashboard: React.FC = () => {
           {/* Remaining Capacity bar */}
           <div className="w-full mt-4 bg-slate-950/60 rounded-xl p-3 border border-slate-800/80">
             <div className="flex justify-between text-xs text-slate-400 mb-1">
-              <span>Залишкова Ємність</span>
+              <span>{t.remainingCapacity}</span>
               <span className="text-slate-200 font-mono font-semibold">
                 {bms.remainingCapacity.toFixed(1)} / {bms.nominalCapacity.toFixed(0)} Ah
               </span>
@@ -393,16 +400,16 @@ export const Dashboard: React.FC = () => {
           {/* Total Voltage */}
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between shadow-lg">
             <div className="flex items-center justify-between text-slate-400 text-xs">
-              <span>Загальна Напруга</span>
+              <span>{t.totalVoltage}</span>
               <Zap className="w-4 h-4 text-cyan-400" />
             </div>
             <div className="my-2">
               <div className="text-2xl sm:text-3xl font-extrabold text-white font-mono tracking-tight">
-                {bms.totalVoltage.toFixed(2)} <span className="text-sm font-normal text-slate-400">В</span>
+                {bms.totalVoltage.toFixed(2)} <span className="text-sm font-normal text-slate-400">{t.voltUnit}</span>
               </div>
             </div>
             <div className="text-xs text-slate-400 flex justify-between pt-1 border-t border-slate-800/80">
-              <span>Осередок (сер.):</span>
+              <span>{t.cellAvg}</span>
               <span className="text-slate-300 font-mono">
                 {(bms.totalVoltage / (bms.cellCount || 1)).toFixed(3)} V
               </span>
@@ -412,7 +419,7 @@ export const Dashboard: React.FC = () => {
           {/* Current */}
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between shadow-lg">
             <div className="flex items-center justify-between text-slate-400 text-xs">
-              <span>Струм Акумулятора</span>
+              <span>{t.batteryCurrent}</span>
               <Activity
                 className={`w-4 h-4 ${
                   isCharging ? 'text-emerald-400' : isDischarging ? 'text-amber-400' : 'text-slate-400'
@@ -426,13 +433,13 @@ export const Dashboard: React.FC = () => {
                 }`}
               >
                 {bms.current > 0 ? `+${bms.current.toFixed(1)}` : bms.current.toFixed(1)}{' '}
-                <span className="text-sm font-normal text-slate-400">А</span>
+                <span className="text-sm font-normal text-slate-400">{t.ampUnit}</span>
               </div>
             </div>
             <div className="text-xs text-slate-400 flex justify-between pt-1 border-t border-slate-800/80">
-              <span>Напрямок:</span>
+              <span>{t.direction}</span>
               <span className="text-slate-300">
-                {isCharging ? 'Заряджання' : isDischarging ? 'Розряджання' : 'Без струму'}
+                {isCharging ? t.chargingFull : isDischarging ? t.dischargingFull : t.noCurrent}
               </span>
             </div>
           </div>
@@ -440,7 +447,7 @@ export const Dashboard: React.FC = () => {
           {/* Power */}
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between shadow-lg">
             <div className="flex items-center justify-between text-slate-400 text-xs">
-              <span>Потужність</span>
+              <span>{t.power}</span>
               <Power className="w-4 h-4 text-blue-400" />
             </div>
             <div className="my-2">
@@ -449,14 +456,14 @@ export const Dashboard: React.FC = () => {
                   ? (bms.power / 1000).toFixed(2)
                   : Math.abs(bms.power).toFixed(0)}{' '}
                 <span className="text-sm font-normal text-slate-400">
-                  {Math.abs(bms.power) >= 1000 ? 'кВт' : 'Вт'}
+                  {Math.abs(bms.power) >= 1000 ? t.kwUnit : t.wUnit}
                 </span>
               </div>
             </div>
             <div className="text-xs text-slate-400 flex justify-between pt-1 border-t border-slate-800/80">
-              <span>Режим:</span>
+              <span>{t.mode}</span>
               <span className="text-slate-300">
-                {bms.power > 0 ? 'Вхідна' : bms.power < 0 ? 'Споживання' : '0 Вт'}
+                {bms.power > 0 ? t.modeInput : bms.power < 0 ? t.modeOutput : t.modeZero}
               </span>
             </div>
           </div>
@@ -464,7 +471,7 @@ export const Dashboard: React.FC = () => {
           {/* Delta Voltage */}
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between shadow-lg">
             <div className="flex items-center justify-between text-slate-400 text-xs">
-              <span>Різниця Осередків (ΔV)</span>
+              <span>{t.cellDelta}</span>
               <Layers className="w-4 h-4 text-purple-400" />
             </div>
             <div className="my-2">
@@ -477,13 +484,13 @@ export const Dashboard: React.FC = () => {
                     : 'text-rose-400'
                 }`}
               >
-                {bms.deltaVoltage} <span className="text-sm font-normal text-slate-400">мВ</span>
+                {bms.deltaVoltage} <span className="text-sm font-normal text-slate-400">{t.mvUnit}</span>
               </div>
             </div>
             <div className="text-xs text-slate-400 flex justify-between pt-1 border-t border-slate-800/80">
-              <span>Баланс:</span>
+              <span>{t.balance}</span>
               <span className="text-slate-300">
-                {bms.deltaVoltage <= 15 ? 'Відмінний' : bms.deltaVoltage <= 40 ? 'Норма' : 'Потрібен баланс'}
+                {bms.deltaVoltage <= 15 ? t.balanceExcellent : bms.deltaVoltage <= 40 ? t.balanceNormal : t.balanceNeeded}
               </span>
             </div>
           </div>
@@ -491,17 +498,17 @@ export const Dashboard: React.FC = () => {
           {/* Cycles Count */}
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between shadow-lg">
             <div className="flex items-center justify-between text-slate-400 text-xs">
-              <span>Цикли Циклів</span>
+              <span>{t.cyclesCount}</span>
               <RefreshCw className="w-4 h-4 text-teal-400" />
             </div>
             <div className="my-2">
               <div className="text-2xl sm:text-3xl font-extrabold text-white font-mono tracking-tight">
                 {bms.cycleCount}{' '}
-                <span className="text-sm font-normal text-slate-400">циклів</span>
+                <span className="text-sm font-normal text-slate-400">{t.cyclesUnit}</span>
               </div>
             </div>
             <div className="text-xs text-slate-400 flex justify-between pt-1 border-t border-slate-800/80">
-              <span>Дата випуску:</span>
+              <span>{t.mfgDate}</span>
               <span className="text-slate-300 font-mono">{bms.productionDate || 'N/A'}</span>
             </div>
           </div>
@@ -509,21 +516,21 @@ export const Dashboard: React.FC = () => {
           {/* Cell Count & High/Low Cell summary */}
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between shadow-lg">
             <div className="flex items-center justify-between text-slate-400 text-xs">
-              <span>Осередок МAX / MIN</span>
+              <span>{t.cellMaxMin}</span>
               <Battery className="w-4 h-4 text-indigo-400" />
             </div>
             <div className="my-1 space-y-1">
               <div className="flex justify-between items-center text-xs">
-                <span className="text-purple-300 font-medium">MAX (№{bms.maxCellIndex}):</span>
+                <span className="text-purple-300 font-medium">MAX ({t.cellNumPrefix}{bms.maxCellIndex}):</span>
                 <span className="font-mono text-white font-bold">{bms.maxCellVoltage.toFixed(3)} V</span>
               </div>
               <div className="flex justify-between items-center text-xs">
-                <span className="text-amber-300 font-medium">MIN (№{bms.minCellIndex}):</span>
+                <span className="text-amber-300 font-medium">MIN ({t.cellNumPrefix}{bms.minCellIndex}):</span>
                 <span className="font-mono text-white font-bold">{bms.minCellVoltage.toFixed(3)} V</span>
               </div>
             </div>
             <div className="text-xs text-slate-400 flex justify-between pt-1 border-t border-slate-800/80">
-              <span>Конфігурація:</span>
+              <span>{t.configLabel}</span>
               <span className="text-slate-300 font-semibold">{bms.cellCount}S</span>
             </div>
           </div>
@@ -541,9 +548,9 @@ export const Dashboard: React.FC = () => {
             <div>
               <h3 className="text-base font-bold text-white flex items-center gap-2">
                 <Power className="w-5 h-5 text-cyan-400" />
-                <span>Керування Ключами MOSFET</span>
+                <span>{t.mosfetTitle}</span>
               </h3>
-              <p className="text-xs text-slate-400">Увімкнення/Вимкнення портів Заряду та Розряду BMS</p>
+              <p className="text-xs text-slate-400">{t.mosfetSubtitle}</p>
             </div>
           </div>
 
@@ -552,7 +559,7 @@ export const Dashboard: React.FC = () => {
             <div className="bg-slate-950/70 rounded-xl p-4 border border-slate-800 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-sm font-semibold text-slate-200">Зарядний ключ (CHG)</span>
+                  <span className="text-sm font-semibold text-slate-200">{t.chargeMosTitle}</span>
                   <span
                     className={`w-3 h-3 rounded-full ${
                       bms.chargeMosEnabled ? 'bg-emerald-500 shadow-lg shadow-emerald-500/50' : 'bg-rose-500'
@@ -560,7 +567,7 @@ export const Dashboard: React.FC = () => {
                   ></span>
                 </div>
                 <p className="text-xs text-slate-400 mb-4">
-                  Дозволяє/забороняє вхідний струм від зарядного пристрою чи сонячних панелей.
+                  {t.chargeMosDesc}
                 </p>
               </div>
 
@@ -575,7 +582,7 @@ export const Dashboard: React.FC = () => {
                 }`}
               >
                 <Power className="w-3.5 h-3.5" />
-                <span>{bms.chargeMosEnabled ? 'Вимкнути Заряд' : 'Увімкнути Заряд'}</span>
+                <span>{bms.chargeMosEnabled ? t.turnOffCharge : t.turnOnCharge}</span>
               </button>
             </div>
 
@@ -583,7 +590,7 @@ export const Dashboard: React.FC = () => {
             <div className="bg-slate-950/70 rounded-xl p-4 border border-slate-800 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-sm font-semibold text-slate-200">Розрядний ключ (DSG)</span>
+                  <span className="text-sm font-semibold text-slate-200">{t.dischargeMosTitle}</span>
                   <span
                     className={`w-3 h-3 rounded-full ${
                       bms.dischargeMosEnabled ? 'bg-emerald-500 shadow-lg shadow-emerald-500/50' : 'bg-rose-500'
@@ -591,7 +598,7 @@ export const Dashboard: React.FC = () => {
                   ></span>
                 </div>
                 <p className="text-xs text-slate-400 mb-4">
-                  Дозволяє/забороняє віддачу струму на інвертор чи споживачі.
+                  {t.dischargeMosDesc}
                 </p>
               </div>
 
@@ -606,7 +613,7 @@ export const Dashboard: React.FC = () => {
                 }`}
               >
                 <Power className="w-3.5 h-3.5" />
-                <span>{bms.dischargeMosEnabled ? 'Вимкнути Розряд' : 'Увімкнути Розряд'}</span>
+                <span>{bms.dischargeMosEnabled ? t.turnOffDischarge : t.turnOnDischarge}</span>
               </button>
             </div>
           </div>
@@ -618,9 +625,9 @@ export const Dashboard: React.FC = () => {
             <div>
               <h3 className="text-base font-bold text-white flex items-center gap-2">
                 <Thermometer className="w-5 h-5 text-amber-400" />
-                <span>Температурні Датчики (NTC)</span>
+                <span>{t.ntcTitle}</span>
               </h3>
-              <p className="text-xs text-slate-400">Моніторинг температури осередків та платформи MOSFET</p>
+              <p className="text-xs text-slate-400">{t.ntcSubtitle}</p>
             </div>
           </div>
 
@@ -629,7 +636,7 @@ export const Dashboard: React.FC = () => {
               bms.temperatures.map((temp, index) => (
                 <div key={index} className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
                   <span className="text-xs text-slate-400 font-medium">
-                    {index === 0 ? 'NTC1 (Осередки)' : index === 1 ? 'NTC2 (Батарея)' : `NTC${index + 1} (MOSFET)`}
+                    {index === 0 ? t.ntcCells : index === 1 ? t.ntcBattery : `NTC${index + 1} (MOSFET)`}
                   </span>
                   <div className="my-2 flex items-baseline justify-between">
                     <span className="text-xl font-bold font-mono text-white">{temp.toFixed(1)}</span>
@@ -647,7 +654,7 @@ export const Dashboard: React.FC = () => {
               ))
             ) : (
               <div className="col-span-3 text-center py-6 text-slate-500 text-xs">
-                Температурні датчики не підключені або дані відсутні
+                {t.ntcEmpty}
               </div>
             )}
           </div>
@@ -659,18 +666,18 @@ export const Dashboard: React.FC = () => {
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center space-x-2">
             <AlertOctagon className={`w-5 h-5 ${activeProtections.length > 0 ? 'text-rose-500' : 'text-emerald-400'}`} />
-            <h3 className="text-base font-bold text-white">Стан Захисту Акумулятора (Protection Status)</h3>
+            <h3 className="text-base font-bold text-white">{t.protectionTitle}</h3>
           </div>
           {activeProtections.length === 0 && (
             <span className="text-xs text-emerald-400 font-medium flex items-center bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-              <ShieldCheck className="w-3.5 h-3.5 mr-1" /> Аварійних тривог немає
+              <ShieldCheck className="w-3.5 h-3.5 mr-1" /> {t.noAlarms}
             </span>
           )}
         </div>
 
         {activeProtections.length > 0 ? (
           <div className="mb-4 bg-rose-500/10 border border-rose-500/30 rounded-xl p-4">
-            <p className="text-xs font-semibold text-rose-400 mb-2">Виявлено активні спрацьовування захисту:</p>
+            <p className="text-xs font-semibold text-rose-400 mb-2">{t.activeFaultsHeader}</p>
             <div className="flex flex-wrap gap-2">
               {activeProtections.map((prot) => (
                 <span key={prot.key} className="px-3 py-1 rounded-lg bg-rose-600 text-white font-medium text-xs shadow">

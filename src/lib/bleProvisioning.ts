@@ -1,4 +1,5 @@
 // Web Bluetooth GATT Provisioning helper for ESP32 Onboarding Wizard
+import { langManager } from './i18n';
 
 export const PROV_SERVICE_UUID = '7b4f0001-3c9e-4c2d-9f44-6e8b9a1c2d01';
 export const PROV_CHAR_RX_UUID = '7b4f0002-3c9e-4c2d-9f44-6e8b9a1c2d01';
@@ -34,7 +35,11 @@ export async function provisionBoardOverBle(
   timeoutMs = 45000
 ): Promise<ProvisionResult> {
   if (!isWebBluetoothSupported()) {
-    throw new Error('Ваш браузер не підтримує Web Bluetooth. Використовуйте Chrome або Edge.');
+    throw new Error(
+      langManager.lang === 'uk'
+        ? 'Ваш браузер не підтримує Web Bluetooth. Використовуйте Chrome або Edge.'
+        : 'Your browser does not support Web Bluetooth. Please use Chrome or Edge.'
+    );
   }
 
   onStatus?.('picking');
@@ -57,7 +62,13 @@ export async function provisionBoardOverBle(
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          reject(new Error('Час очікування відповіді від плати вийшов (45 с).'));
+          reject(
+            new Error(
+              langManager.lang === 'uk'
+                ? 'Час очікування відповіді від плати вийшов (45 с).'
+                : 'Board response timed out (45 s).'
+            )
+          );
         }
       }, timeoutMs);
 

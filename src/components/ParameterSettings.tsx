@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService } from '../lib/esp32WifiService';
+import { langManager, translations } from '../lib/i18n';
 import { BmsParameters, BatteryChemistry, BmsErrorCounts } from '../types/bms';
 import {
   Settings,
@@ -20,28 +21,28 @@ import {
 
 type SettingsTab = 'errors' | 'capacity' | 'cell' | 'pack' | 'temp' | 'config';
 
-const ERROR_COUNTER_LABELS: { key: keyof BmsErrorCounts; label: string }[] = [
-  { key: 'sc_err_cnt', label: 'Коротке замикання (SC)' },
-  { key: 'chgoc_err_cnt', label: 'Перевантаження заряду (ChgOC)' },
-  { key: 'dsgoc_err_cnt', label: 'Перевантаження розряду (DsgOC)' },
-  { key: 'covp_err_cnt', label: 'Перенапруга комірки (COVP)' },
-  { key: 'cuvp_err_cnt', label: 'Перерозряд комірки (CUVP)' },
-  { key: 'chgot_err_cnt', label: 'Перегрів заряду (ChgOT)' },
-  { key: 'chgut_err_cnt', label: 'Переохолодження заряду (ChgUT)' },
-  { key: 'dsgot_err_cnt', label: 'Перегрів розряду (DsgOT)' },
-  { key: 'dsgut_err_cnt', label: 'Переохолодження розряду (DsgUT)' },
-  { key: 'povp_err_cnt', label: 'Перенапруга батареї (POVP)' },
-  { key: 'puvp_err_cnt', label: 'Перерозряд батареї (PUVP)' },
+const ERROR_COUNTER_KEYS: (keyof BmsErrorCounts)[] = [
+  'sc_err_cnt',
+  'chgoc_err_cnt',
+  'dsgoc_err_cnt',
+  'covp_err_cnt',
+  'cuvp_err_cnt',
+  'chgot_err_cnt',
+  'chgut_err_cnt',
+  'dsgot_err_cnt',
+  'dsgut_err_cnt',
+  'povp_err_cnt',
+  'puvp_err_cnt',
 ];
 
-const FUNC_CONFIG_BITS: { bit: number; key: string; label: string }[] = [
-  { bit: 0, key: 'switch', label: 'Апаратний вимикач (switch)' },
-  { bit: 1, key: 'scrl', label: 'Блокування КЗ (scrl)' },
-  { bit: 2, key: 'balance_en', label: 'Балансир увімкнено (balance_en)' },
-  { bit: 3, key: 'chg_balance_en', label: 'Балансування лише при заряді (chg_balance_en)' },
-  { bit: 4, key: 'led_en', label: 'LED індикація (led_en)' },
-  { bit: 5, key: 'led_num', label: 'Кількість LED (led_num)' },
-];
+const FUNC_CONFIG_KEYS = [
+  { bit: 0, key: 'switch' },
+  { bit: 1, key: 'scrl' },
+  { bit: 2, key: 'balance_en' },
+  { bit: 3, key: 'chg_balance_en' },
+  { bit: 4, key: 'led_en' },
+  { bit: 5, key: 'led_num' },
+] as const;
 
 export const ParameterSettings: React.FC = () => {
   const [, setTick] = useState(0);
@@ -56,11 +57,15 @@ export const ParameterSettings: React.FC = () => {
   useEffect(() => {
     const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
     const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
+    const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
     return () => {
       unsubBle();
       unsubWifi();
+      unsubLang();
     };
   }, []);
+
+  const t = translations[langManager.lang].parametersPage;
 
   const handleChange = <K extends keyof BmsParameters>(key: K, value: BmsParameters[K]) => {
     setParams((prev) => ({
@@ -84,7 +89,7 @@ export const ParameterSettings: React.FC = () => {
     bleManager.applyChemistryPreset(chem, sCount);
     setParams({ ...bleManager.parameters });
     setErrorMsg('');
-    setStatusMsg(`Застосовано шаблон ${chem} ${sCount}S (готові для запису в EEPROM)`);
+    setStatusMsg(t.presetApplied.replace('{chem}', chem).replace('{s}', String(sCount)));
     setTimeout(() => setStatusMsg(''), 3000);
   };
 
@@ -95,10 +100,10 @@ export const ParameterSettings: React.FC = () => {
     try {
       const loaded = await bleManager.readAllEEPROM();
       setParams({ ...loaded });
-      setStatusMsg('Усі 52 регістри EEPROM та лічильники аварій (0xAA) успішно зчитано з BMS!');
+      setStatusMsg(t.readSuccess);
       setTimeout(() => setStatusMsg(''), 4000);
     } catch (e: any) {
-      setErrorMsg('Помилка зчитування EEPROM: ' + (e.message || e));
+      setErrorMsg(t.readError + (e.message || e));
     } finally {
       setIsReading(false);
     }
@@ -111,10 +116,10 @@ export const ParameterSettings: React.FC = () => {
       await bleManager.saveParameters(params);
       setParams({ ...bleManager.parameters });
       setShowConfirmModal(false);
-      setStatusMsg('Параметри успішно записані в EEPROM BMS та збережені через Factory Mode!');
+      setStatusMsg(t.writeSuccess);
       setTimeout(() => setStatusMsg(''), 4000);
     } catch (e: any) {
-      setErrorMsg('Помилка запису EEPROM: ' + (e.message || e));
+      setErrorMsg(t.writeError + (e.message || e));
     } finally {
       setIsSaving(false);
     }
@@ -139,10 +144,10 @@ export const ParameterSettings: React.FC = () => {
         const imported = JSON.parse(event.target?.result as string);
         setParams({ ...params, ...imported });
         setErrorMsg('');
-        setStatusMsg('Резервну копію JSON завантажено! Перевірте значення та натисніть «Записати в EEPROM».');
+        setStatusMsg(t.importSuccess);
         setTimeout(() => setStatusMsg(''), 4000);
       } catch {
-        setErrorMsg('Помилка читання JSON файлу конфігурації');
+        setErrorMsg(t.importError);
       }
     };
     reader.readAsText(file);
@@ -162,10 +167,10 @@ export const ParameterSettings: React.FC = () => {
   const modeLabel = isEspWifi
     ? `ESP32 Wi-Fi (${esp32WifiService.status.activeIp})`
     : isBle
-    ? 'Прямий BLE (Web Bluetooth)'
+    ? t.directBle
     : bleManager.isSimulationMode
-    ? 'Демо-симуляція'
-    : 'Не підключено';
+    ? t.demoSim
+    : t.disconnected;
 
   const ntcTemps = bleManager.bmsData.temperatures || [];
   const errCounts = params.error_counts_obj;
@@ -208,10 +213,10 @@ export const ParameterSettings: React.FC = () => {
           <div>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <Settings className="w-5 h-5 text-cyan-400" />
-              <span>Налаштування EEPROM (52 регістри JBD BMS + 0xAA)</span>
+              <span>{t.title}</span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Режим каналу: <span className="text-cyan-400 font-mono">{modeLabel}</span> · Автоматичний Factory Mode
+              {t.channelMode} <span className="text-cyan-400 font-mono">{modeLabel}</span> · {t.factoryModeSuffix}
             </p>
           </div>
 
@@ -222,12 +227,12 @@ export const ParameterSettings: React.FC = () => {
               className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 flex items-center space-x-1.5"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isReading ? 'animate-spin' : ''}`} />
-              <span>{isReading ? 'Читання...' : 'Зчитати з BMS'}</span>
+              <span>{isReading ? t.reading : t.readBtn}</span>
             </button>
 
             <label className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center space-x-1.5 cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
-              <span>Завантажити бекап</span>
+              <span>{t.importBtn}</span>
               <input type="file" accept=".json" onChange={handleImportJSON} className="hidden" />
             </label>
 
@@ -236,7 +241,7 @@ export const ParameterSettings: React.FC = () => {
               className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center space-x-1.5"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Зберегти бекап (JSON)</span>
+              <span>{t.exportBtn}</span>
             </button>
 
             <button
@@ -248,7 +253,7 @@ export const ParameterSettings: React.FC = () => {
               className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white flex items-center space-x-2 shadow-lg shadow-cyan-900/40"
             >
               <Save className="w-4 h-4" />
-              <span>Записати в EEPROM</span>
+              <span>{t.writeBtn}</span>
             </button>
           </div>
         </div>
@@ -270,7 +275,7 @@ export const ParameterSettings: React.FC = () => {
         {/* Quick Chemistry Presets Selector */}
         <div>
           <label className="text-xs font-semibold text-slate-300 mb-2 block">
-            Швидкі Шаблони Хімії (Chemistry Presets):
+            {t.presetsLabel}
           </label>
           <div className="flex flex-wrap gap-2">
             {[
@@ -303,12 +308,12 @@ export const ParameterSettings: React.FC = () => {
       {/* Category Navigation Tabs */}
       <div className="flex flex-wrap gap-2 bg-slate-900/60 border border-slate-800 p-1.5 rounded-2xl">
         {[
-          { id: 'errors', label: 'Журнал аварій (0xAA)', icon: AlertTriangle },
-          { id: 'capacity', label: 'Ємність та крива SoC', icon: BatteryCharging },
-          { id: 'cell', label: 'Захист комірок', icon: Cpu },
-          { id: 'pack', label: 'Батарея, струм та КЗ', icon: Zap },
-          { id: 'temp', label: 'Температурні захисти', icon: Thermometer },
-          { id: 'config', label: 'Балансир та конфігурація', icon: Sliders },
+          { id: 'errors', label: t.tabs.errors, icon: AlertTriangle },
+          { id: 'capacity', label: t.tabs.capacity, icon: BatteryCharging },
+          { id: 'cell', label: t.tabs.cell, icon: Cpu },
+          { id: 'pack', label: t.tabs.pack, icon: Zap },
+          { id: 'temp', label: t.tabs.temp, icon: Thermometer },
+          { id: 'config', label: t.tabs.config, icon: Sliders },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -335,26 +340,26 @@ export const ParameterSettings: React.FC = () => {
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-2">
               <h4 className="text-sm font-bold text-cyan-400 uppercase tracking-wider">
-                1. Журнал аварій BMS (Лічильники спрацювань з 0xAA)
+                {t.errorsHeader}
               </h4>
               <span className="text-[10px] font-mono text-slate-500 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-                Регістр 0xAA (11 × U16)
+                {t.errorsRegBadge}
               </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {ERROR_COUNTER_LABELS.map((item) => {
-                const count = errCounts?.[item.key] ?? 0;
+              {ERROR_COUNTER_KEYS.map((key) => {
+                const count = errCounts?.[key] ?? 0;
                 return (
                   <div
-                    key={item.key}
+                    key={key}
                     className={`rounded-xl p-3.5 border flex items-center justify-between ${
                       count > 0
                         ? 'bg-amber-500/10 border-amber-500/30'
                         : 'bg-slate-950/70 border-slate-800'
                     }`}
                   >
-                    <span className="text-xs text-slate-300 pr-2">{item.label}</span>
+                    <span className="text-xs text-slate-300 pr-2">{t.errorLabels[key]}</span>
                     <span
                       className={`text-base font-mono font-bold ${
                         count > 0 ? 'text-amber-400' : 'text-emerald-400'
@@ -371,16 +376,16 @@ export const ParameterSettings: React.FC = () => {
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-2">
               <h4 className="text-sm font-bold text-cyan-400 uppercase tracking-wider">
-                Заводські дані та лічильник циклів
+                {t.factoryHeader}
               </h4>
               <span className="text-[10px] font-mono text-slate-500 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-                Регістри 0x15 – 0x17
+                {t.factoryRegBadge}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs text-slate-400">Дата виробництва</label>
+                  <label className="text-xs text-slate-400">{t.mfgDate}</label>
                   <span className="text-[10px] font-mono text-slate-500">0x15</span>
                 </div>
                 <input
@@ -390,8 +395,8 @@ export const ParameterSettings: React.FC = () => {
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm font-mono text-slate-300"
                 />
               </div>
-              {numInput('Серійний номер', '0x16', params.serial_num, () => {}, 'ID', '1', true)}
-              {numInput('Лічильник циклів', '0x17', params.cycle_cnt, (v) => handleChange('cycle_cnt', Math.round(v)), 'циклів')}
+              {numInput(t.serialNum, '0x16', params.serial_num, () => {}, 'ID', '1', true)}
+              {numInput(t.cycleCount, '0x17', params.cycle_cnt, (v) => handleChange('cycle_cnt', Math.round(v)), t.cyclesUnit)}
             </div>
           </div>
         </div>
@@ -402,32 +407,32 @@ export const ParameterSettings: React.FC = () => {
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
           <div className="flex items-center justify-between border-b border-slate-800 pb-2">
             <h4 className="text-sm font-bold text-cyan-400 uppercase tracking-wider">
-              2. Ємність та 11-точкова крива SoC (100% → 0%)
+              {t.capacityHeader}
             </h4>
             <span className="text-[10px] font-mono text-slate-500 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-              Регістри 0x10 – 0x14, 0x32 – 0x35, 0x42 – 0x47
+              {t.capacityRegBadge}
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {numInput(
-              'Проєктна ємність (Design Cap)',
+              t.designCap,
               '0x10',
               Math.round((params.design_cap / 100) * 100) / 100,
               (v) => handleChange('design_cap', Math.round(v * 100)),
-              'А·год',
+              t.ahUnit,
               '0.1'
             )}
             {numInput(
-              'Циклічна ємність (Cycle Cap)',
+              t.cycleCap,
               '0x11',
               Math.round((params.cycle_cap / 100) * 100) / 100,
               (v) => handleChange('cycle_cap', Math.round(v * 100)),
-              'А·год',
+              t.ahUnit,
               '0.1'
             )}
             {numInput(
-              'Саморозряд (Dsg Rate)',
+              t.dsgRate,
               '0x14',
               Math.round((params.dsg_rate / 10) * 10) / 10,
               (v) => handleChange('dsg_rate', Math.round(v * 10)),
@@ -435,36 +440,36 @@ export const ParameterSettings: React.FC = () => {
               '0.1'
             )}
             {numInput(
-              'Напруга 100% заряду (Full V)',
+              t.fullVoltage,
               '0x12',
               params.full_voltage,
               (v) => handleChange('full_voltage', Math.round(v)),
-              'мВ'
+              t.mvUnit
             )}
             {numInput(
-              'Напруга 0% розряду (End V)',
+              t.endVoltage,
               '0x13',
               params.end_of_voltage,
               (v) => handleChange('end_of_voltage', Math.round(v)),
-              'мВ'
+              t.mvUnit
             )}
           </div>
 
           <div className="pt-2 border-t border-slate-800">
             <h5 className="text-xs font-semibold text-slate-300 mb-3">
-              Точки напруги комірки для кривої SoC (мВ):
+              {t.socCurveTitle}
             </h5>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-              {numInput('100% SoC', '0x47', params.cap_100, (v) => handleChange('cap_100', Math.round(v)), 'мВ')}
-              {numInput('90% SoC', '0x42', params.cap_90, (v) => handleChange('cap_90', Math.round(v)), 'мВ')}
-              {numInput('80% SoC', '0x32', params.cap_80, (v) => handleChange('cap_80', Math.round(v)), 'мВ')}
-              {numInput('70% SoC', '0x43', params.cap_70, (v) => handleChange('cap_70', Math.round(v)), 'мВ')}
-              {numInput('60% SoC', '0x33', params.cap_60, (v) => handleChange('cap_60', Math.round(v)), 'мВ')}
-              {numInput('50% SoC', '0x44', params.cap_50, (v) => handleChange('cap_50', Math.round(v)), 'мВ')}
-              {numInput('40% SoC', '0x34', params.cap_40, (v) => handleChange('cap_40', Math.round(v)), 'мВ')}
-              {numInput('30% SoC', '0x45', params.cap_30, (v) => handleChange('cap_30', Math.round(v)), 'мВ')}
-              {numInput('20% SoC', '0x35', params.cap_20, (v) => handleChange('cap_20', Math.round(v)), 'мВ')}
-              {numInput('10% SoC', '0x46', params.cap_10, (v) => handleChange('cap_10', Math.round(v)), 'мВ')}
+              {numInput('100% SoC', '0x47', params.cap_100, (v) => handleChange('cap_100', Math.round(v)), t.mvUnit)}
+              {numInput('90% SoC', '0x42', params.cap_90, (v) => handleChange('cap_90', Math.round(v)), t.mvUnit)}
+              {numInput('80% SoC', '0x32', params.cap_80, (v) => handleChange('cap_80', Math.round(v)), t.mvUnit)}
+              {numInput('70% SoC', '0x43', params.cap_70, (v) => handleChange('cap_70', Math.round(v)), t.mvUnit)}
+              {numInput('60% SoC', '0x33', params.cap_60, (v) => handleChange('cap_60', Math.round(v)), t.mvUnit)}
+              {numInput('50% SoC', '0x44', params.cap_50, (v) => handleChange('cap_50', Math.round(v)), t.mvUnit)}
+              {numInput('40% SoC', '0x34', params.cap_40, (v) => handleChange('cap_40', Math.round(v)), t.mvUnit)}
+              {numInput('30% SoC', '0x45', params.cap_30, (v) => handleChange('cap_30', Math.round(v)), t.mvUnit)}
+              {numInput('20% SoC', '0x35', params.cap_20, (v) => handleChange('cap_20', Math.round(v)), t.mvUnit)}
+              {numInput('10% SoC', '0x46', params.cap_10, (v) => handleChange('cap_10', Math.round(v)), t.mvUnit)}
             </div>
           </div>
         </div>
@@ -475,31 +480,31 @@ export const ParameterSettings: React.FC = () => {
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
           <div className="flex items-center justify-between border-b border-slate-800 pb-2">
             <h4 className="text-sm font-bold text-cyan-400 uppercase tracking-wider">
-              3. Захист комірок та 2-й апаратний рівень
+              {t.cellHeader}
             </h4>
             <span className="text-[10px] font-mono text-slate-500 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-              Регістри 0x24 – 0x27, 0x36 – 0x37, 0x39, 0x3D
+              {t.cellRegBadge}
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {numInput('COVP — Перенапруга', '0x24', params.covp, (v) => handleChange('covp', Math.round(v)), 'мВ')}
-            {numInput('COVP Rel — Відновлення', '0x25', params.covp_rel, (v) => handleChange('covp_rel', Math.round(v)), 'мВ')}
-            {numInput('COVP Delay — Затримка', '0x3D Hi', params.covp_delay, (v) => handleChange('covp_delay', Math.round(v)), 'сек')}
+            {numInput(t.covp, '0x24', params.covp, (v) => handleChange('covp', Math.round(v)), t.mvUnit)}
+            {numInput(t.covpRel, '0x25', params.covp_rel, (v) => handleChange('covp_rel', Math.round(v)), t.mvUnit)}
+            {numInput(t.covpDelay, '0x3D Hi', params.covp_delay, (v) => handleChange('covp_delay', Math.round(v)), t.secUnit)}
 
-            {numInput('CUVP — Перерозряд', '0x26', params.cuvp, (v) => handleChange('cuvp', Math.round(v)), 'мВ')}
-            {numInput('CUVP Rel — Відновлення', '0x27', params.cuvp_rel, (v) => handleChange('cuvp_rel', Math.round(v)), 'мВ')}
-            {numInput('CUVP Delay — Затримка', '0x3D Lo', params.cuvp_delay, (v) => handleChange('cuvp_delay', Math.round(v)), 'сек')}
+            {numInput(t.cuvp, '0x26', params.cuvp, (v) => handleChange('cuvp', Math.round(v)), t.mvUnit)}
+            {numInput(t.cuvpRel, '0x27', params.cuvp_rel, (v) => handleChange('cuvp_rel', Math.round(v)), t.mvUnit)}
+            {numInput(t.cuvpDelay, '0x3D Lo', params.cuvp_delay, (v) => handleChange('cuvp_delay', Math.round(v)), t.secUnit)}
           </div>
 
           <div className="pt-2 border-t border-slate-800">
             <h5 className="text-xs font-semibold text-slate-300 mb-3">
-              Апаратний 2-й рівень захисту комірок:
+              {t.hw2Title}
             </h5>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              {numInput('COVP High (2-й рівень OV)', '0x36', params.covp_high, (v) => handleChange('covp_high', Math.round(v)), 'raw')}
-              {numInput('CUVP High (2-й рівень UV)', '0x37', params.cuvp_high, (v) => handleChange('cuvp_high', Math.round(v)), 'raw')}
-              {numInput('Затримки 2-го рівня / КЗ', '0x39', params.cxvp_high_delay_sc_rel, (v) => handleChange('cxvp_high_delay_sc_rel', Math.round(v)), 'raw')}
+              {numInput(t.covpHigh, '0x36', params.covp_high, (v) => handleChange('covp_high', Math.round(v)), 'raw')}
+              {numInput(t.cuvpHigh, '0x37', params.cuvp_high, (v) => handleChange('cuvp_high', Math.round(v)), 'raw')}
+              {numInput(t.hw2Delay, '0x39', params.cxvp_high_delay_sc_rel, (v) => handleChange('cxvp_high_delay_sc_rel', Math.round(v)), 'raw')}
             </div>
           </div>
         </div>
@@ -510,83 +515,83 @@ export const ParameterSettings: React.FC = () => {
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
           <div className="flex items-center justify-between border-b border-slate-800 pb-2">
             <h4 className="text-sm font-bold text-cyan-400 uppercase tracking-wider">
-              4. Захист батареї, струму та КЗ
+              {t.packHeader}
             </h4>
             <span className="text-[10px] font-mono text-slate-500 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-              Регістри 0x20 – 0x23, 0x28 – 0x29, 0x2C, 0x38, 0x3C, 0x3E – 0x3F
+              {t.packRegBadge}
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             {numInput(
-              'POVP — Перенапруга батареї',
+              t.povp,
               '0x20',
               Math.round((params.povp / 100) * 100) / 100,
               (v) => handleChange('povp', Math.round(v * 100)),
-              'В',
+              t.voltUnit,
               '0.1'
             )}
             {numInput(
-              'POVP Rel — Відновлення',
+              t.povpRel,
               '0x21',
               Math.round((params.povp_rel / 100) * 100) / 100,
               (v) => handleChange('povp_rel', Math.round(v * 100)),
-              'В',
+              t.voltUnit,
               '0.1'
             )}
-            {numInput('POVP Delay — Затримка', '0x3C Hi', params.povp_delay, (v) => handleChange('povp_delay', Math.round(v)), 'сек')}
+            {numInput(t.povpDelay, '0x3C Hi', params.povp_delay, (v) => handleChange('povp_delay', Math.round(v)), t.secUnit)}
 
             {numInput(
-              'PUVP — Перерозряд батареї',
+              t.puvp,
               '0x22',
               Math.round((params.puvp / 100) * 100) / 100,
               (v) => handleChange('puvp', Math.round(v * 100)),
-              'В',
+              t.voltUnit,
               '0.1'
             )}
             {numInput(
-              'PUVP Rel — Відновлення',
+              t.puvpRel,
               '0x23',
               Math.round((params.puvp_rel / 100) * 100) / 100,
               (v) => handleChange('puvp_rel', Math.round(v * 100)),
-              'В',
+              t.voltUnit,
               '0.1'
             )}
-            {numInput('PUVP Delay — Затримка', '0x3C Lo', params.puvp_delay, (v) => handleChange('puvp_delay', Math.round(v)), 'сек')}
+            {numInput(t.puvpDelay, '0x3C Lo', params.puvp_delay, (v) => handleChange('puvp_delay', Math.round(v)), t.secUnit)}
           </div>
 
           <div className="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-4">
             {numInput(
-              'CHGOC — Струм заряду',
+              t.chgoc,
               '0x28',
               Math.round((params.chgoc / 100) * 100) / 100,
               (v) => handleChange('chgoc', Math.round(v * 100)),
-              'А',
+              t.ampUnit,
               '0.1'
             )}
-            {numInput('CHGOC Delay — Затримка', '0x3E Hi', params.chgoc_delay, (v) => handleChange('chgoc_delay', Math.round(v)), 'сек')}
-            {numInput('CHGOC Rel — Відновлення', '0x3E Lo', params.chgoc_rel, (v) => handleChange('chgoc_rel', Math.round(v)), 'сек')}
+            {numInput(t.chgocDelay, '0x3E Hi', params.chgoc_delay, (v) => handleChange('chgoc_delay', Math.round(v)), t.secUnit)}
+            {numInput(t.chgocRel, '0x3E Lo', params.chgoc_rel, (v) => handleChange('chgoc_rel', Math.round(v)), t.secUnit)}
 
             {numInput(
-              'DSGOC — Струм розряду',
+              t.dsgoc,
               '0x29',
               Math.round((params.dsgoc / 100) * 100) / 100,
               (v) => handleChange('dsgoc', Math.round(v * 100)),
-              'А',
+              t.ampUnit,
               '0.1'
             )}
-            {numInput('DSGOC Delay — Затримка', '0x3F Hi', params.dsgoc_delay, (v) => handleChange('dsgoc_delay', Math.round(v)), 'сек')}
-            {numInput('DSGOC Rel — Відновлення', '0x3F Lo', params.dsgoc_rel, (v) => handleChange('dsgoc_rel', Math.round(v)), 'сек')}
+            {numInput(t.dsgocDelay, '0x3F Hi', params.dsgoc_delay, (v) => handleChange('dsgoc_delay', Math.round(v)), t.secUnit)}
+            {numInput(t.dsgocRel, '0x3F Lo', params.dsgoc_rel, (v) => handleChange('dsgoc_rel', Math.round(v)), t.secUnit)}
           </div>
 
           <div className="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {numInput('SC & DSGOC2 — Апаратний захист КЗ', '0x38', params.sc_dsgoc2, (v) => handleChange('sc_dsgoc2', Math.round(v)), 'raw')}
+            {numInput(t.scDsgoc2, '0x38', params.sc_dsgoc2, (v) => handleChange('sc_dsgoc2', Math.round(v)), 'raw')}
             {numInput(
-              'Опір шунта (Shunt Res)',
+              t.shuntRes,
               '0x2C',
               Math.round((params.shunt_res / 10) * 10) / 10,
               (v) => handleChange('shunt_res', Math.round(v * 10)),
-              'мОм',
+              t.mohmUnit,
               '0.1'
             )}
           </div>
@@ -598,19 +603,19 @@ export const ParameterSettings: React.FC = () => {
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
           <div className="flex items-center justify-between border-b border-slate-800 pb-2">
             <h4 className="text-sm font-bold text-cyan-400 uppercase tracking-wider">
-              5. Температурні захисти (°C) та діагностика NTC
+              {t.tempHeader}
             </h4>
             <span className="text-[10px] font-mono text-slate-500 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-              Регістри 0x18 – 0x1F, 0x3A – 0x3B
+              {t.tempRegBadge}
             </span>
           </div>
 
           {/* Live NTC sensor diagnostics */}
           {ntcTemps.length > 0 && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {ntcTemps.map((t, i) => {
-                const isOpen = t <= -900;
-                const isShort = t <= -800 && t > -900;
+              {ntcTemps.map((tempVal, i) => {
+                const isOpen = tempVal <= -900;
+                const isShort = tempVal <= -800 && tempVal > -900;
                 return (
                   <div
                     key={i}
@@ -620,9 +625,9 @@ export const ParameterSettings: React.FC = () => {
                         : 'bg-slate-950/70 border-slate-800 text-slate-300'
                     }`}
                   >
-                    <div className="text-[10px] text-slate-400">NTC{i + 1} Поточний стан</div>
+                    <div className="text-[10px] text-slate-400">NTC{i + 1} {t.ntcCurrentSuffix}</div>
                     <div className="font-mono font-bold text-sm mt-0.5">
-                      {isOpen ? 'Обрив (-30°C)' : isShort ? 'КЗ (+150°C)' : `${t.toFixed(1)} °C`}
+                      {isOpen ? t.ntcOpen : isShort ? t.ntcShort : `${tempVal.toFixed(1)} °C`}
                     </div>
                   </div>
                 );
@@ -631,21 +636,21 @@ export const ParameterSettings: React.FC = () => {
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {numInput('CHGOT — Перегрів заряду', '0x18', params.chgot, (v) => handleChange('chgot', v), '°C', '0.5')}
-            {numInput('CHGOT Rel — Відновлення', '0x19', params.chgot_rel, (v) => handleChange('chgot_rel', v), '°C', '0.5')}
-            {numInput('CHGOT Delay — Затримка', '0x3A Hi', params.chgot_delay, (v) => handleChange('chgot_delay', Math.round(v)), 'сек')}
+            {numInput(t.chgot, '0x18', params.chgot, (v) => handleChange('chgot', v), t.degUnit, '0.5')}
+            {numInput(t.chgotRel, '0x19', params.chgot_rel, (v) => handleChange('chgot_rel', v), t.degUnit, '0.5')}
+            {numInput(t.chgotDelay, '0x3A Hi', params.chgot_delay, (v) => handleChange('chgot_delay', Math.round(v)), t.secUnit)}
 
-            {numInput('CHGUT — Переохолодж. заряду', '0x1A', params.chgut, (v) => handleChange('chgut', v), '°C', '0.5')}
-            {numInput('CHGUT Rel — Відновлення', '0x1B', params.chgut_rel, (v) => handleChange('chgut_rel', v), '°C', '0.5')}
-            {numInput('CHGUT Delay — Затримка', '0x3A Lo', params.chgut_delay, (v) => handleChange('chgut_delay', Math.round(v)), 'сек')}
+            {numInput(t.chgut, '0x1A', params.chgut, (v) => handleChange('chgut', v), t.degUnit, '0.5')}
+            {numInput(t.chgutRel, '0x1B', params.chgut_rel, (v) => handleChange('chgut_rel', v), t.degUnit, '0.5')}
+            {numInput(t.chgutDelay, '0x3A Lo', params.chgut_delay, (v) => handleChange('chgut_delay', Math.round(v)), t.secUnit)}
 
-            {numInput('DSGOT — Перегрів розряду', '0x1C', params.dsgot, (v) => handleChange('dsgot', v), '°C', '0.5')}
-            {numInput('DSGOT Rel — Відновлення', '0x1D', params.dsgot_rel, (v) => handleChange('dsgot_rel', v), '°C', '0.5')}
-            {numInput('DSGOT Delay — Затримка', '0x3B Hi', params.dsgot_delay, (v) => handleChange('dsgot_delay', Math.round(v)), 'сек')}
+            {numInput(t.dsgot, '0x1C', params.dsgot, (v) => handleChange('dsgot', v), t.degUnit, '0.5')}
+            {numInput(t.dsgotRel, '0x1D', params.dsgot_rel, (v) => handleChange('dsgot_rel', v), t.degUnit, '0.5')}
+            {numInput(t.dsgotDelay, '0x3B Hi', params.dsgot_delay, (v) => handleChange('dsgot_delay', Math.round(v)), t.secUnit)}
 
-            {numInput('DSGUT — Переохолодж. розряду', '0x1E', params.dsgut, (v) => handleChange('dsgut', v), '°C', '0.5')}
-            {numInput('DSGUT Rel — Відновлення', '0x1F', params.dsgut_rel, (v) => handleChange('dsgut_rel', v), '°C', '0.5')}
-            {numInput('DSGUT Delay — Затримка', '0x3B Lo', params.dsgut_delay, (v) => handleChange('dsgut_delay', Math.round(v)), 'сек')}
+            {numInput(t.dsgut, '0x1E', params.dsgut, (v) => handleChange('dsgut', v), t.degUnit, '0.5')}
+            {numInput(t.dsgutRel, '0x1F', params.dsgut_rel, (v) => handleChange('dsgut_rel', v), t.degUnit, '0.5')}
+            {numInput(t.dsgutDelay, '0x3B Lo', params.dsgut_delay, (v) => handleChange('dsgut_delay', Math.round(v)), t.secUnit)}
           </div>
         </div>
       )}
@@ -655,29 +660,29 @@ export const ParameterSettings: React.FC = () => {
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
           <div className="flex items-center justify-between border-b border-slate-800 pb-2">
             <h4 className="text-sm font-bold text-cyan-400 uppercase tracking-wider">
-              6. Балансир, функції та термодатчики
+              {t.configHeader}
             </h4>
             <span className="text-[10px] font-mono text-slate-500 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-              Регістри 0x2A – 0x31
+              {t.configRegBadge}
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {numInput('Початок балансування (Bal Start)', '0x2A', params.bal_start, (v) => handleChange('bal_start', Math.round(v)), 'мВ')}
-            {numInput('Дельта балансу (Bal Window)', '0x2B', params.bal_window, (v) => handleChange('bal_window', Math.round(v)), 'мВ')}
-            {numInput('Кількість комірок (Cell Count)', '0x2F', params.cell_cnt, (v) => handleChange('cell_cnt', Math.round(v)), 'S')}
-            {numInput('Час керування FET (FET Ctrl)', '0x30', params.fet_ctrl, (v) => handleChange('fet_ctrl', Math.round(v)), 'сек')}
-            {numInput('Таймер LED (LED Timer)', '0x31', params.led_timer, (v) => handleChange('led_timer', Math.round(v)), 'сек')}
+            {numInput(t.balStart, '0x2A', params.bal_start, (v) => handleChange('bal_start', Math.round(v)), t.mvUnit)}
+            {numInput(t.balWindow, '0x2B', params.bal_window, (v) => handleChange('bal_window', Math.round(v)), t.mvUnit)}
+            {numInput(t.cellCount, '0x2F', params.cell_cnt, (v) => handleChange('cell_cnt', Math.round(v)), 'S')}
+            {numInput(t.fetCtrl, '0x30', params.fet_ctrl, (v) => handleChange('fet_ctrl', Math.round(v)), t.secUnit)}
+            {numInput(t.ledTimer, '0x31', params.led_timer, (v) => handleChange('led_timer', Math.round(v)), t.secUnit)}
           </div>
 
           {/* func_config (0x2D) checkboxes */}
           <div className="pt-3 border-t border-slate-800 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-300">Апаратні функції (func_config · 0x2D)</span>
+              <span className="text-xs font-semibold text-slate-300">{t.funcConfigTitle}</span>
               <span className="text-[10px] font-mono text-cyan-400">0x{(params.func_config || 0).toString(16).toUpperCase().padStart(2, '0')}</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {FUNC_CONFIG_BITS.map((f) => {
+              {FUNC_CONFIG_KEYS.map((f) => {
                 const checked = ((params.func_config || 0) & (1 << f.bit)) !== 0;
                 return (
                   <label
@@ -694,7 +699,7 @@ export const ParameterSettings: React.FC = () => {
                       onChange={() => toggleFuncBit(f.bit)}
                       className="w-4 h-4 accent-cyan-500 rounded"
                     />
-                    <span>{f.label}</span>
+                    <span>{t.funcBits[f.key]}</span>
                   </label>
                 );
               })}
@@ -704,7 +709,7 @@ export const ParameterSettings: React.FC = () => {
           {/* ntc_config (0x2E) checkboxes */}
           <div className="pt-3 border-t border-slate-800 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-300">Активні датчики температури NTC1..NTC8 (ntc_config · 0x2E)</span>
+              <span className="text-xs font-semibold text-slate-300">{t.ntcConfigTitle}</span>
               <span className="text-[10px] font-mono text-cyan-400">0x{(params.ntc_config || 0).toString(16).toUpperCase().padStart(2, '0')}</span>
             </div>
             <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
@@ -740,11 +745,11 @@ export const ParameterSettings: React.FC = () => {
           <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
             <div className="flex items-center space-x-3 text-cyan-400">
               <Save className="w-6 h-6" />
-              <h3 className="font-bold text-lg text-white">Запис 52 регістрів у EEPROM</h3>
+              <h3 className="font-bold text-lg text-white">{t.confirmTitle}</h3>
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              Процедура автоматично увійде в Factory Mode (<code className="text-cyan-400">0x00</code>), запише змінені регістри, перевірить статус <code className="text-cyan-400">0x00</code> (захист від пароля) та збереже налаштування в пам'яті BMS (<code className="text-cyan-400">0x01</code>).
+              {t.confirmDesc1}<code className="text-cyan-400">0x00</code>{t.confirmDesc2}<code className="text-cyan-400">0x00</code>{t.confirmDesc3}<code className="text-cyan-400">0x01</code>{t.confirmDesc4}
             </p>
 
             {errorMsg && (
@@ -760,14 +765,14 @@ export const ParameterSettings: React.FC = () => {
                 disabled={isSaving}
                 className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700"
               >
-                Скасувати
+                {t.cancelBtn}
               </button>
               <button
                 onClick={handleConfirmWrite}
                 disabled={isSaving}
                 className="px-5 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white flex items-center space-x-1.5"
               >
-                {isSaving ? 'Запис EEPROM...' : 'Підтвердити запис'}
+                {isSaving ? t.writingBtn : t.confirmWriteBtn}
               </button>
             </div>
           </div>

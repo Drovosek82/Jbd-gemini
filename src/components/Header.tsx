@@ -94,7 +94,11 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
                       : 'bg-cyan-50 text-cyan-700 border-cyan-200'
                   }`}
                 >
-                  {bms.hardwareName || `${t.header.batteryLabel} #${esp32WifiService.selectedNodeId}`}
+                  {bms.hardwareName && !['Не підключено', 'Відключено', 'Disconnected'].includes(bms.hardwareName)
+                    ? bms.hardwareName
+                    : connState === 'disconnected' && !esp32WifiService.isConnected() && !isSim
+                    ? t.footer.disconnected
+                    : `${t.header.batteryLabel} #${esp32WifiService.selectedNodeId}`}
                 </span>
               </div>
               <p className={`text-[10px] sm:text-xs mt-0.5 truncate hidden xs:block ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
