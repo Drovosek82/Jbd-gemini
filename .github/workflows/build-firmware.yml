@@ -65,6 +65,7 @@ jobs:
           arduino-cli lib install "PubSubClient"
           if [ "${{ matrix.install_display_lib }}" = "true" ]; then
             arduino-cli lib install "LovyanGFX"
+            arduino-cli lib install "Ukr_GFX_fonts"
           fi
 
       - name: Generate HTML & Compile ${{ matrix.name }}
