@@ -17,6 +17,9 @@ export interface MeshNodeInfo {
   fetStatus?: number;
   temperatures?: number[];
   cellVoltages?: number[];
+  imageKey?: string;
+  version?: string;
+  chip?: string;
 }
 
 export interface Esp32Device {
@@ -479,6 +482,9 @@ class Esp32WifiService {
                   power: Number(n.power || 0),
                   capacityRemaining: Number(n.capacityRemaining || 0),
                   capacityTotal: Number(n.capacityTotal || 100),
+                  imageKey: n.imageKey,
+                  version: n.version,
+                  chip: n.chip,
                 };
               }
             });

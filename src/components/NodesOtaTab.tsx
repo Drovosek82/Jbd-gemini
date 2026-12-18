@@ -1,0 +1,683 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  Cpu,
+  RefreshCw,
+  AlertTriangle,
+  CheckCircle2,
+  XCircle,
+  ArrowUpCircle,
+  Wifi,
+  Cloud,
+  Layers,
+  Radio,
+  Clock,
+  Loader2,
+  ShieldAlert,
+} from 'lucide-react';
+import { mqttCloudService, MqttNodeOtaStatus } from '../lib/mqttCloudService';
+import { esp32WifiService, MeshNodeInfo } from '../lib/esp32WifiService';
+import { langManager, translations } from '../lib/i18n';
+import { FirmwareManifest } from '../lib/espWebFlasher';
+
+interface NodesOtaTabProps {
+  isDark: boolean;
+  manifest: FirmwareManifest | null;
+  onNavigateToMqtt?: () => void;
+}
+
+interface NodeDisplayItem {
+  id: number;
+  name: string;
+  online: boolean;
+  bmsConnected: boolean;
+  imageKey: string;
+  version: string;
+  chip: string;
+  latestVer: string;
+  hasUpdate: boolean;
+  isUpToDate: boolean;
+}
+
+export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
+  isDark,
+  manifest,
+  onNavigateToMqtt,
+}) => {
+  const [, setTick] = useState(0);
+  const [selectedNodeForOta, setSelectedNodeForOta] = useState<NodeDisplayItem | null>(null);
+  const [isUpdatingAll, setIsUpdatingAll] = useState(false);
+  const [queueNodeIds, setQueueNodeIds] = useState<number[]>([]);
+  const [confirmUpdateAllOpen, setConfirmUpdateAllOpen] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const updatingAllRef = useRef(isUpdatingAll);
+  updatingAllRef.current = isUpdatingAll;
+
+  useEffect(() => {
+    const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
+    const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
+    const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
+    return () => {
+      unsubMqtt();
+      unsubWifi();
+      unsubLang();
+    };
+  }, []);
+
+  const lang = langManager.lang;
+  const t = translations[lang].flasherPage;
+
+  // Aggregate nodes from MQTT state, fallback to esp32WifiService
+  const nodes: NodeDisplayItem[] = useMemo(() => {
+    const result: NodeDisplayItem[] = [];
+    const mqttNodes = mqttCloudService.lastState?.nodes || [];
+    const wifiNodes = esp32WifiService.nodesList || [];
+
+    for (let id = 1; id <= 10; id++) {
+      const mn = mqttNodes.find((n) => n.id === id);
+      const wn = wifiNodes.find((n) => n.id === id);
+
+      const online = mn ? Boolean(mn.online) : wn ? Boolean(wn.online) : false;
+      const bmsConnected = mn ? Boolean(mn.bmsConnected) : wn ? Boolean(wn.bmsConnected) : false;
+      const name = mn?.name || wn?.name || `Node ${id}`;
+      const imageKey = mn?.imageKey || wn?.imageKey || '';
+      const version = mn?.version || wn?.version || 'unknown';
+      const chip = mn?.chip || wn?.chip || (imageKey.includes('c3') ? 'ESP32-C3' : imageKey.includes('s3') ? 'ESP32-S3' : '');
+
+      let latestVer = '—';
+      if (imageKey && manifest) {
+        const mEntry = manifest.images?.[imageKey];
+        if (mEntry?.version) {
+          latestVer = mEntry.version;
+        } else if (manifest.version) {
+          latestVer = manifest.version;
+        }
+      }
+
+      const hasUpdate =
+        online &&
+        Boolean(imageKey) &&
+        latestVer !== '—' &&
+        version !== 'unknown' &&
+        version !== latestVer;
+
+      const isUpToDate =
+        online &&
+        Boolean(imageKey) &&
+        latestVer !== '—' &&
+        version !== 'unknown' &&
+        version === latestVer;
+
+      // Only show nodes that have ever been seen or configured
+      if (online || Boolean(imageKey) || (mn && mn.lastSeenSec < 999999) || (wn && wn.online)) {
+        result.push({
+          id,
+          name,
+          online,
+          bmsConnected,
+          imageKey,
+          version,
+          chip,
+          latestVer,
+          hasUpdate,
+          isUpToDate,
+        });
+      }
+    }
+    return result;
+  }, [manifest, mqttCloudService.lastState, esp32WifiService.nodesList]);
+
+  const otaStatus: MqttNodeOtaStatus | null = mqttCloudService.nodeOtaStatus;
+  const isOtaInProgress =
+    otaStatus !== null &&
+    otaStatus.state !== 'idle' &&
+    otaStatus.state !== 'ok' &&
+    otaStatus.state !== 'error' &&
+    Date.now() - otaStatus.updatedAt < 660000;
+
+  // Single node update execution
+  const executeSingleNodeUpdate = async (nodeItem: NodeDisplayItem) => {
+    setSelectedNodeForOta(null);
+    setLocalError(null);
+    setIsSubmitting(true);
+    try {
+      const res = await mqttCloudService.sendNodeOtaCommand(nodeItem.id);
+      if (!res.ok) {
+        setLocalError(res.error || 'Failed to start node update');
+      }
+    } catch (err: any) {
+      setLocalError(err?.message || String(err));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Queue runner for "Update All"
+  useEffect(() => {
+    if (!isUpdatingAll || queueNodeIds.length === 0) return;
+
+    // If an OTA is currently running on the Hub, wait for it
+    if (isOtaInProgress) return;
+
+    // Check last finished status
+    if (otaStatus && otaStatus.state === 'ok') {
+      // Completed current node, dequeue it
+      setQueueNodeIds((prev) => prev.slice(1));
+      return;
+    }
+
+    if (otaStatus && otaStatus.state === 'error') {
+      // Failed on current node, stop update all queue
+      setIsUpdatingAll(false);
+      setLocalError(`Update All halted: Node ${otaStatus.node} failed with ${otaStatus.error || 'error'}`);
+      return;
+    }
+
+    // Start next node in queue
+    const nextNodeId = queueNodeIds[0];
+    if (nextNodeId) {
+      mqttCloudService.sendNodeOtaCommand(nextNodeId).catch((err) => {
+        setLocalError(`Node ${nextNodeId} start error: ${err?.message || String(err)}`);
+        setIsUpdatingAll(false);
+      });
+    }
+  }, [isUpdatingAll, queueNodeIds, isOtaInProgress, otaStatus]);
+
+  const handleStartUpdateAll = () => {
+    const updatable = nodes.filter((n) => n.hasUpdate).map((n) => n.id);
+    if (updatable.length === 0) return;
+    setConfirmUpdateAllOpen(false);
+    setLocalError(null);
+    setQueueNodeIds(updatable);
+    setIsUpdatingAll(true);
+  };
+
+  const cancelUpdateAll = () => {
+    setIsUpdatingAll(false);
+    setQueueNodeIds([]);
+  };
+
+  const cardClass = isDark
+    ? 'bg-slate-900/80 border-slate-800 text-slate-100'
+    : 'bg-white border-slate-200 text-slate-900 shadow-sm';
+  const subtleCardClass = isDark
+    ? 'bg-slate-950/60 border-slate-800 text-slate-200'
+    : 'bg-slate-50 border-slate-200 text-slate-800';
+
+  const formatStage = (status: MqttNodeOtaStatus) => {
+    switch (status.state) {
+      case 'downloading_hub':
+        return lang === 'uk'
+          ? 'Хаб завантажує прошивку з GitHub у PSRAM...'
+          : 'Hub is downloading firmware binary from GitHub...';
+      case 'accepted':
+        return lang === 'uk'
+          ? 'Вузол підтвердив готовність до OTA'
+          : 'Node accepted OTA request';
+      case 'connecting':
+        return lang === 'uk'
+          ? 'Вузол підключається до точки доступу Хаба...'
+          : 'Node is connecting to Hub temporary Wi-Fi AP...';
+      case 'downloading':
+        return lang === 'uk'
+          ? `Завантаження прошивки у вузол (${status.percent}%)`
+          : `Downloading firmware to Node (${status.percent}%)`;
+      case 'verifying':
+        return lang === 'uk'
+          ? 'Перевірка цілісності MD5 та образу флеш-пам’яті...'
+          : 'Verifying MD5 and flash partition integrity...';
+      case 'rebooting':
+        return lang === 'uk'
+          ? 'Перезавантаження вузла з новою прошивкою...'
+          : 'Node is rebooting with new firmware...';
+      case 'ok':
+        return lang === 'uk'
+          ? 'Оновлення завершено успішно! Вузол активний з новою версією.'
+          : 'Update successful! Node returned online with new version.';
+      case 'error':
+        return lang === 'uk'
+          ? `Помилка: ${status.error || 'unknown_error'}`
+          : `Error: ${status.error || 'unknown_error'}`;
+      default:
+        return status.state;
+    }
+  };
+
+  const updatableCount = nodes.filter((n) => n.hasUpdate).length;
+
+  return (
+    <div className="space-y-5">
+      {/* Header Info */}
+      <div className={`rounded-2xl border p-5 space-y-2 ${cardClass}`}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
+              <Cpu className="w-5 h-5 text-cyan-400 shrink-0" />
+              <span>{t.nodesOtaTitle}</span>
+            </h2>
+            <p className="text-xs sm:text-sm opacity-75 mt-0.5">{t.nodesOtaSubtitle}</p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={updatableCount === 0 || isOtaInProgress || isUpdatingAll}
+              onClick={() => setConfirmUpdateAllOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                updatableCount > 0 && !isOtaInProgress && !isUpdatingAll
+                  ? 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-md shadow-cyan-500/20'
+                  : 'bg-slate-700/40 text-slate-400 opacity-60 cursor-not-allowed'
+              }`}
+            >
+              <ArrowUpCircle className="w-4 h-4 shrink-0" />
+              <span>
+                {t.nodeUpdateAllBtn} {updatableCount > 0 ? `(${updatableCount})` : ''}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* MQTT / Hub Status Banner */}
+        {mqttCloudService.connectionState !== 'connected' && (
+          <div
+            className={`mt-3 rounded-xl border p-3 flex items-start sm:items-center justify-between gap-3 text-xs sm:text-sm ${
+              isDark
+                ? 'bg-amber-950/30 border-amber-800/50 text-amber-200'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>
+                {lang === 'uk'
+                  ? 'Для оновлення вузлів через Хаб підключіться до хмари MQTT.'
+                  : 'Connect to MQTT Cloud to trigger OTA updates via the Hub.'}
+              </span>
+            </div>
+            {onNavigateToMqtt && (
+              <button
+                type="button"
+                onClick={onNavigateToMqtt}
+                className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs whitespace-nowrap cursor-pointer"
+              >
+                {lang === 'uk' ? 'Налаштувати MQTT' : 'Setup MQTT'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta && (
+          <div
+            className={`mt-3 rounded-xl border p-3 flex items-center gap-2.5 text-xs sm:text-sm ${
+              isDark
+                ? 'bg-rose-950/30 border-rose-800/50 text-rose-200'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            <ShieldAlert className="w-4 h-4 text-rose-500 shrink-0" />
+            <span>
+              {lang === 'uk'
+                ? 'Віддалене OTA вимкнено в налаштуваннях безпеки Хаба (allowOta=false). Увімкніть дозвіл у веб-інтерфейсі Хаба.'
+                : 'Remote OTA is disabled in Hub security settings (allowOta=false). Enable it in Hub web interface.'}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Active OTA Progress Card */}
+      {otaStatus && otaStatus.state !== 'idle' && (
+        <div
+          className={`rounded-2xl border p-5 space-y-3 transition-all ${
+            otaStatus.state === 'error'
+              ? isDark
+                ? 'bg-rose-950/20 border-rose-800/60 text-rose-200'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+              : otaStatus.state === 'ok'
+              ? isDark
+                ? 'bg-emerald-950/20 border-emerald-800/60 text-emerald-200'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : isDark
+              ? 'bg-cyan-950/25 border-cyan-800/60 text-cyan-200'
+              : 'bg-cyan-50 border-cyan-200 text-cyan-950'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              {otaStatus.state === 'error' ? (
+                <XCircle className="w-5 h-5 text-rose-500 shrink-0" />
+              ) : otaStatus.state === 'ok' ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
+              ) : (
+                <Loader2 className="w-5 h-5 text-cyan-500 animate-spin shrink-0" />
+              )}
+              <span className="font-bold text-sm sm:text-base">
+                {t.nodeOtaProgressTitle} #{otaStatus.node}
+              </span>
+              {otaStatus.version && (
+                <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-600/20 border border-cyan-500/30 font-mono">
+                  v{otaStatus.version}
+                </span>
+              )}
+            </div>
+
+            {isUpdatingAll && (
+              <div className="flex items-center gap-2">
+                <span className="text-xs opacity-75">
+                  {lang === 'uk' ? 'Черга "Оновити всі":' : 'Queue "Update All":'}{' '}
+                  {queueNodeIds.length} {lang === 'uk' ? 'вузлів залишилось' : 'nodes left'}
+                </span>
+                <button
+                  type="button"
+                  onClick={cancelUpdateAll}
+                  className="px-2 py-0.5 rounded text-xs bg-rose-600/30 hover:bg-rose-600/50 text-rose-300 font-semibold cursor-pointer"
+                >
+                  {lang === 'uk' ? 'Зупинити' : 'Stop'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <p className="text-xs sm:text-sm font-medium">{formatStage(otaStatus)}</p>
+
+          {/* Progress Bar */}
+          {otaStatus.state !== 'error' && otaStatus.state !== 'ok' && (
+            <div className="w-full bg-slate-700/30 rounded-full h-2.5 overflow-hidden">
+              <div
+                className="bg-cyan-500 h-2.5 rounded-full transition-all duration-300 ease-out"
+                style={{
+                  width: `${Math.max(
+                    5,
+                    otaStatus.state === 'verifying' || otaStatus.state === 'rebooting'
+                      ? 100
+                      : otaStatus.percent || 10
+                  )}%`,
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Local Error Banner */}
+      {localError && (
+        <div
+          className={`rounded-xl border p-3 flex items-start gap-2 text-xs sm:text-sm ${
+            isDark ? 'bg-rose-950/40 border-rose-800 text-rose-200' : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+          <span>{localError}</span>
+        </div>
+      )}
+
+      {/* Nodes Table / Cards */}
+      <div className={`rounded-2xl border overflow-hidden ${cardClass}`}>
+        {nodes.length === 0 ? (
+          <div className="p-8 text-center space-y-2 opacity-75">
+            <Radio className="w-8 h-8 mx-auto text-slate-500 animate-pulse" />
+            <p className="text-sm font-semibold">
+              {lang === 'uk' ? 'Вузли сітки ще не виявлені' : 'No mesh nodes discovered yet'}
+            </p>
+            <p className="text-xs max-w-md mx-auto opacity-75">
+              {lang === 'uk'
+                ? 'Коли вузли або репітери передадуть свої пакети телеметрії на Хаб, вони автоматично з’являться тут.'
+                : 'As nodes and repeaters broadcast telemetry packets to the Hub, they will appear here automatically.'}
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs sm:text-sm">
+              <thead
+                className={`border-b text-[11px] font-bold uppercase tracking-wider opacity-70 ${
+                  isDark ? 'bg-slate-950/50 border-slate-800' : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <tr>
+                  <th className="px-4 py-3">{t.nodeColName}</th>
+                  <th className="px-4 py-3">{t.nodeColRole}</th>
+                  <th className="px-4 py-3">{t.nodeColImageKey}</th>
+                  <th className="px-4 py-3">{t.nodeColCurrentVer}</th>
+                  <th className="px-4 py-3">{t.nodeColLatestVer}</th>
+                  <th className="px-4 py-3 text-right">Дія</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/40">
+                {nodes.map((node) => {
+                  const isNodeUpdating =
+                    isOtaInProgress && otaStatus?.node === node.id;
+                  const isQueued = queueNodeIds.includes(node.id);
+
+                  return (
+                    <tr
+                      key={node.id}
+                      className={`transition-colors ${
+                        isNodeUpdating
+                          ? isDark
+                            ? 'bg-cyan-950/20'
+                            : 'bg-cyan-50/50'
+                          : isDark
+                          ? 'hover:bg-slate-800/40'
+                          : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      {/* Name & ID */}
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              node.online ? 'bg-emerald-400' : 'bg-slate-500'
+                            }`}
+                          />
+                          <span className="font-bold">{node.name}</span>
+                          <span className="text-[11px] opacity-60 font-mono">#{node.id}</span>
+                        </div>
+                      </td>
+
+                      {/* Role & Chip */}
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1.5 font-medium">
+                          <span>{node.chip || 'ESP32'}</span>
+                          {node.bmsConnected && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                              BMS
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* ImageKey */}
+                      <td className="px-4 py-3 font-mono text-[11px] opacity-80">
+                        {node.imageKey || '—'}
+                      </td>
+
+                      {/* Current Version */}
+                      <td className="px-4 py-3">
+                        <span className="font-mono text-xs">
+                          {node.version !== 'unknown' ? `v${node.version}` : 'unknown'}
+                        </span>
+                      </td>
+
+                      {/* Latest (Manifest) & Status Badge */}
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs">
+                            {node.latestVer !== '—' ? `v${node.latestVer}` : '—'}
+                          </span>
+                          {!node.online ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-700/50 text-slate-300">
+                              {t.nodeOffline}
+                            </span>
+                          ) : node.isUpToDate ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-semibold">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>{t.nodeUpToDate}</span>
+                            </span>
+                          ) : node.hasUpdate ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1 font-bold animate-pulse">
+                              <ArrowUpCircle className="w-3 h-3 text-amber-400" />
+                              <span>{t.nodeUpdateAvailable}</span>
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
+
+                      {/* Actions */}
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          disabled={
+                            !node.online ||
+                            !node.imageKey ||
+                            node.isUpToDate ||
+                            isOtaInProgress ||
+                            isSubmitting ||
+                            mqttCloudService.connectionState !== 'connected' ||
+                            !mqttCloudService.allowOta
+                          }
+                          onClick={() => setSelectedNodeForOta(node)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            isNodeUpdating || isQueued
+                              ? 'bg-cyan-600 text-white animate-pulse'
+                              : node.hasUpdate
+                              ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
+                              : 'bg-slate-800 text-slate-400 opacity-50 cursor-not-allowed'
+                          }`}
+                        >
+                          {isNodeUpdating ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>OTA...</span>
+                            </>
+                          ) : (
+                            <>
+                              <ArrowUpCircle className="w-3.5 h-3.5" />
+                              <span>{t.nodeUpdateBtn}</span>
+                            </>
+                          )}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Pre-update Warning Confirmation Modal for Single Node */}
+      {selectedNodeForOta && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-150">
+          <div
+            className={`w-full max-w-md rounded-2xl border p-6 space-y-4 shadow-2xl ${cardClass}`}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold">{t.nodeOtaWarningTitle}</h3>
+                <p className="text-xs opacity-75">
+                  {selectedNodeForOta.name} (#{selectedNodeForOta.id})
+                </p>
+              </div>
+            </div>
+
+            <div className={`rounded-xl border p-3.5 space-y-2 text-xs leading-relaxed ${subtleCardClass}`}>
+              <p className="font-semibold">{t.nodeOtaWarningDesc}</p>
+              <ul className="list-disc list-inside space-y-1 opacity-85">
+                <li>
+                  {lang === 'uk'
+                    ? 'Телеметрія зупиниться на час оновлення (BMS безпечно продовжує роботу)'
+                    : 'Telemetry temporarily halts during OTA (BMS safely continues running)'}
+                </li>
+                <li>
+                  {lang === 'uk'
+                    ? 'Потрібен стабільний радіус Wi-Fi між Хабом і Вузлом'
+                    : 'Stable Wi-Fi range between Hub and Node is required'}
+                </li>
+                <li>
+                  {lang === 'uk'
+                    ? 'Відкат прошивки неможливий без повторної прошивки'
+                    : 'Rollback is not supported without re-flashing'}
+                </li>
+              </ul>
+            </div>
+
+            <div className="flex items-center justify-between text-xs font-mono p-2 rounded-lg bg-slate-950/40">
+              <span className="opacity-70">{selectedNodeForOta.imageKey}</span>
+              <span className="font-bold text-cyan-400">
+                v{selectedNodeForOta.version} → v{selectedNodeForOta.latestVer}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setSelectedNodeForOta(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {t.nodeOtaCancelBtn}
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => executeSingleNodeUpdate(selectedNodeForOta)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white transition-colors cursor-pointer shadow-md"
+              >
+                {isSubmitting ? '...' : t.nodeOtaConfirmBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal for "Update All" */}
+      {confirmUpdateAllOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-150">
+          <div
+            className={`w-full max-w-md rounded-2xl border p-6 space-y-4 shadow-2xl ${cardClass}`}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center shrink-0">
+                <ArrowUpCircle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold">
+                  {lang === 'uk' ? 'Оновити всі доступні вузли?' : 'Update all available nodes?'}
+                </h3>
+                <p className="text-xs opacity-75">
+                  {updatableCount} {lang === 'uk' ? 'вузлів у черзі' : 'nodes queued'}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs leading-relaxed opacity-85">
+              {lang === 'uk'
+                ? 'Хаб буде послідовно (по одному) завантажувати образи прошивок і оновлювати кожен вузол сітки. Не вимикайте живлення під час оновлення.'
+                : 'The Hub will sequentially update each node in the mesh one by one. Do not power off devices during the update.'}
+            </p>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmUpdateAllOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {t.nodeOtaCancelBtn}
+              </button>
+              <button
+                type="button"
+                onClick={handleStartUpdateAll}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white transition-colors cursor-pointer shadow-md"
+              >
+                {t.nodeOtaConfirmBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

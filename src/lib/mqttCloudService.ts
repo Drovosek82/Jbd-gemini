@@ -31,6 +31,15 @@ export interface MqttAuditEntry {
   error?: string;
 }
 
+export interface MqttNodeOtaStatus {
+  node: number;
+  state: string; // 'downloading_hub' | 'accepted' | 'connecting' | 'downloading' | 'verifying' | 'rebooting' | 'ok' | 'error' | 'idle'
+  percent: number;
+  version?: string;
+  error?: string;
+  updatedAt: number;
+}
+
 const LS_HOST = 'jbd_mqtt_host';
 const LS_PORT = 'jbd_mqtt_ws_port';
 const LS_USER = 'jbd_mqtt_user';
@@ -92,6 +101,8 @@ class MqttCloudService {
   public allowEeprom: boolean = false;
   public auditLog: MqttAuditEntry[] = [];
   public lastResult: MqttCommandResult | null = null;
+  public nodeOtaStatus: MqttNodeOtaStatus | null = null;
+  public lastState: any = null;
 
   // Separate Control account state (ONLY in page memory — NEVER persisted to localStorage!)
   public ctrlState: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
@@ -284,6 +295,24 @@ class MqttCloudService {
       return;
     }
 
+    if (topic === `${prefix}/ota/node`) {
+      try {
+        const d = JSON.parse(text);
+        this.nodeOtaStatus = {
+          node: Number(d.node || 0),
+          state: String(d.state || 'idle'),
+          percent: Number(d.percent || 0),
+          version: typeof d.version === 'string' ? d.version : undefined,
+          error: typeof d.error === 'string' ? d.error : undefined,
+          updatedAt: Date.now(),
+        };
+      } catch {
+        // ignore malformed json
+      }
+      this.notify();
+      return;
+    }
+
     if (topic === `${prefix}/result`) {
       try {
         const d = JSON.parse(text) as MqttCommandResult;
@@ -316,6 +345,7 @@ class MqttCloudService {
     if (topic === `${prefix}/state`) {
       try {
         const d = JSON.parse(text);
+        this.lastState = d;
         this.lastUpdateMs = Date.now();
         this.hubStatus = 'online';
         if (typeof d.fwVersion === 'string') this.fwVersion = d.fwVersion;
@@ -354,6 +384,9 @@ class MqttCloudService {
             fetStatus: typeof n.fetStatus === 'number' ? n.fetStatus : undefined,
             temperatures: Array.isArray(n.temperatures) ? n.temperatures : [],
             cellVoltages: Array.isArray(n.cellVoltages) ? n.cellVoltages : [],
+            imageKey: n.imageKey,
+            version: n.version,
+            chip: n.chip,
           }));
           esp32WifiService.nodesList = mapped;
 
@@ -530,6 +563,14 @@ class MqttCloudService {
       eeprom: 'write',
       regs,
     }, 25000);
+  }
+
+  public sendNodeOtaCommand(node: number): Promise<MqttCommandResult> {
+    return this.sendCommandAndWait({
+      id: this.nextCmdId('nota'),
+      node,
+      ota: 'node',
+    }, 60000);
   }
 
   public publishMosfet(node: number, mask: number): boolean {

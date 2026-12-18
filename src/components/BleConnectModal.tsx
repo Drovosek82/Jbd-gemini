@@ -159,46 +159,85 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
           </div>
         </div>
 
+        {/* Active Connection Status & Disconnect */}
+        {(bleManager.connectionState === 'connected' || esp32WifiService.isConnected() || bleManager.isSimulationMode) && (
+          <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4 flex items-center justify-between gap-3 animate-fade-in">
+            <div className="flex items-center space-x-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-emerald-400 uppercase tracking-wide">
+                  {t.activeConnection}
+                </div>
+                <div className="text-sm font-semibold text-white truncate">
+                  {bleManager.isSimulationMode
+                    ? t.demoConnectedLabel
+                    : bleManager.connectionState === 'connected'
+                    ? `${t.bleConnectedLabel} (${bleManager.bmsData.hardwareName || 'BMS'})`
+                    : `${t.wifiConnectedLabel} (${esp32WifiService.status.activeIp})`}
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={async () => {
+                if (bleManager.isSimulationMode) {
+                  bleManager.toggleSimulationMode(false);
+                  esp32WifiService.stopDemoFleet();
+                } else if (bleManager.connectionState === 'connected') {
+                  await bleManager.disconnectDevice();
+                } else if (esp32WifiService.isConnected()) {
+                  esp32WifiService.disconnect();
+                }
+                onClose();
+              }}
+              className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-lg shadow-rose-950/50 transition-all shrink-0 cursor-pointer flex items-center space-x-1.5"
+            >
+              <span>{t.disconnectBtn}</span>
+            </button>
+          </div>
+        )}
+
         {/* Tab Navigation */}
-        <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-semibold gap-1">
+        <div className="grid grid-cols-2 sm:grid-cols-4 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-semibold gap-1">
           <button
             onClick={() => setActiveTab('ble')}
-            className={`flex-1 py-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer ${
+            className={`py-2 px-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer min-w-0 ${
               activeTab === 'ble' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Bluetooth className="w-3.5 h-3.5" />
-            <span className="truncate">{t.tabBle}</span>
+            <Bluetooth className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate text-[11px] sm:text-xs">{t.tabBle}</span>
           </button>
 
           <button
             onClick={() => setActiveTab('wifi')}
-            className={`flex-1 py-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer ${
+            className={`py-2 px-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer min-w-0 ${
               activeTab === 'wifi' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Wifi className="w-3.5 h-3.5" />
-            <span className="truncate">{t.tabWifi}</span>
+            <Wifi className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate text-[11px] sm:text-xs">{t.tabWifi}</span>
           </button>
 
           <button
             onClick={() => setActiveTab('cloud')}
-            className={`flex-1 py-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer ${
+            className={`py-2 px-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer min-w-0 ${
               activeTab === 'cloud' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Cloud className="w-3.5 h-3.5" />
-            <span className="truncate">{t.tabCloud}</span>
+            <Cloud className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate text-[11px] sm:text-xs">{t.tabCloud}</span>
           </button>
 
           <button
             onClick={() => setActiveTab('demo')}
-            className={`flex-1 py-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer ${
+            className={`py-2 px-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer min-w-0 ${
               activeTab === 'demo' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span className="truncate">{t.tabDemo}</span>
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate text-[11px] sm:text-xs">{t.tabDemo}</span>
           </button>
         </div>
 

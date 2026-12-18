@@ -163,7 +163,7 @@ void loop() {
   }
 
   // Local JBD BMS polling (Node broadcasts via ESP-NOW; Hub mirrors into slot N1)
-  if (millis() - lastBMSUpdate > BMS_UPDATE_INTERVAL) {
+  if (!nodeOtaInProgress && (millis() - lastBMSUpdate > BMS_UPDATE_INTERVAL)) {
     if (bmsConnected && autoPolling) {
       if (updateBMSData()) {
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
@@ -185,7 +185,7 @@ void loop() {
 
   // Auto-reconnect BLE if disconnected
   static unsigned long lastBMSReconnect = 0;
-  if (BMS_MAC.length() > 0 && !bmsConnected &&
+  if (!nodeOtaInProgress && BMS_MAC.length() > 0 && !bmsConnected &&
       millis() - lastBMSReconnect > 25000) {
     lastBMSReconnect = millis();
     Serial.printf("[Main] Reconnecting to BMS %s...\n", BMS_MAC.c_str());

@@ -42,9 +42,10 @@ import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
 import { MqttCloudTab } from './MqttCloudTab';
+import { NodesOtaTab } from './NodesOtaTab';
 import { OnboardingWizard } from './OnboardingWizard';
 
-type FlasherTab = 'usb' | 'wifi' | 'cloud';
+type FlasherTab = 'usb' | 'wifi' | 'nodes' | 'cloud';
 
 const STORAGE_KEY_ROLE = 'jbd_flasher_role';
 const STORAGE_KEY_BOARD = 'jbd_flasher_board';
@@ -535,6 +536,21 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
 
         <button
           type="button"
+          onClick={() => setActiveTab('nodes')}
+          className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+            activeTab === 'nodes'
+              ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/20'
+              : isDark
+              ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+          }`}
+        >
+          <Cpu className="w-4 h-4 shrink-0" />
+          <span className="truncate">{t.tabNodes}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('cloud')}
           className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
             activeTab === 'cloud'
@@ -550,7 +566,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
       </div>
 
       {/* Role, Board & Firmware Language Selector (shared between USB and WiFi tabs) */}
-      {activeTab !== 'cloud' && (
+      {(activeTab === 'usb' || activeTab === 'wifi') && (
       <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
         {/* 1. Compile-time Role Selector */}
         <div className="space-y-2">
@@ -1227,7 +1243,16 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
         </div>
       )}
 
-      {/* TAB 3: MQTT CLOUD */}
+      {/* TAB 3: MESH NODES (OTA) */}
+      {activeTab === 'nodes' && (
+        <NodesOtaTab
+          isDark={isDark}
+          manifest={manifest}
+          onNavigateToMqtt={() => setActiveTab('cloud')}
+        />
+      )}
+
+      {/* TAB 4: MQTT CLOUD */}
       {activeTab === 'cloud' && <MqttCloudTab boardIp={boardIp} isDark={isDark} />}
 
       {/* Page Footer */}

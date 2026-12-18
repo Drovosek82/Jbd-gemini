@@ -371,6 +371,9 @@ inline void handleApiNodes() {
       o["power"] = pwr;
       o["capacityRemaining"] = st.capacityRemaining;
       o["capacityTotal"] = st.capacityTotal;
+      o["imageKey"] = st.imageKey[0] ? String(st.imageKey) : "";
+      o["version"] = st.fwVersion[0] ? String(st.fwVersion) : "";
+      o["chip"] = st.chipCode[0] ? String(st.chipCode) : "";
     }
   }
 
@@ -1668,6 +1671,28 @@ inline void initWebServer() {
   server.on("/save",            HTTP_ANY,     handleSave);
   server.on("/update",          HTTP_POST,    handleUpdateResponse, handleUpdateUpload);
   server.on("/update",          HTTP_OPTIONS, handleOptions);
+#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
+  server.on("/ota/node.bin",    HTTP_GET, []() {
+    if (!hubNodeOtaActive || hubNodeOtaBinBuffer == nullptr || hubNodeOtaBinSize == 0) {
+      server.send(404, "text/plain", "Node OTA not ready");
+      return;
+    }
+    server.sendHeader("Content-Type", "application/octet-stream");
+    server.sendHeader("Content-Length", String(hubNodeOtaBinSize));
+    server.sendHeader("Connection", "close");
+    server.send(200, "application/octet-stream", "");
+    WiFiClient client = server.client();
+    size_t sent = 0;
+    while (sent < hubNodeOtaBinSize && client.connected()) {
+      size_t toWrite = 1024;
+      if (hubNodeOtaBinSize - sent < toWrite) toWrite = hubNodeOtaBinSize - sent;
+      size_t written = client.write(hubNodeOtaBinBuffer + sent, toWrite);
+      if (written == 0) break;
+      sent += written;
+      yield();
+    }
+  });
+#endif
   server.onNotFound(handleNotFound);
 
   const char* headerkeys[] = {"Content-Length"};

@@ -4,6 +4,7 @@
 #include "GLOBAL_STATE.h"
 #include "bms.h"
 #include "wifi_manager.h"
+#include <Update.h>
 
 #if __has_include(<esp_idf_version.h>)
 #include <esp_idf_version.h>
@@ -70,6 +71,43 @@ struct MeshBasicInfoPayload {
   int16_t  temperatures_dC[6]; // degC * 10 (-9990 open, -8880 short)
   char     nodeName[24];
   char     prodDate[12];
+  char     imageKey[32];
+  char     fwVersion[16];
+  char     chipCode[8];
+};
+
+#define MSG_OTA_REQUEST   0x15
+#define MSG_OTA_STATUS    0x26
+
+#define OTA_NODE_ST_ACCEPTED    0
+#define OTA_NODE_ST_CONNECTING  1
+#define OTA_NODE_ST_DOWNLOADING 2
+#define OTA_NODE_ST_VERIFYING   3
+#define OTA_NODE_ST_REBOOTING   4
+#define OTA_NODE_ST_OK          5
+#define OTA_NODE_ST_ERROR       6
+
+struct MeshOtaRequestPayload {
+  uint32_t otaId;
+  char     imageKey[32];
+  char     apSsid[32];
+  char     apPass[32];
+  uint8_t  channel;
+  uint32_t hubIp;
+  uint16_t port;
+  char     path[32];
+  uint32_t fileSize;
+  char     md5[33];
+  char     expectedVersion[16];
+};
+
+struct MeshOtaStatusPayload {
+  uint32_t otaId;
+  uint8_t  state;    // 0=accepted, 1=connecting, 2=downloading, 3=verifying, 4=rebooting, 5=ok, 6=error
+  uint8_t  percent;
+  uint8_t  errorCode;
+  char     versionStr[16];
+  char     errorMsg[32];
 };
 
 struct MeshCells1To16Payload {
@@ -212,6 +250,9 @@ struct HubNodeState {
   uint8_t  fetStatus;
   uint8_t  softwareVersion;
   uint8_t  tempSensorCount;
+  char     imageKey[32];
+  char     fwVersion[16];
+  char     chipCode[8];
 };
 
 #define HUB_HISTORY_CAP 720 // 6 hours @ 30s per node
@@ -238,9 +279,45 @@ inline volatile bool hubAckReceived = false;
 inline uint16_t hubAckWaitReqId = 0;
 inline uint8_t hubAckWaitNodeId = 0;
 inline MeshAckPayload hubAckData;
+
+// Hub-side Node OTA state & progress
+inline bool hubNodeOtaActive = false;
+inline uint8_t hubNodeOtaTargetNode = 0;
+inline uint32_t hubNodeOtaId = 0;
+inline String hubNodeOtaCmdId = "";
+inline String hubNodeOtaStateStr = "idle";
+inline uint8_t hubNodeOtaPercent = 0;
+inline String hubNodeOtaError = "";
+inline String hubNodeOtaVersion = "";
+inline unsigned long hubNodeOtaStartMs = 0;
+inline unsigned long hubNodeOtaLastProgressMs = 0;
+inline unsigned long hubNodeOtaRebootWaitStartMs = 0;
+inline String hubSavedApPassword = "";
+inline String hubTempApPassword = "";
+inline uint8_t* hubNodeOtaBinBuffer = nullptr;
+inline size_t hubNodeOtaBinSize = 0;
+inline char hubNodeOtaBinMd5[33] = {0};
+
+inline volatile bool hubNodeOtaStatusPending = false;
+inline uint8_t hubNodeOtaLastReportedState = 0;
+inline uint8_t hubNodeOtaLastReportedPercent = 0;
+inline uint8_t hubNodeOtaLastReportedError = 0;
+inline char hubNodeOtaLastReportedMsg[32] = {0};
+#else
+inline bool hubNodeOtaActive = false;
+inline uint8_t* hubNodeOtaBinBuffer = nullptr;
+inline size_t hubNodeOtaBinSize = 0;
 #endif
 
-#if defined(FW_ROLE_REPEATER)
+#if defined(FW_ROLE_NODE)
+inline bool nodeOtaInProgress = false;
+inline bool pendingOtaReady = false;
+inline MeshOtaRequestPayload pendingOtaReq;
+inline uint8_t knownHubMac[6] = {0};
+inline bool hasKnownHubMac = false;
+#else
+inline bool nodeOtaInProgress = false;
+#endif
 // ─── Repeater 48-Entry Circular Dedup Cache ───────────────
 #define REPEATER_DEDUP_SIZE 48
 struct SeenPacket {
@@ -539,12 +616,48 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     MeshHeartbeatPayload hb;
     memcpy(&hb, payload, sizeof(hb));
     lastHubHeartbeat = millis();
+    if (srcMac) {
+      memcpy(knownHubMac, srcMac, 6);
+      hasKnownHubMac = true;
+    }
     if (!wifiConnected && hb.wifiChannel >= 1 && hb.wifiChannel <= 13 && hb.wifiChannel != hubChannel) {
       hubChannel = hb.wifiChannel;
     }
     return;
   }
+  if (hdr.msgType == MSG_OTA_REQUEST && hdr.nodeId == nodeId && payloadLen >= sizeof(MeshOtaRequestPayload)) {
+    lastHubHeartbeat = millis();
+    MeshOtaRequestPayload req;
+    memcpy(&req, payload, sizeof(req));
+    if (hasKnownHubMac && srcMac && memcmp(srcMac, knownHubMac, 6) != 0 && hdr.ttl == MESH_MAX_TTL) {
+      Serial.println("[Node-OTA] Rejected: MAC does not match known Hub");
+      return;
+    }
+    if (strncmp(req.imageKey, FW_IMAGE_KEY, sizeof(req.imageKey)) != 0) {
+      Serial.printf("[Node-OTA] Rejected: imageKey mismatch (got '%s', mine '%s')\n", req.imageKey, FW_IMAGE_KEY);
+      MeshOtaStatusPayload st;
+      memset(&st, 0, sizeof(st));
+      st.otaId = req.otaId;
+      st.state = OTA_NODE_ST_ERROR;
+      st.errorCode = 1;
+      strncpy(st.errorMsg, "imageKey mismatch", sizeof(st.errorMsg) - 1);
+      sendMeshPacket(MSG_OTA_STATUS, nodeId, MESH_MAX_TTL, &st, sizeof(st));
+      return;
+    }
+    if (!nodeOtaInProgress && !pendingOtaReady) {
+      pendingOtaReq = req;
+      pendingOtaReady = true;
+      Serial.printf("[Node-OTA] Accepted OTA request id=%u for key=%s\n", req.otaId, req.imageKey);
+      MeshOtaStatusPayload st;
+      memset(&st, 0, sizeof(st));
+      st.otaId = req.otaId;
+      st.state = OTA_NODE_ST_ACCEPTED;
+      sendMeshPacket(MSG_OTA_STATUS, nodeId, MESH_MAX_TTL, &st, sizeof(st));
+    }
+    return;
+  }
   if ((hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM) && hdr.nodeId == nodeId) {
+    if (nodeOtaInProgress) return; // 3.2: Ignore commands during OTA
     lastHubHeartbeat = millis();
     if (!pendingNodeCmdReady) {
       memcpy(pendingNodeCmdBuf, data, (size_t)len);
@@ -560,9 +673,10 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   if (hdr.nodeId < 1 || hdr.nodeId > MESH_MAX_NODES) return;
   uint8_t idx = hdr.nodeId - 1;
 
-  if (hdr.msgType == MSG_BASIC_INFO && payloadLen >= sizeof(MeshBasicInfoPayload) && hubNodes) {
+  if (hdr.msgType == MSG_BASIC_INFO && payloadLen >= 68 && hubNodes) {
     MeshBasicInfoPayload p;
-    memcpy(&p, payload, sizeof(p));
+    memset(&p, 0, sizeof(p));
+    memcpy(&p, payload, min(payloadLen, sizeof(p)));
     HubNodeState& st = hubNodes[idx];
     st.nodeId = hdr.nodeId;
     st.hasData = true;
@@ -592,6 +706,35 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     st.name[sizeof(st.name) - 1] = '\0';
     strncpy(st.prodDate, p.prodDate, sizeof(st.prodDate) - 1);
     st.prodDate[sizeof(st.prodDate) - 1] = '\0';
+    if (payloadLen >= sizeof(MeshBasicInfoPayload)) {
+      strncpy(st.imageKey, p.imageKey, sizeof(st.imageKey) - 1);
+      st.imageKey[sizeof(st.imageKey) - 1] = '\0';
+      strncpy(st.fwVersion, p.fwVersion, sizeof(st.fwVersion) - 1);
+      st.fwVersion[sizeof(st.fwVersion) - 1] = '\0';
+      strncpy(st.chipCode, p.chipCode, sizeof(st.chipCode) - 1);
+      st.chipCode[sizeof(st.chipCode) - 1] = '\0';
+    } else {
+      st.imageKey[0] = '\0';
+      strncpy(st.fwVersion, "unknown", sizeof(st.fwVersion) - 1);
+      st.fwVersion[sizeof(st.fwVersion) - 1] = '\0';
+      st.chipCode[0] = '\0';
+    }
+    return;
+  }
+
+  if (hdr.msgType == MSG_OTA_STATUS && payloadLen >= sizeof(MeshOtaStatusPayload)) {
+    MeshOtaStatusPayload st;
+    memcpy(&st, payload, sizeof(st));
+    if (hubNodeOtaActive && st.otaId == hubNodeOtaId && hdr.nodeId == hubNodeOtaTargetNode) {
+      hubNodeOtaLastProgressMs = millis();
+      hubNodeOtaPercent = st.percent;
+      hubNodeOtaLastReportedState = st.state;
+      hubNodeOtaLastReportedPercent = st.percent;
+      hubNodeOtaLastReportedError = st.errorCode;
+      strncpy(hubNodeOtaLastReportedMsg, st.errorMsg, sizeof(hubNodeOtaLastReportedMsg) - 1);
+      hubNodeOtaLastReportedMsg[sizeof(hubNodeOtaLastReportedMsg) - 1] = '\0';
+      hubNodeOtaStatusPending = true;
+    }
     return;
   }
 
@@ -785,6 +928,13 @@ inline void meshBroadcastTelemetry() {
     xSemaphoreGive(bmsDataMutex);
   }
 
+  strncpy(info.imageKey, FW_IMAGE_KEY, sizeof(info.imageKey) - 1);
+  info.imageKey[sizeof(info.imageKey) - 1] = '\0';
+  strncpy(info.fwVersion, FW_VERSION, sizeof(info.fwVersion) - 1);
+  info.fwVersion[sizeof(info.fwVersion) - 1] = '\0';
+  strncpy(info.chipCode, FW_BOARD_CODE, sizeof(info.chipCode) - 1);
+  info.chipCode[sizeof(info.chipCode) - 1] = '\0';
+
   sendMeshPacket(MSG_BASIC_INFO, nodeId, MESH_MAX_TTL, &info, sizeof(info));
 
   if (bmsConnected && cellCnt > 0) {
@@ -810,9 +960,257 @@ inline void meshBroadcastTelemetry() {
   }
 }
 
+// ─── Node: Stream OTA Update from Hub SoftAP ──────────────
+inline void processNodeOta() {
+  if (!pendingOtaReady) return;
+  pendingOtaReady = false;
+  nodeOtaInProgress = true;
+
+  MeshOtaRequestPayload req = pendingOtaReq;
+
+  auto sendStatus = [&](uint8_t state, uint8_t pct, uint8_t errCode, const char* msg) {
+    MeshOtaStatusPayload st;
+    memset(&st, 0, sizeof(st));
+    st.otaId = req.otaId;
+    st.state = state;
+    st.percent = pct;
+    st.errorCode = errCode;
+    strncpy(st.versionStr, req.expectedVersion, sizeof(st.versionStr) - 1);
+    strncpy(st.errorMsg, msg, sizeof(st.errorMsg) - 1);
+    sendMeshPacket(MSG_OTA_STATUS, nodeId, MESH_MAX_TTL, &st, sizeof(st));
+  };
+
+  Serial.printf("[Node-OTA] Connecting to Hub SoftAP: SSID='%s' ch=%d...\n", req.apSsid, req.channel);
+  sendStatus(OTA_NODE_ST_CONNECTING, 0, 0, "");
+
+  WiFi.disconnect(false);
+  delay(120);
+  WiFi.begin(req.apSsid, req.apPass, req.channel);
+
+  unsigned long startConn = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - startConn) < 20000UL) {
+    delay(150);
+    yield();
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[Node-OTA] Failed to connect to Hub SoftAP");
+    sendStatus(OTA_NODE_ST_ERROR, 0, 2, "WiFi AP connect timeout");
+    nodeOtaInProgress = false;
+    WiFi.disconnect(false);
+    return;
+  }
+
+  IPAddress hubIp(req.hubIp);
+  Serial.printf("[Node-OTA] Connected! My IP=%s. Connecting to Hub %s:%d...\n",
+                WiFi.localIP().toString().c_str(), hubIp.toString().c_str(), req.port);
+
+  WiFiClient client;
+  client.setTimeout(10);
+  if (!client.connect(hubIp, req.port)) {
+    Serial.println("[Node-OTA] Failed to connect to Hub HTTP server");
+    sendStatus(OTA_NODE_ST_ERROR, 0, 3, "HTTP connect failed");
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  client.printf("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                req.path, hubIp.toString().c_str());
+
+  unsigned long startHttp = millis();
+  while (!client.available() && client.connected() && (millis() - startHttp) < 10000UL) {
+    delay(50);
+    yield();
+  }
+
+  String statusLine = client.readStringUntil('\n');
+  statusLine.trim();
+  if (!statusLine.startsWith("HTTP/1.1 200") && !statusLine.startsWith("HTTP/1.0 200")) {
+    Serial.printf("[Node-OTA] Bad HTTP status: %s\n", statusLine.c_str());
+    sendStatus(OTA_NODE_ST_ERROR, 0, 4, "HTTP status not 200");
+    client.stop();
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  size_t contentLength = 0;
+  while (client.connected() && (millis() - startHttp) < 15000UL) {
+    String line = client.readStringUntil('\n');
+    line.trim();
+    if (line.startsWith("Content-Length:") || line.startsWith("content-length:")) {
+      contentLength = (size_t)line.substring(15).toInt();
+    }
+    if (line.length() == 0) break;
+  }
+
+  size_t expectedSize = req.fileSize > 0 ? req.fileSize : contentLength;
+  if (expectedSize == 0 || expectedSize > ESP.getFreeSketchSpace()) {
+    Serial.printf("[Node-OTA] Invalid size: %u (free sketch space: %u)\n",
+                  expectedSize, ESP.getFreeSketchSpace());
+    sendStatus(OTA_NODE_ST_ERROR, 0, 5, "Size exceeds partition");
+    client.stop();
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  // Read first block (512 bytes) to verify image header & chip ID before touching flash
+  uint8_t firstBuf[512];
+  size_t firstRead = 0;
+  unsigned long startFirst = millis();
+  while (firstRead < sizeof(firstBuf) && (firstRead < expectedSize) && (millis() - startFirst < 8000UL)) {
+    if (client.available()) {
+      int r = client.read(firstBuf + firstRead, sizeof(firstBuf) - firstRead);
+      if (r > 0) firstRead += r;
+    } else {
+      delay(10);
+      yield();
+    }
+  }
+
+  if (firstRead < 16) {
+    sendStatus(OTA_NODE_ST_ERROR, 0, 6, "Truncated image header");
+    client.stop();
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  // 1. Magic check: byte 0 == 0xE9
+  if (firstBuf[0] != 0xE9) {
+    Serial.printf("[Node-OTA] Invalid magic byte: 0x%02X (expected 0xE9)\n", firstBuf[0]);
+    sendStatus(OTA_NODE_ST_ERROR, 0, 7, "Invalid magic byte");
+    client.stop();
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  // 2. Chip ID check: bytes 12..13
+  uint16_t chipId = (uint16_t)firstBuf[12] | ((uint16_t)firstBuf[13] << 8);
+#if defined(BOARD_C3)
+  const uint16_t expectedChipId = 0x0005; // ESP32-C3
+#else
+  const uint16_t expectedChipId = 0x0009; // ESP32-S3
+#endif
+
+  if (chipId != expectedChipId) {
+    Serial.printf("[Node-OTA] Chip ID mismatch: 0x%04X (expected 0x%04X)\n", chipId, expectedChipId);
+    sendStatus(OTA_NODE_ST_ERROR, 0, 8, "Chip ID mismatch");
+    client.stop();
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  // Start Update
+  if (!Update.begin(expectedSize, U_FLASH)) {
+    Serial.printf("[Node-OTA] Update.begin failed: %s\n", Update.errorString());
+    sendStatus(OTA_NODE_ST_ERROR, 0, 9, Update.errorString());
+    client.stop();
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  if (strlen(req.md5) == 32) {
+    Update.setMD5(req.md5);
+  }
+
+  if (Update.write(firstBuf, firstRead) != firstRead) {
+    Update.abort();
+    sendStatus(OTA_NODE_ST_ERROR, 0, 10, "First block write failed");
+    client.stop();
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  size_t totalWritten = firstRead;
+  uint8_t chunk[512];
+  uint8_t lastPct = 0;
+  unsigned long lastDataMs = millis();
+
+  sendStatus(OTA_NODE_ST_DOWNLOADING, (uint8_t)((totalWritten * 100) / expectedSize), 0, "");
+
+  while (totalWritten < expectedSize && (millis() - lastDataMs < 25000UL)) {
+    if (client.available()) {
+      size_t toRead = sizeof(chunk);
+      if (expectedSize - totalWritten < toRead) toRead = expectedSize - totalWritten;
+      int r = client.read(chunk, toRead);
+      if (r > 0) {
+        if (Update.write(chunk, r) != (size_t)r) {
+          Serial.println("[Node-OTA] Flash write error!");
+          Update.abort();
+          sendStatus(OTA_NODE_ST_ERROR, 0, 11, "Flash write failed");
+          client.stop();
+          WiFi.disconnect(false);
+          nodeOtaInProgress = false;
+          return;
+        }
+        totalWritten += r;
+        lastDataMs = millis();
+
+        uint8_t pct = (uint8_t)((totalWritten * 100) / expectedSize);
+        if (pct >= lastPct + 10 || pct == 100) {
+          lastPct = pct;
+          sendStatus(OTA_NODE_ST_DOWNLOADING, pct, 0, "");
+          Serial.printf("[Node-OTA] Progress: %u%%\n", pct);
+        }
+      }
+    } else if (!client.connected()) {
+      break;
+    } else {
+      delay(5);
+      yield();
+    }
+  }
+
+  client.stop();
+
+  if (totalWritten != expectedSize) {
+    Serial.printf("[Node-OTA] Incomplete write: %u / %u bytes\n", totalWritten, expectedSize);
+    Update.abort();
+    sendStatus(OTA_NODE_ST_ERROR, 0, 12, "Incomplete download");
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  sendStatus(OTA_NODE_ST_VERIFYING, 100, 0, "");
+  Serial.println("[Node-OTA] Verifying MD5 & partition...");
+
+  if (!Update.end(true)) {
+    Serial.printf("[Node-OTA] Update.end failed: %s\n", Update.errorString());
+    sendStatus(OTA_NODE_ST_ERROR, 100, 13, Update.errorString());
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  if (!Update.isFinished()) {
+    Serial.println("[Node-OTA] Update not finished!");
+    sendStatus(OTA_NODE_ST_ERROR, 100, 14, "Update not finished");
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    return;
+  }
+
+  Serial.println("[Node-OTA] Update SUCCESS! Notifying Hub and rebooting...");
+  sendStatus(OTA_NODE_ST_REBOOTING, 100, 0, "");
+  delay(300);
+
+  WiFi.disconnect(false);
+  delay(100);
+
+  ESP.restart();
+}
+
 // ─── Node: Process Remote MOSFET & EEPROM Commands ────────
 inline void processPendingNodeCommand() {
-  if (!pendingNodeCmdReady) return;
+  if (nodeOtaInProgress || !pendingNodeCmdReady) return;
 
   uint8_t localBuf[250];
   size_t len = pendingNodeCmdLen;
@@ -1032,6 +1430,13 @@ inline bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs
   outStatus = 255;
   return false;
 }
+
+inline bool sendMeshOtaRequest(uint8_t targetNode, const MeshOtaRequestPayload& req) {
+  if (!meshInitialized || meshRadioScanLocked) return false;
+  if (targetNode < 1 || targetNode > MESH_MAX_NODES) return false;
+  uint16_t reqId = nextPacketId();
+  return sendMeshPacket(MSG_OTA_REQUEST, targetNode, MESH_MAX_TTL, &req, sizeof(req), reqId);
+}
 #endif
 
 // ─── BOOT Button & Auto-Sleep Controller ──────────────────
@@ -1112,6 +1517,7 @@ inline void handleMesh() {
   }
   return;
 #elif defined(FW_ROLE_NODE)
+  processNodeOta();
   processPendingNodeCommand();
   return;
 #elif defined(FW_ROLE_HUB)
