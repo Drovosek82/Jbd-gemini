@@ -873,6 +873,7 @@ inline bool mqttConnected = false;
 inline String mqttHost = "";
 inline uint16_t mqttPort = 8883;
 inline String mqttUser = "";
+inline String mqttPass = "";
 inline String mqttPrefix = "";
 inline bool mqttAllowMosfet = false;
 inline bool mqttAllowOta = false;
