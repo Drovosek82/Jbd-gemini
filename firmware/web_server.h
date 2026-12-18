@@ -38,6 +38,279 @@ inline String sanitizeJsonString(const String& input) {
   return output;
 }
 
+inline String jsonErr(const char* msg) {
+  StaticJsonDocument<256> doc;
+  doc["error"] = msg ? msg : "";
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+inline String jsonErr(const String& msg) {
+  return jsonErr(msg.c_str());
+}
+
+// ─── handleApiInfo — GET /api/info ────────────────────────
+inline void handleApiInfo() {
+  markWebActivity();
+  sendCorsHeaders();
+
+  StaticJsonDocument<512> doc;
+  doc["role"] = deviceRole;
+  doc["roleCode"] = FW_ROLE_CODE;
+#if defined(FW_ROLE_HUB)
+  doc["roleName"] = STR_ROLE_NAME_HUB;
+#elif defined(FW_ROLE_REPEATER)
+  doc["roleName"] = STR_ROLE_NAME_REPEATER;
+#else
+  doc["roleName"] = STR_ROLE_NAME_NODE;
+#endif
+  doc["lang"] = STR_LANG_CODE;
+  doc["board"] = FW_BOARD_CODE;
+  doc["version"] = FW_VERSION;
+  doc["imageKey"] = FW_IMAGE_KEY;
+  doc["channel"] = hubChannel;
+  doc["nodeId"] = nodeId;
+  doc["nodeName"] = sanitizeJsonString(nodeName);
+#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
+  doc["hubAllowed"] = true;
+#else
+  doc["hubAllowed"] = false;
+#endif
+  doc["hwDisplaySupported"] = hwDisplaySupported();
+  doc["displayEnabled"] = displayConfig.enabled;
+  doc["displayActive"] = displayActive;
+  doc["displayDetected"] = displayDetected;
+  doc["displaySafeDisabled"] = displaySafeDisabled;
+  if (displaySafeDisabled) {
+    doc["displaySafeWarning"] = STR_DISPLAY_SAFE_WARN;
+  }
+  doc["wifiConnected"] = wifiConnected;
+  doc["wifiIp"] = wifiConnected ? localIP.toString() : "";
+  doc["apSsid"] = getRoleAPName();
+
+  String res;
+  serializeJson(doc, res);
+  server.send(200, "application/json", res);
+}
+
+// ─── handleApiDisplay — GET/POST /api/display ─────────────
+inline void handleApiDisplay() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+
+  if (server.method() == HTTP_GET) {
+    StaticJsonDocument<512> doc;
+    doc["hwSupported"] = hwDisplaySupported();
+    doc["board"] = FW_BOARD_CODE;
+    doc["enabled"] = displayConfig.enabled;
+    doc["active"] = displayActive;
+    doc["detected"] = displayDetected;
+    doc["safeDisabled"] = displaySafeDisabled;
+    doc["safeWarn"] = displayConfig.safeWarn;
+    if (displaySafeDisabled) {
+      doc["safeWarningText"] = STR_DISPLAY_SAFE_WARN;
+    }
+    doc["sclk"] = displayConfig.sclk;
+    doc["mosi"] = displayConfig.mosi;
+    doc["miso"] = displayConfig.miso;
+    doc["dc"]   = displayConfig.dc;
+    doc["cs"]   = displayConfig.cs;
+    doc["rst"]  = displayConfig.rst;
+    doc["bl"]   = displayConfig.bl;
+    doc["rot"]  = displayConfig.rot;
+    doc["inv"]  = displayConfig.invert;
+    String res;
+    serializeJson(doc, res);
+    server.send(200, "application/json", res);
+    return;
+  }
+
+  if (!hwDisplaySupported()) {
+    server.send(400, "application/json", jsonErr(STR_ERR_DISPLAY_NOT_SUPP));
+    return;
+  }
+
+  if (!server.hasArg("plain")) {
+    server.send(400, "application/json", jsonErr(STR_ERR_MISSING_BODY));
+    return;
+  }
+
+  StaticJsonDocument<512> doc;
+  if (deserializeJson(doc, server.arg("plain"))) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+
+  DisplayConfig newCfg = displayConfig;
+  if (doc.containsKey("enabled")) newCfg.enabled = doc["enabled"].as<bool>();
+  if (doc.containsKey("sclk"))    newCfg.sclk    = (int8_t)doc["sclk"].as<int>();
+  if (doc.containsKey("mosi"))    newCfg.mosi    = (int8_t)doc["mosi"].as<int>();
+  if (doc.containsKey("miso"))    newCfg.miso    = (int8_t)doc["miso"].as<int>();
+  if (doc.containsKey("dc"))      newCfg.dc      = (int8_t)doc["dc"].as<int>();
+  if (doc.containsKey("cs"))      newCfg.cs      = (int8_t)doc["cs"].as<int>();
+  if (doc.containsKey("rst"))     newCfg.rst     = (int8_t)doc["rst"].as<int>();
+  if (doc.containsKey("bl"))      newCfg.bl      = (int8_t)doc["bl"].as<int>();
+  if (doc.containsKey("rot"))     newCfg.rot     = (uint8_t)(doc["rot"].as<int>() & 0x03);
+  if (doc.containsKey("inv"))     newCfg.invert  = doc["inv"].as<bool>();
+
+  String valErr;
+  if (!validateDisplayPins(newCfg, valErr)) {
+    server.send(400, "application/json", jsonErr(valErr));
+    return;
+  }
+
+  if (!saveDisplayConfig(newCfg)) {
+    server.send(500, "application/json", "{\"error\":\"Failed to save display config\"}");
+    return;
+  }
+
+  shouldRestart = true;
+  server.send(200, "application/json", "{\"status\":\"ok\",\"restarting\":true}");
+}
+
+// ─── handleApiEspnow — GET /api/espnow ────────────────────
+inline void handleApiEspnow() {
+  markWebActivity();
+  sendCorsHeaders();
+
+  DynamicJsonDocument doc(4096);
+  doc["channel"] = hubChannel;
+  doc["active"] = meshInitialized;
+  doc["scanning"] = espnowScanActive;
+  doc["scanMode"] = espnowScanActive ? (espnowScanChannelsMode ? "channels" : "listen") : "idle";
+  doc["scanChannel"] = espnowScanActive ? espnowScanCurrentCh : hubChannel;
+
+  int pct = 0;
+  unsigned long now = millis();
+  if (espnowScanActive) {
+    if (espnowScanChannelsMode) {
+      pct = (int)((espnowScanCurrentCh * 100) / 13);
+    } else {
+      pct = (int)min(100UL, ((now - espnowScanStartMs) * 100UL) / ESPNOW_LISTEN_MS);
+    }
+  }
+  doc["scanProgressPct"] = pct;
+
+  int onlineCnt = 0;
+#if defined(FW_ROLE_HUB)
+  if (hubNodes != nullptr) {
+    for (int i = 0; i < MESH_MAX_NODES; i++) {
+      if (isHubNodeOnline(i)) onlineCnt++;
+    }
+  }
+#elif defined(FW_ROLE_NODE)
+  onlineCnt = (lastHubHeartbeat > 0 && (now - lastHubHeartbeat) <= NODE_HUB_LOST_MS) ? 1 : 0;
+#endif
+  doc["onlineCount"] = onlineCnt;
+  doc["totalHeard"] = (uint32_t)espnowHeardTotal;
+
+  JsonArray peersArr = doc.createNestedArray("peers");
+  JsonArray guideArr = doc.createNestedArray("guidance");
+
+  uint8_t firstMacForNode[MESH_MAX_NODES + 1][6];
+  bool seenNodeMac[MESH_MAX_NODES + 1];
+  memset(seenNodeMac, 0, sizeof(seenNodeMac));
+
+  for (int i = 0; i < MESH_DISCOVERY_MAX; i++) {
+    const MeshDiscoveredPeer& p = discoveredPeers[i];
+    if (!p.used) continue;
+
+    unsigned long ageSec = (now - p.lastSeenMs) / 1000UL;
+    char macStr[20];
+    formatMacAddress(p.mac, macStr, sizeof(macStr));
+
+    const char* roleLbl =
+      (p.roleGuess == ROLE_WIFI_HUB)  ? STR_ESPNOW_ROLE_HUB :
+      (p.roleGuess == ROLE_BMS_NODE)  ? STR_ESPNOW_ROLE_NODE :
+      (p.roleGuess == ROLE_REPEATER)  ? STR_ESPNOW_ROLE_REPEATER : STR_ESPNOW_ROLE_UNKNOWN;
+
+    const char* statusStr = "unknown";
+    if (p.roleGuess == ROLE_REPEATER) {
+      statusStr = (ageSec <= 60) ? "online" : "known_offline";
+    } else if (p.roleGuess == ROLE_WIFI_HUB) {
+      statusStr = (ageSec <= (NODE_HUB_LOST_MS / 1000UL)) ? "online" : "known_offline";
+    } else if (p.nodeId >= 1 && p.nodeId <= MESH_MAX_NODES) {
+#if defined(FW_ROLE_HUB)
+      if (hubNodes != nullptr) {
+        const HubNodeState& st = hubNodes[p.nodeId - 1];
+        if (st.hasData) {
+          bool sameMac = (!st.hasMac || memcmp(st.mac, p.mac, 6) == 0);
+          if (sameMac) {
+            statusStr = isHubNodeOnline(p.nodeId - 1) ? "online" : "known_offline";
+          } else {
+            statusStr = "unknown";
+          }
+        }
+      }
+#else
+      statusStr = (ageSec <= 45) ? "online" : "known_offline";
+#endif
+    }
+
+    JsonObject jo = peersArr.createNestedObject();
+    jo["mac"] = macStr;
+    jo["nodeId"] = p.nodeId;
+    jo["role"] = p.roleGuess;
+    jo["roleName"] = roleLbl;
+    jo["channel"] = p.channel;
+    jo["lastSeenSec"] = ageSec;
+    jo["status"] = statusStr;
+
+    if (p.channel != hubChannel && ageSec <= 180) {
+      char gBuf[192];
+      snprintf(gBuf, sizeof(gBuf), STR_ESPNOW_CH_GUIDE_FMT,
+               (int)p.nodeId, (int)p.channel, (int)hubChannel, (int)hubChannel);
+      guideArr.add(String(gBuf));
+    }
+
+    if (p.roleGuess == ROLE_BMS_NODE && p.nodeId >= 1 && p.nodeId <= MESH_MAX_NODES && ageSec <= 60) {
+      if (!seenNodeMac[p.nodeId]) {
+        seenNodeMac[p.nodeId] = true;
+        memcpy(firstMacForNode[p.nodeId], p.mac, 6);
+      } else if (memcmp(firstMacForNode[p.nodeId], p.mac, 6) != 0) {
+        char dupBuf[160];
+        snprintf(dupBuf, sizeof(dupBuf), STR_ESPNOW_DUP_ID_FMT, (int)p.nodeId, macStr);
+        guideArr.add(String(dupBuf));
+      }
+    }
+  }
+
+  String res;
+  serializeJson(doc, res);
+  server.send(200, "application/json", res);
+}
+
+// ─── handleApiEspnowScan — POST /api/espnow/scan ──────────
+inline void handleApiEspnowScan() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+
+  String mode = server.hasArg("mode") ? server.arg("mode") : "";
+  if (mode.length() == 0 && server.hasArg("plain")) {
+    StaticJsonDocument<128> doc;
+    if (!deserializeJson(doc, server.arg("plain"))) {
+      mode = doc["mode"] | "";
+    }
+  }
+  mode.trim();
+  if (mode.length() == 0) mode = "listen";
+
+  if (mode != "listen" && mode != "channels") {
+    server.send(400, "application/json", jsonErr(STR_ESPNOW_SCAN_BAD_MODE));
+    return;
+  }
+
+  if (!startEspnowScan(mode == "channels")) {
+    server.send(409, "application/json", jsonErr(STR_ESPNOW_SCAN_BUSY));
+    return;
+  }
+
+  server.send(200, "application/json", "{\"status\":\"ok\",\"mode\":\"" + mode + "\"}");
+}
+
 // ─── handleApiNodes — GET /api/nodes ──────────────────────
 inline void handleApiNodes() {
   markWebActivity();
@@ -45,82 +318,59 @@ inline void handleApiNodes() {
 
   DynamicJsonDocument doc(4096);
   doc["role"] = deviceRole;
+  doc["lang"] = STR_LANG_CODE;
   doc["channel"] = hubChannel;
   doc["selectedNode"] = (deviceRole == ROLE_WIFI_HUB) ? selectedHubNode : nodeId;
   doc["mqttConnected"] = mqttConnected;
   doc["fwVersion"] = FW_VERSION;
 
-  if (deviceRole == ROLE_REPEATER) {
-    doc["relayedCount"] = repeaterRelayedCount;
-    doc["dedupCount"] = repeaterDedupCount;
-    doc["totalPower"] = 0.0;
-    doc["totalCapacityAh"] = 0.0;
-    doc["remainingCapacityAh"] = 0.0;
-    doc["onlineCount"] = 0;
-    doc.createNestedArray("nodes");
-    String res;
-    serializeJson(doc, res);
-    server.send(200, "application/json", res);
-    return;
-  }
-
+#if defined(FW_ROLE_REPEATER)
+  doc["relayedCount"] = repeaterRelayedCount;
+  doc["dedupCount"] = repeaterDedupCount;
+  doc["totalPower"] = 0.0;
+  doc["totalCapacityAh"] = 0.0;
+  doc["remainingCapacityAh"] = 0.0;
+  doc["onlineCount"] = 0;
+  doc.createNestedArray("nodes");
+  String res;
+  serializeJson(doc, res);
+  server.send(200, "application/json", res);
+  return;
+#elif defined(FW_ROLE_HUB)
   float totalPower = 0.0f;
   float totalCap = 0.0f;
   float remCap = 0.0f;
   int onlineCnt = 0;
   JsonArray arr = doc.createNestedArray("nodes");
 
-  if (deviceRole == ROLE_WIFI_HUB) {
-    if (hubNodes != nullptr) {
-      unsigned long now = millis();
-      for (int i = 0; i < MESH_MAX_NODES; i++) {
-        HubNodeState& st = hubNodes[i];
-        st.name[sizeof(st.name) - 1] = '\0';
-        bool online = isHubNodeOnline(i);
-        float pwr = st.totalVoltage * st.current;
-        if (online) {
-          onlineCnt++;
-          if (st.bmsConnected) {
-            totalPower += pwr;
-            totalCap += st.capacityTotal;
-            remCap += st.capacityRemaining;
-          }
+  if (hubNodes != nullptr) {
+    unsigned long now = millis();
+    for (int i = 0; i < MESH_MAX_NODES; i++) {
+      HubNodeState& st = hubNodes[i];
+      st.name[sizeof(st.name) - 1] = '\0';
+      bool online = isHubNodeOnline(i);
+      float pwr = st.totalVoltage * st.current;
+      if (online) {
+        onlineCnt++;
+        if (st.bmsConnected) {
+          totalPower += pwr;
+          totalCap += st.capacityTotal;
+          remCap += st.capacityRemaining;
         }
-
-        JsonObject o = arr.createNestedObject();
-        o["id"] = i + 1;
-        o["name"] = sanitizeJsonString(String(st.name));
-        o["online"] = online;
-        o["bmsConnected"] = online && st.bmsConnected;
-        o["lastSeenSec"] = st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL;
-        o["voltage"] = st.totalVoltage;
-        o["current"] = st.current;
-        o["soc"] = st.soc;
-        o["power"] = pwr;
-        o["capacityRemaining"] = st.capacityRemaining;
-        o["capacityTotal"] = st.capacityTotal;
       }
-    }
-  } else {
-    // ROLE_BMS_NODE single-node view
-    JsonObject o = arr.createNestedObject();
-    o["id"] = nodeId;
-    o["name"] = sanitizeJsonString(nodeName.length() > 0 ? nodeName : BMS_NAME);
-    o["online"] = true;
-    o["bmsConnected"] = bmsConnected;
-    o["lastSeenSec"] = 0;
-    o["voltage"] = bmsConnected ? bmsData.totalVoltage : 0.0f;
-    o["current"] = bmsConnected ? bmsData.current : 0.0f;
-    o["soc"] = bmsConnected ? bmsData.soc : 0;
-    o["power"] = bmsConnected ? (bmsData.totalVoltage * bmsData.current) : 0.0f;
-    o["capacityRemaining"] = bmsConnected ? bmsData.capacityRemaining : 0.0f;
-    o["capacityTotal"] = bmsConnected ? bmsData.capacityTotal : 0.0f;
 
-    onlineCnt = 1;
-    if (bmsConnected) {
-      totalPower = bmsData.totalVoltage * bmsData.current;
-      totalCap = bmsData.capacityTotal;
-      remCap = bmsData.capacityRemaining;
+      JsonObject o = arr.createNestedObject();
+      o["id"] = i + 1;
+      o["name"] = sanitizeJsonString(String(st.name));
+      o["online"] = online;
+      o["bmsConnected"] = online && st.bmsConnected;
+      o["lastSeenSec"] = st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL;
+      o["voltage"] = st.totalVoltage;
+      o["current"] = st.current;
+      o["soc"] = st.soc;
+      o["power"] = pwr;
+      o["capacityRemaining"] = st.capacityRemaining;
+      o["capacityTotal"] = st.capacityTotal;
     }
   }
 
@@ -132,6 +382,30 @@ inline void handleApiNodes() {
   String response;
   serializeJson(doc, response);
   server.send(200, "application/json", response);
+#else
+  JsonArray arr = doc.createNestedArray("nodes");
+  JsonObject o = arr.createNestedObject();
+  o["id"] = nodeId;
+  o["name"] = sanitizeJsonString(nodeName.length() > 0 ? nodeName : BMS_NAME);
+  o["online"] = true;
+  o["bmsConnected"] = bmsConnected;
+  o["lastSeenSec"] = 0;
+  o["voltage"] = bmsConnected ? bmsData.totalVoltage : 0.0f;
+  o["current"] = bmsConnected ? bmsData.current : 0.0f;
+  o["soc"] = bmsConnected ? bmsData.soc : 0;
+  o["power"] = bmsConnected ? (bmsData.totalVoltage * bmsData.current) : 0.0f;
+  o["capacityRemaining"] = bmsConnected ? bmsData.capacityRemaining : 0.0f;
+  o["capacityTotal"] = bmsConnected ? bmsData.capacityTotal : 0.0f;
+
+  doc["totalPower"] = bmsConnected ? (bmsData.totalVoltage * bmsData.current) : 0.0f;
+  doc["totalCapacityAh"] = bmsConnected ? bmsData.capacityTotal : 0.0f;
+  doc["remainingCapacityAh"] = bmsConnected ? bmsData.capacityRemaining : 0.0f;
+  doc["onlineCount"] = 1;
+
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+#endif
 }
 
 // ─── handleData — GET /data?node=X ────────────────────────
@@ -141,32 +415,125 @@ inline void handleData() {
 
   StaticJsonDocument<4096> doc;
   doc["role"] = deviceRole;
+  doc["lang"] = STR_LANG_CODE;
   doc["channel"] = hubChannel;
   doc["mqttConnected"] = mqttConnected;
   doc["mqttEnabled"] = mqttEnabled;
   doc["fwVersion"] = FW_VERSION;
   doc["wifiConnected"] = wifiConnected;
   doc["wifiInfo"] = wifiConnected ? localIP.toString() : "";
+  doc["hwDisplaySupported"] = hwDisplaySupported();
+  doc["displayEnabled"] = displayConfig.enabled;
   doc["displayActive"] = displayActive;
   doc["displayDetected"] = displayDetected;
+  doc["displaySafeDisabled"] = displaySafeDisabled;
+  if (displaySafeDisabled) {
+    doc["displaySafeWarning"] = STR_DISPLAY_SAFE_WARN;
+  }
 
-  if (deviceRole == ROLE_WIFI_HUB) {
-    int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
-    if (n < 1 || n > MESH_MAX_NODES) n = 1;
-    selectedHubNode = (uint8_t)n;
+#if defined(FW_ROLE_HUB)
+  int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
+  if (n < 1 || n > MESH_MAX_NODES) n = 1;
+  selectedHubNode = (uint8_t)n;
 
-    if (hubNodes == nullptr) {
-      doc["nodeId"] = n;
-      doc["nodeName"] = "Node-" + String(n);
-      doc["nodeOnline"] = false;
-      doc["lastSeenSec"] = 999999UL;
-      doc["bmsConnected"] = false;
-      doc["bmsInfo"] = "";
-      doc["voltage"] = 0.0f;
-      doc["current"] = 0.0f;
+  if (hubNodes == nullptr) {
+    doc["nodeId"] = n;
+    doc["nodeName"] = "Node-" + String(n);
+    doc["nodeOnline"] = false;
+    doc["lastSeenSec"] = 999999UL;
+    doc["bmsConnected"] = false;
+    doc["bmsInfo"] = "";
+    doc["voltage"] = 0.0f;
+    doc["current"] = 0.0f;
+    doc["soc"] = 0;
+    doc["capacity"] = 0.0f;
+    doc["totalCapacity"] = 0.0f;
+    doc["cellCount"] = 0;
+    doc["fetStatus"] = 0;
+    doc["cycleCount"] = 0;
+    doc["tempSensorCount"] = 0;
+    doc["balanceStatus"] = 0;
+    doc["balanceStatusHigh"] = 0;
+    doc["protectionStatus"] = 0;
+    doc["protectionDecoded"] = "NODE OFFLINE";
+    doc["softwareVersion"] = "0";
+    doc["productionDate"] = "";
+  } else {
+    HubNodeState& st = hubNodes[n - 1];
+    st.name[sizeof(st.name) - 1] = '\0';
+    st.prodDate[sizeof(st.prodDate) - 1] = '\0';
+    bool nodeOnline = isHubNodeOnline(n - 1);
+    bool bmsOk = nodeOnline && st.bmsConnected;
+
+    doc["nodeId"] = n;
+    doc["nodeName"] = sanitizeJsonString(String(st.name));
+    doc["nodeOnline"] = nodeOnline;
+    doc["lastSeenSec"] = st.hasData ? (unsigned long)((millis() - st.lastSeenMs) / 1000UL) : 999999UL;
+    doc["bmsConnected"] = bmsOk;
+    doc["bmsInfo"] = bmsOk ? sanitizeJsonString(String(st.name)) : (nodeOnline ? String("Node offline BMS") : String(""));
+
+    doc["voltage"] = bmsOk ? st.totalVoltage : 0.0f;
+    doc["current"] = bmsOk ? st.current : 0.0f;
+    doc["soc"] = bmsOk ? st.soc : 0;
+    doc["capacity"] = bmsOk ? st.capacityRemaining : 0.0f;
+    doc["totalCapacity"] = bmsOk ? st.capacityTotal : 0.0f;
+    doc["cellCount"] = bmsOk ? st.cellCount : 0;
+    doc["fetStatus"] = bmsOk ? st.fetStatus : 0;
+    doc["cycleCount"] = bmsOk ? st.cycleCount : 0;
+    doc["tempSensorCount"] = bmsOk ? st.tempSensorCount : 0;
+    doc["balanceStatus"] = bmsOk ? st.balanceStatus : 0;
+    doc["balanceStatusHigh"] = bmsOk ? st.balanceStatusHigh : 0;
+    doc["protectionStatus"] = bmsOk ? st.protectionStatus : 0;
+    doc["protectionDecoded"] = bmsOk ? sanitizeJsonString(decodeProtectionState(st.protectionStatus))
+                                     : (nodeOnline ? String("BMS DISCONNECTED") : String("NODE OFFLINE"));
+    doc["softwareVersion"] = String(st.softwareVersion);
+    doc["productionDate"] = sanitizeJsonString(String(st.prodDate));
+
+    if (bmsOk && st.tempSensorCount > 0) {
+      JsonArray temps = doc.createNestedArray("temperatures");
+      for (uint8_t i = 0; i < st.tempSensorCount && i < 6; i++) temps.add(st.temperatures[i]);
+    }
+    if (bmsOk && st.cellCount > 0) {
+      JsonArray cells = doc.createNestedArray("cellVoltages");
+      for (uint8_t i = 0; i < st.cellCount && i < 24; i++) cells.add(st.cellVoltages[i]);
+    }
+  }
+#elif defined(FW_ROLE_REPEATER)
+  doc["nodeId"] = 0;
+  doc["nodeName"] = "Repeater";
+  doc["bmsConnected"] = false;
+  doc["bmsInfo"] = "ESP-NOW Repeater";
+  doc["relayedCount"] = repeaterRelayedCount;
+  doc["dedupCount"] = repeaterDedupCount;
+  doc["voltage"] = 0.0;
+  doc["current"] = 0.0;
+  doc["soc"] = 0;
+  doc["capacity"] = 0.0;
+  doc["totalCapacity"] = 0.0;
+  doc["cellCount"] = 0;
+  doc["fetStatus"] = 0;
+  doc["cycleCount"] = 0;
+  doc["tempSensorCount"] = 0;
+  doc["protectionStatus"] = 0;
+  doc["protectionDecoded"] = "REPEATER MODE";
+#else
+  doc["nodeId"] = nodeId;
+  doc["nodeName"] = sanitizeJsonString(nodeName);
+  doc["bmsMac"] = sanitizeJsonString(BMS_MAC);
+  doc["bmsSavedName"] = sanitizeJsonString(BMS_NAME);
+  doc["autoPolling"] = autoPolling;
+  doc["hubOnline"] = (lastHubHeartbeat > 0) && ((millis() - lastHubHeartbeat) <= NODE_HUB_LOST_MS);
+
+  if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    doc["bmsConnected"] = bmsConnected;
+    doc["bmsInfo"] = bmsConnected ? sanitizeJsonString(BMS_NAME) : "";
+
+    if (!bmsConnected) {
+      doc["voltage"] = 0.0;
+      doc["current"] = 0.0;
       doc["soc"] = 0;
-      doc["capacity"] = 0.0f;
-      doc["totalCapacity"] = 0.0f;
+      doc["capacity"] = 0.0;
+      doc["totalCapacity"] = 0.0;
       doc["cellCount"] = 0;
       doc["fetStatus"] = 0;
       doc["cycleCount"] = 0;
@@ -174,134 +541,46 @@ inline void handleData() {
       doc["balanceStatus"] = 0;
       doc["balanceStatusHigh"] = 0;
       doc["protectionStatus"] = 0;
-      doc["protectionDecoded"] = "NODE OFFLINE";
+      doc["protectionDecoded"] = "BMS DISCONNECTED";
       doc["softwareVersion"] = "0";
       doc["productionDate"] = "";
     } else {
-      HubNodeState& st = hubNodes[n - 1];
-      st.name[sizeof(st.name) - 1] = '\0';
-      st.prodDate[sizeof(st.prodDate) - 1] = '\0';
-      bool nodeOnline = isHubNodeOnline(n - 1);
-      bool bmsOk = nodeOnline && st.bmsConnected;
+      doc["voltage"] = bmsData.totalVoltage;
+      doc["current"] = bmsData.current;
+      doc["soc"] = bmsData.soc;
+      doc["capacity"] = bmsData.capacityRemaining;
+      doc["totalCapacity"] = bmsData.capacityTotal;
+      doc["cellCount"] = bmsData.cellCount;
+      doc["fetStatus"] = bmsData.fetStatus;
+      doc["cycleCount"] = bmsData.cycleCount;
+      doc["tempSensorCount"] = bmsData.tempSensorCount;
+      doc["balanceStatus"] = bmsData.balanceStatus;
+      doc["balanceStatusHigh"] = bmsData.balanceStatusHigh;
+      doc["protectionStatus"] = bmsData.protectionStatus;
+      doc["protectionDecoded"] = sanitizeJsonString(decodeProtectionState(bmsData.protectionStatus));
+      doc["softwareVersion"] = sanitizeJsonString(String(bmsData.softwareVersion));
+      doc["productionDate"] = sanitizeJsonString(bmsData.productionDate);
 
-      doc["nodeId"] = n;
-      doc["nodeName"] = sanitizeJsonString(String(st.name));
-      doc["nodeOnline"] = nodeOnline;
-      doc["lastSeenSec"] = st.hasData ? (unsigned long)((millis() - st.lastSeenMs) / 1000UL) : 999999UL;
-      doc["bmsConnected"] = bmsOk;
-      doc["bmsInfo"] = bmsOk ? sanitizeJsonString(String(st.name)) : (nodeOnline ? String("Node offline BMS") : String(""));
-
-      doc["voltage"] = bmsOk ? st.totalVoltage : 0.0f;
-      doc["current"] = bmsOk ? st.current : 0.0f;
-      doc["soc"] = bmsOk ? st.soc : 0;
-      doc["capacity"] = bmsOk ? st.capacityRemaining : 0.0f;
-      doc["totalCapacity"] = bmsOk ? st.capacityTotal : 0.0f;
-      doc["cellCount"] = bmsOk ? st.cellCount : 0;
-      doc["fetStatus"] = bmsOk ? st.fetStatus : 0;
-      doc["cycleCount"] = bmsOk ? st.cycleCount : 0;
-      doc["tempSensorCount"] = bmsOk ? st.tempSensorCount : 0;
-      doc["balanceStatus"] = bmsOk ? st.balanceStatus : 0;
-      doc["balanceStatusHigh"] = bmsOk ? st.balanceStatusHigh : 0;
-      doc["protectionStatus"] = bmsOk ? st.protectionStatus : 0;
-      doc["protectionDecoded"] = bmsOk ? sanitizeJsonString(decodeProtectionState(st.protectionStatus))
-                                       : (nodeOnline ? String("BMS DISCONNECTED") : String("NODE OFFLINE"));
-      doc["softwareVersion"] = String(st.softwareVersion);
-      doc["productionDate"] = sanitizeJsonString(String(st.prodDate));
-
-      if (bmsOk && st.tempSensorCount > 0) {
+      if (bmsData.tempSensorCount > 0) {
         JsonArray temps = doc.createNestedArray("temperatures");
-        for (uint8_t i = 0; i < st.tempSensorCount && i < 6; i++) temps.add(st.temperatures[i]);
+        for (uint8_t i = 0; i < bmsData.tempSensorCount && i < 6; i++) temps.add(bmsData.temperatures[i]);
       }
-      if (bmsOk && st.cellCount > 0) {
+      if (bmsData.cellCount > 0) {
         JsonArray cells = doc.createNestedArray("cellVoltages");
-        for (uint8_t i = 0; i < st.cellCount && i < 24; i++) cells.add(st.cellVoltages[i]);
+        for (uint8_t i = 0; i < bmsData.cellCount && i < 24; i++) cells.add(bmsData.cellVoltages[i]);
       }
     }
-  } else if (deviceRole == ROLE_REPEATER) {
-    doc["nodeId"] = 0;
-    doc["nodeName"] = "Repeater";
-    doc["bmsConnected"] = false;
-    doc["bmsInfo"] = "ESP-NOW Repeater";
-    doc["relayedCount"] = repeaterRelayedCount;
-    doc["dedupCount"] = repeaterDedupCount;
-    doc["voltage"] = 0.0;
-    doc["current"] = 0.0;
-    doc["soc"] = 0;
-    doc["capacity"] = 0.0;
-    doc["totalCapacity"] = 0.0;
-    doc["cellCount"] = 0;
-    doc["fetStatus"] = 0;
-    doc["cycleCount"] = 0;
-    doc["tempSensorCount"] = 0;
-    doc["protectionStatus"] = 0;
-    doc["protectionDecoded"] = "REPEATER MODE";
+    xSemaphoreGive(bmsDataMutex);
   } else {
-    // ROLE_BMS_NODE local telemetry
-    doc["nodeId"] = nodeId;
-    doc["nodeName"] = sanitizeJsonString(nodeName);
-    doc["bmsMac"] = sanitizeJsonString(BMS_MAC);
-    doc["bmsSavedName"] = sanitizeJsonString(BMS_NAME);
-    doc["autoPolling"] = autoPolling;
-    doc["hubOnline"] = (lastHubHeartbeat > 0) && ((millis() - lastHubHeartbeat) <= NODE_HUB_LOST_MS);
-
-    if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-      doc["bmsConnected"] = bmsConnected;
-      doc["bmsInfo"] = bmsConnected ? sanitizeJsonString(BMS_NAME) : "";
-
-      if (!bmsConnected) {
-        doc["voltage"] = 0.0;
-        doc["current"] = 0.0;
-        doc["soc"] = 0;
-        doc["capacity"] = 0.0;
-        doc["totalCapacity"] = 0.0;
-        doc["cellCount"] = 0;
-        doc["fetStatus"] = 0;
-        doc["cycleCount"] = 0;
-        doc["tempSensorCount"] = 0;
-        doc["balanceStatus"] = 0;
-        doc["balanceStatusHigh"] = 0;
-        doc["protectionStatus"] = 0;
-        doc["protectionDecoded"] = "BMS DISCONNECTED";
-        doc["softwareVersion"] = "0";
-        doc["productionDate"] = "";
-      } else {
-        doc["voltage"] = bmsData.totalVoltage;
-        doc["current"] = bmsData.current;
-        doc["soc"] = bmsData.soc;
-        doc["capacity"] = bmsData.capacityRemaining;
-        doc["totalCapacity"] = bmsData.capacityTotal;
-        doc["cellCount"] = bmsData.cellCount;
-        doc["fetStatus"] = bmsData.fetStatus;
-        doc["cycleCount"] = bmsData.cycleCount;
-        doc["tempSensorCount"] = bmsData.tempSensorCount;
-        doc["balanceStatus"] = bmsData.balanceStatus;
-        doc["balanceStatusHigh"] = bmsData.balanceStatusHigh;
-        doc["protectionStatus"] = bmsData.protectionStatus;
-        doc["protectionDecoded"] = sanitizeJsonString(decodeProtectionState(bmsData.protectionStatus));
-        doc["softwareVersion"] = sanitizeJsonString(String(bmsData.softwareVersion));
-        doc["productionDate"] = sanitizeJsonString(bmsData.productionDate);
-
-        if (bmsData.tempSensorCount > 0) {
-          JsonArray temps = doc.createNestedArray("temperatures");
-          for (uint8_t i = 0; i < bmsData.tempSensorCount && i < 6; i++) temps.add(bmsData.temperatures[i]);
-        }
-        if (bmsData.cellCount > 0) {
-          JsonArray cells = doc.createNestedArray("cellVoltages");
-          for (uint8_t i = 0; i < bmsData.cellCount && i < 24; i++) cells.add(bmsData.cellVoltages[i]);
-        }
-      }
-      xSemaphoreGive(bmsDataMutex);
-    } else {
-      doc["bmsConnected"] = false;
-      doc["bmsInfo"] = "";
-    }
+    doc["bmsConnected"] = false;
+    doc["bmsInfo"] = "";
   }
+#endif
 
-  // ESP32 System info
   unsigned long totalSeconds = millis() / 1000;
-  char uptime_str[32];
-  sprintf(uptime_str, "%lu год, %lu хв, %lu сек",
-          totalSeconds / 3600, (totalSeconds % 3600) / 60, totalSeconds % 60);
+  char uptime_str[40];
+  snprintf(uptime_str, sizeof(uptime_str), STR_FMT_UPTIME,
+           totalSeconds / 3600, (totalSeconds % 3600) / 60, totalSeconds % 60);
   doc["espUptime"] = uptime_str;
   doc["espHeap"] = ESP.getFreeHeap();
   doc["espTotalHeap"] = ESP.getHeapSize();
@@ -329,12 +608,13 @@ inline void handleApiHistory() {
   if (limit < 10) limit = 10;
   if (limit > 360) limit = 360;
 
+#if defined(FW_ROLE_HUB)
   DynamicJsonDocument doc(24576);
   doc["node"] = n;
   doc["intervalSec"] = HUB_HISTORY_INTERVAL / 1000;
   JsonArray pts = doc.createNestedArray("points");
 
-  if (deviceRole == ROLE_WIFI_HUB && hubHistory != nullptr) {
+  if (hubHistory != nullptr) {
     HubNodeHistory& h = hubHistory[n - 1];
     uint16_t available = h.count;
     uint16_t toSend = min((uint16_t)limit, available);
@@ -358,6 +638,9 @@ inline void handleApiHistory() {
   String response;
   serializeJson(doc, response);
   server.send(200, "application/json", response);
+#else
+  server.send(200, "application/json", "{\"node\":" + String(n) + ",\"intervalSec\":30,\"count\":0,\"points\":[]}");
+#endif
 }
 
 // ─── handleApiCloud — GET/POST /api/cloud ─────────────────
@@ -380,18 +663,18 @@ inline void handleApiCloud() {
     doc["mqttConnected"] = mqttConnected;
     doc["mqttLastError"] = mqttLastError;
     doc["fwVersion"] = FW_VERSION;
+    doc["lang"] = STR_LANG_CODE;
     doc["otaState"] = mqttOtaState;
     doc["otaMessage"] = mqttOtaMessage;
     doc["role"] = deviceRole;
     doc["nodeId"] = nodeId;
     doc["nodeName"] = nodeName;
     doc["channel"] = hubChannel;
-#ifdef BOARD_C3
-    doc["board"] = "c3";
-    doc["hubAllowed"] = false;
-#else
-    doc["board"] = "s3";
+    doc["board"] = FW_BOARD_CODE;
+#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
     doc["hubAllowed"] = true;
+#else
+    doc["hubAllowed"] = false;
 #endif
     String res;
     serializeJson(doc, res);
@@ -401,42 +684,43 @@ inline void handleApiCloud() {
 
   StaticJsonDocument<768> doc;
   if (deserializeJson(doc, server.arg("plain"))) {
-    server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+
+  if (doc.containsKey("role") && doc["role"].as<int>() != (int)deviceRole) {
+    server.send(400, "application/json", jsonErr(STR_ERR_ROLE_LOCKED));
     return;
   }
 
   bool restartRequired = false;
 
-  if (doc.containsKey("role") || doc.containsKey("nodeId") || doc.containsKey("nodeName") || doc.containsKey("channel")) {
-    uint8_t newRole = doc.containsKey("role") ? (uint8_t)doc["role"].as<int>() : deviceRole;
+  if (doc.containsKey("nodeId") || doc.containsKey("nodeName") || doc.containsKey("channel")) {
     uint8_t newId   = doc.containsKey("nodeId") ? (uint8_t)doc["nodeId"].as<int>() : nodeId;
     String  newName = doc.containsKey("nodeName") ? doc["nodeName"].as<String>() : nodeName;
     uint8_t newCh   = doc.containsKey("channel") ? (uint8_t)doc["channel"].as<int>() : hubChannel;
 
-#ifdef BOARD_C3
-    if (newRole == ROLE_WIFI_HUB) {
-      server.send(400, "application/json", "{\"error\":\"ROLE_WIFI_HUB не підтримується на ESP32-C3 (немає PSRAM)\"}");
-      return;
-    }
-#endif
-    if (newRole < ROLE_BMS_NODE || newRole > ROLE_WIFI_HUB) {
-      server.send(400, "application/json", "{\"error\":\"Invalid role\"}");
-      return;
-    }
-
-    if (newRole != deviceRole || newCh != hubChannel || newId != nodeId) {
+    if (newCh != hubChannel || newId != nodeId) {
       restartRequired = true;
     }
-    if (!saveMeshConfig(newRole, newId, newName, newCh)) {
-      server.send(400, "application/json", "{\"error\":\"Failed to save mesh role config\"}");
+    if (!saveMeshConfig(newId, newName, newCh)) {
+      server.send(400, "application/json", "{\"error\":\"Failed to save mesh config\"}");
       return;
     }
   }
 
-  if (doc.containsKey("mqttEnabled") || doc.containsKey("mqttHost") || doc.containsKey("mqttPort") ||
-      doc.containsKey("mqttUser") || doc.containsKey("mqttPass") || doc.containsKey("clearPass") ||
-      doc.containsKey("mqttPrefix") || doc.containsKey("allowMosfet") || doc.containsKey("allowOta") ||
-      doc.containsKey("allowEeprom")) {
+  bool touchesMqtt = doc.containsKey("mqttEnabled") || doc.containsKey("mqttHost") || doc.containsKey("mqttPort") ||
+                     doc.containsKey("mqttUser") || doc.containsKey("mqttPass") || doc.containsKey("clearPass") ||
+                     doc.containsKey("mqttPrefix") || doc.containsKey("allowMosfet") || doc.containsKey("allowOta") ||
+                     doc.containsKey("allowEeprom");
+
+  if (touchesMqtt) {
+#if !defined(FW_ROLE_HUB) || defined(BOARD_C3)
+    if (doc.containsKey("mqttEnabled") && doc["mqttEnabled"].as<bool>()) {
+      server.send(400, "application/json", jsonErr(STR_ERR_MQTT_HUB_ONLY));
+      return;
+    }
+#else
     bool en          = doc.containsKey("mqttEnabled") ? doc["mqttEnabled"].as<bool>() : mqttEnabled;
     String host      = doc.containsKey("mqttHost") ? doc["mqttHost"].as<String>() : mqttHost;
     uint16_t port    = doc.containsKey("mqttPort") ? (uint16_t)doc["mqttPort"].as<int>() : mqttPort;
@@ -454,6 +738,7 @@ inline void handleApiCloud() {
     if (!restartRequired) {
       resetMqttConnection();
     }
+#endif
   }
 
   if (restartRequired) shouldRestart = true;
@@ -465,38 +750,43 @@ inline void handleApiCloud() {
 inline void handleControl() {
   markWebActivity();
   sendCorsHeaders();
+#if defined(FW_ROLE_REPEATER)
+  server.send(400, "application/json", jsonErr(STR_ERR_REPEATER_NO_BMS));
+  return;
+#else
   String cmd = server.arg("cmd");
   if (cmd == "mos") {
     int state = server.arg("state").toInt();
     if (state >= 0 && state <= 3) {
-      if (deviceRole == ROLE_WIFI_HUB) {
-        int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
-        uint8_t st = 0;
-        if (sendMeshMosfetAndWait((uint8_t)n, (uint8_t)state, st)) {
-          server.send(200, "application/json", "{\"status\":\"ok\",\"state\":" + String(state) + "}");
-        } else {
-          server.send(504, "application/json", "{\"status\":\"error\",\"message\":\"Node timeout\"}");
-        }
-      } else {
-        controlMOSFET((uint8_t)state);
+#if defined(FW_ROLE_HUB)
+      int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
+      uint8_t st = 0;
+      if (sendMeshMosfetAndWait((uint8_t)n, (uint8_t)state, st)) {
         server.send(200, "application/json", "{\"status\":\"ok\",\"state\":" + String(state) + "}");
+      } else {
+        server.send(504, "application/json", jsonErr(STR_ERR_NODE_TIMEOUT));
       }
+#else
+      controlMOSFET((uint8_t)state);
+      server.send(200, "application/json", "{\"status\":\"ok\",\"state\":" + String(state) + "}");
+#endif
     } else {
       server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"state must be 0-3\"}");
     }
   } else {
     server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"unknown cmd\"}");
   }
+#endif
 }
 
-// ─── BLE Scan / Connect / Disconnect (Node only) ──────────
+// ─── BLE Scan / Connect / Disconnect ──────────────────────
 inline void handleScan() {
   markWebActivity();
   sendCorsHeaders();
-  if (deviceRole != ROLE_BMS_NODE && deviceRole != ROLE_WIFI_HUB) {
-    server.send(200, "application/json", "{\"devices\":[]}");
-    return;
-  }
+#if defined(FW_ROLE_REPEATER)
+  server.send(200, "application/json", "{\"devices\":[]}");
+  return;
+#else
   startBLEScan();
   DynamicJsonDocument doc(2048);
   JsonArray devices = doc.createNestedArray("devices");
@@ -518,6 +808,7 @@ inline void handleScan() {
   String response;
   serializeJson(doc, response);
   server.send(200, "application/json", response);
+#endif
 }
 
 inline void handleWiFiScan() {
@@ -543,14 +834,14 @@ inline void handleConnect() {
   markWebActivity();
   sendCorsHeaders();
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
-  if (deviceRole != ROLE_BMS_NODE && deviceRole != ROLE_WIFI_HUB) {
-    server.send(400, "application/json", "{\"status\":\"not_a_node\"}");
-    return;
-  }
+#if defined(FW_ROLE_REPEATER)
+  server.send(400, "application/json", jsonErr(STR_ERR_REPEATER_NO_BMS));
+  return;
+#else
   StaticJsonDocument<256> doc;
   DeserializationError err = deserializeJson(doc, server.arg("plain"));
   if (err) {
-    server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid JSON\"}");
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
     return;
   }
   String mac = doc["mac"] | "";
@@ -574,19 +865,24 @@ inline void handleConnect() {
   } else {
     server.send(400, "application/json", "{\"status\":\"failed\"}");
   }
+#endif
 }
 
 inline void handleDisconnect() {
   markWebActivity();
   sendCorsHeaders();
-  if (deviceRole == ROLE_BMS_NODE || deviceRole == ROLE_WIFI_HUB) disconnectBMS();
+#if !defined(FW_ROLE_REPEATER)
+  disconnectBMS();
+#endif
   server.send(200, "application/json", "{\"status\":\"disconnected\"}");
 }
 
 inline void handleResetBMS() {
   markWebActivity();
   sendCorsHeaders();
+#if !defined(FW_ROLE_REPEATER)
   resetBMSConfig();
+#endif
   server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"BMS config reset\"}");
 }
 
@@ -664,7 +960,7 @@ inline void handleBalance() {
   markWebActivity();
   sendCorsHeaders();
   int state = server.arg("state").toInt();
-  server.send(200, "text/plain", state ? "Балансування ввімкнено" : "Балансування вимкнено");
+  server.send(200, "text/plain; charset=utf-8", state ? STR_BAL_ON : STR_BAL_OFF);
 }
 
 inline void handleAutoPoll() {
@@ -691,6 +987,9 @@ inline void handleSystem() {
                           (reason == ESP_RST_BROWNOUT) ? "Brownout" : "Other";
   doc["reset_reason"] = reasonStr;
   doc["role"] = deviceRole;
+  doc["roleCode"] = FW_ROLE_CODE;
+  doc["lang"] = STR_LANG_CODE;
+  doc["version"] = FW_VERSION;
   doc["node_id"] = nodeId;
   doc["channel"] = hubChannel;
   doc["mac_address"] = WiFi.macAddress();
@@ -709,6 +1008,19 @@ inline void handleSave() {
   markWebActivity();
   sendCorsHeaders();
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+  if (server.hasArg("role") && server.arg("role").toInt() != (int)deviceRole) {
+    server.send(400, "application/json", jsonErr(STR_ERR_ROLE_LOCKED));
+    return;
+  }
+  if (server.hasArg("plain") && server.arg("plain").length() > 0) {
+    StaticJsonDocument<256> doc;
+    if (!deserializeJson(doc, server.arg("plain"))) {
+      if (doc.containsKey("role") && doc["role"].as<int>() != (int)deviceRole) {
+        server.send(400, "application/json", jsonErr(STR_ERR_ROLE_LOCKED));
+        return;
+      }
+    }
+  }
   server.send(200, "text/plain", "OK");
 }
 
@@ -747,7 +1059,7 @@ inline void handleUpdateUpload() {
       Serial.printf("[OTA] Start: %s (Content-Length=%u)\n",
                     safeCStr(upload.filename.c_str(), "firmware.bin"), (unsigned)otaFullSize);
       if (otaFullSize > 2000000UL) {
-        otaErrorMsg = "Файл завеликий для OTA (оберіть *.app.bin, а не *.merged.bin)";
+        otaErrorMsg = STR_OTA_FILE_TOO_LARGE;
         Serial.printf("[OTA] Rejected oversized image: %u bytes\n", (unsigned)otaFullSize);
         break;
       }
@@ -826,6 +1138,7 @@ inline void handleUpdateResponse() {
   server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"" + msg + "\"}");
 }
 
+#if !defined(FW_ROLE_REPEATER)
 // ─── EEPROM JSON <-> 54-Register Array Helpers ────────────
 inline void eepromRegsToJson(const uint16_t regs[MESH_EEPROM_REGS], const uint16_t errs[MESH_ERROR_CNTS], JsonDocument& doc) {
   auto tempC = [](uint16_t raw) -> float {
@@ -1052,49 +1365,45 @@ public:
   }
   ~EEPROMAutoExit() { finish(); }
 };
+#endif
 
 // ─── handleBMSGetEEPROM — GET /api/bms/eeprom?node=X ──────
 inline void handleBMSGetEEPROM() {
   markWebActivity();
   sendCorsHeaders();
 
-  if (deviceRole == ROLE_WIFI_HUB) {
-    int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
-    if (n < 1 || n > MESH_MAX_NODES) n = 1;
-    uint16_t regs[MESH_EEPROM_REGS] = {0};
-    uint16_t errs[MESH_ERROR_CNTS] = {0};
-    uint8_t status = 0;
+#if defined(FW_ROLE_REPEATER)
+  server.send(400, "application/json", jsonErr(STR_ERR_REPEATER_NO_BMS));
+  return;
+#elif defined(FW_ROLE_HUB)
+  int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
+  if (n < 1 || n > MESH_MAX_NODES) n = 1;
+  uint16_t regs[MESH_EEPROM_REGS] = {0};
+  uint16_t errs[MESH_ERROR_CNTS] = {0};
+  uint8_t status = 0;
 
-    if (!sendMeshEepromReadAndWait((uint8_t)n, regs, errs, status)) {
-      String msg = (status == 1) ? "BMS not connected on Node" :
-                   (status == 2) ? "Node failed to enter factory mode" : "ESP-NOW timeout from Node";
-      server.send(status == 255 ? 504 : 500, "application/json", "{\"error\":\"" + msg + "\"}");
-      return;
-    }
-
-    StaticJsonDocument<3072> doc;
-    doc["node"] = n;
-    eepromRegsToJson(regs, errs, doc);
-    String response;
-    serializeJson(doc, response);
-    server.send(200, "application/json", response);
+  if (!sendMeshEepromReadAndWait((uint8_t)n, regs, errs, status)) {
+    const char* msg = (status == 1) ? STR_ERR_NO_BMS :
+                      (status == 2) ? STR_ERR_FACTORY_MODE : STR_ERR_NODE_TIMEOUT;
+    server.send(status == 255 ? 504 : 500, "application/json", jsonErr(msg));
     return;
   }
 
-  if (deviceRole == ROLE_REPEATER) {
-    server.send(400, "application/json", "{\"error\":\"Repeater has no BMS\"}");
-    return;
-  }
-
-  // ROLE_BMS_NODE local BLE EEPROM read
+  StaticJsonDocument<3072> doc;
+  doc["node"] = n;
+  eepromRegsToJson(regs, errs, doc);
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+#else
   if (!bmsConnected) {
-    server.send(400, "application/json", "{\"error\":\"BMS not connected\"}");
+    server.send(400, "application/json", jsonErr(STR_ERR_NO_BMS));
     return;
   }
 
   EEPROMAutoExit eepromGuard(false);
   if (!enterFactoryMode()) {
-    server.send(500, "application/json", "{\"error\":\"Failed to enter factory mode\"}");
+    server.send(500, "application/json", jsonErr(STR_ERR_FACTORY_MODE));
     return;
   }
 
@@ -1125,6 +1434,7 @@ inline void handleBMSGetEEPROM() {
   String response;
   serializeJson(doc, response);
   server.send(200, "application/json", response);
+#endif
 }
 
 // ─── handleBMSPostEEPROM — POST /api/bms/eeprom?node=X ────
@@ -1133,70 +1443,65 @@ inline void handleBMSPostEEPROM() {
   sendCorsHeaders();
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
 
+#if defined(FW_ROLE_REPEATER)
+  server.send(400, "application/json", jsonErr(STR_ERR_REPEATER_NO_BMS));
+  return;
+#else
   if (!server.hasArg("plain")) {
-    server.send(400, "application/json", "{\"error\":\"Missing body\"}");
+    server.send(400, "application/json", jsonErr(STR_ERR_MISSING_BODY));
     return;
   }
 
   StaticJsonDocument<3072> doc;
   if (deserializeJson(doc, server.arg("plain"))) {
-    server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
     return;
   }
 
   String validationErr;
   if (!validateEepromJson(doc, validationErr)) {
-    server.send(400, "application/json", "{\"error\":\"" + validationErr + "\"}");
+    server.send(400, "application/json", jsonErr(validationErr));
     return;
   }
 
-  if (deviceRole == ROLE_WIFI_HUB) {
-    int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
-    if (n < 1 || n > MESH_MAX_NODES) n = 1;
+#if defined(FW_ROLE_HUB)
+  int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
+  if (n < 1 || n > MESH_MAX_NODES) n = 1;
 
-    uint16_t regs[MESH_EEPROM_REGS] = {0};
-    uint16_t errs[MESH_ERROR_CNTS] = {0};
-    uint64_t writeMask = 0;
+  uint16_t regs[MESH_EEPROM_REGS] = {0};
+  uint16_t errs[MESH_ERROR_CNTS] = {0};
+  uint64_t writeMask = 0;
 
-    // If partial packed delay keys are sent without their pair, pre-read existing registers
-    bool partialDelay =
-      (doc.containsKey("chgot_delay") != doc.containsKey("chgut_delay")) ||
-      (doc.containsKey("dsgot_delay") != doc.containsKey("dsgut_delay")) ||
-      (doc.containsKey("povp_delay")  != doc.containsKey("puvp_delay"))  ||
-      (doc.containsKey("covp_delay")  != doc.containsKey("cuvp_delay"))  ||
-      (doc.containsKey("chgoc_delay") != doc.containsKey("chgoc_rel"))   ||
-      (doc.containsKey("dsgoc_delay") != doc.containsKey("dsgoc_rel"));
-    if (partialDelay) {
-      uint8_t rSt = 0;
-      sendMeshEepromReadAndWait((uint8_t)n, regs, errs, rSt);
-    }
-
-    jsonToEepromRegs(doc, regs, writeMask);
-    uint8_t status = 0;
-    if (!sendMeshEepromWriteAndWait((uint8_t)n, regs, writeMask, status)) {
-      String msg = (status == 1) ? "BMS not connected on Node" :
-                   (status == 3) ? "Write failed (BMS may be password-locked)" : "ESP-NOW timeout from Node";
-      server.send(status == 255 ? 504 : 500, "application/json", "{\"error\":\"" + msg + "\"}");
-      return;
-    }
-    server.send(200, "application/json", "{\"status\":\"ok\",\"node\":" + String(n) + "}");
-    return;
+  bool partialDelay =
+    (doc.containsKey("chgot_delay") != doc.containsKey("chgut_delay")) ||
+    (doc.containsKey("dsgot_delay") != doc.containsKey("dsgut_delay")) ||
+    (doc.containsKey("povp_delay")  != doc.containsKey("puvp_delay"))  ||
+    (doc.containsKey("covp_delay")  != doc.containsKey("cuvp_delay"))  ||
+    (doc.containsKey("chgoc_delay") != doc.containsKey("chgoc_rel"))   ||
+    (doc.containsKey("dsgoc_delay") != doc.containsKey("dsgoc_rel"));
+  if (partialDelay) {
+    uint8_t rSt = 0;
+    sendMeshEepromReadAndWait((uint8_t)n, regs, errs, rSt);
   }
 
-  if (deviceRole == ROLE_REPEATER) {
-    server.send(400, "application/json", "{\"error\":\"Repeater has no BMS\"}");
+  jsonToEepromRegs(doc, regs, writeMask);
+  uint8_t status = 0;
+  if (!sendMeshEepromWriteAndWait((uint8_t)n, regs, writeMask, status)) {
+    const char* msg = (status == 1) ? STR_ERR_NO_BMS :
+                      (status == 3) ? STR_ERR_WRITE_LOCKED : STR_ERR_NODE_TIMEOUT;
+    server.send(status == 255 ? 504 : 500, "application/json", jsonErr(msg));
     return;
   }
-
-  // ROLE_BMS_NODE local BLE write
+  server.send(200, "application/json", "{\"status\":\"ok\",\"node\":" + String(n) + "}");
+#else
   if (!bmsConnected) {
-    server.send(400, "application/json", "{\"error\":\"BMS not connected\"}");
+    server.send(400, "application/json", jsonErr(STR_ERR_NO_BMS));
     return;
   }
 
   EEPROMAutoExit eepromGuard(false);
   if (!enterFactoryMode()) {
-    server.send(500, "application/json", "{\"error\":\"Failed to enter factory mode\"}");
+    server.send(500, "application/json", jsonErr(STR_ERR_FACTORY_MODE));
     return;
   }
 
@@ -1221,11 +1526,13 @@ inline void handleBMSPostEEPROM() {
   delay(50);
   if (!writeSuccess) {
     eepromGuard.commitAndExit(false);
-    server.send(500, "application/json", "{\"error\":\"Failed to write EEPROM (password locked?)\"}");
+    server.send(500, "application/json", jsonErr(STR_ERR_WRITE_LOCKED));
     return;
   }
   eepromGuard.commitAndExit(true);
   server.send(200, "application/json", "{\"status\":\"ok\"}");
+#endif
+#endif
 }
 
 // ─── handleMOSFETPost — POST /api/bms/mosfet?node=X ────────
@@ -1238,6 +1545,10 @@ inline void handleMOSFETPost() {
     return;
   }
 
+#if defined(FW_ROLE_REPEATER)
+  server.send(400, "application/json", jsonErr(STR_ERR_REPEATER_NO_BMS));
+  return;
+#else
   bool hasMask = false;
   int parsedMask = -1;
 
@@ -1260,7 +1571,7 @@ inline void handleMOSFETPost() {
     StaticJsonDocument<256> doc;
     DeserializationError err = deserializeJson(doc, server.arg("plain"));
     if (err) {
-      server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+      server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
       return;
     }
     if (doc.containsKey("mask") && doc["mask"].is<int>()) {
@@ -1276,20 +1587,18 @@ inline void handleMOSFETPost() {
 
   uint8_t mask = (uint8_t)parsedMask;
 
-  if (deviceRole == ROLE_WIFI_HUB) {
-    int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
-    if (n < 1 || n > MESH_MAX_NODES) n = 1;
-    uint8_t st = 0;
-    if (!sendMeshMosfetAndWait((uint8_t)n, mask, st)) {
-      server.send(st == 255 ? 504 : 500, "application/json", "{\"error\":\"Failed to control MOSFET on Node\"}");
-      return;
-    }
-    server.send(200, "application/json", "{\"status\":\"ok\",\"node\":" + String(n) + ",\"mask\":" + String(mask) + "}");
+#if defined(FW_ROLE_HUB)
+  int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
+  if (n < 1 || n > MESH_MAX_NODES) n = 1;
+  uint8_t st = 0;
+  if (!sendMeshMosfetAndWait((uint8_t)n, mask, st)) {
+    server.send(st == 255 ? 504 : 500, "application/json", jsonErr(st == 255 ? STR_ERR_NODE_TIMEOUT : STR_ERR_NO_BMS));
     return;
   }
-
-  if (deviceRole == ROLE_REPEATER || !bmsConnected) {
-    server.send(400, "application/json", "{\"error\":\"BMS not connected\"}");
+  server.send(200, "application/json", "{\"status\":\"ok\",\"node\":" + String(n) + ",\"mask\":" + String(mask) + "}");
+#else
+  if (!bmsConnected) {
+    server.send(400, "application/json", jsonErr(STR_ERR_NO_BMS));
     return;
   }
 
@@ -1300,12 +1609,23 @@ inline void handleMOSFETPost() {
   isEEPROMBusy = false;
 
   server.send(200, "application/json", "{\"status\":\"ok\",\"mask\":" + String(mask) + "}");
+#endif
+#endif
 }
 
 // ─── initWebServer ────────────────────────────────────────
 inline void initWebServer() {
   server.on("/",                HTTP_GET,     handleRoot);
   server.on("/",                HTTP_OPTIONS, handleOptions);
+  server.on("/api/info",        HTTP_GET,     handleApiInfo);
+  server.on("/api/info",        HTTP_OPTIONS, handleOptions);
+  server.on("/api/display",     HTTP_GET,     handleApiDisplay);
+  server.on("/api/display",     HTTP_POST,    handleApiDisplay);
+  server.on("/api/display",     HTTP_OPTIONS, handleOptions);
+  server.on("/api/espnow",      HTTP_GET,     handleApiEspnow);
+  server.on("/api/espnow",      HTTP_OPTIONS, handleOptions);
+  server.on("/api/espnow/scan", HTTP_POST,    handleApiEspnowScan);
+  server.on("/api/espnow/scan", HTTP_OPTIONS, handleOptions);
   server.on("/data",            HTTP_GET,     handleData);
   server.on("/data",            HTTP_OPTIONS, handleOptions);
   server.on("/api/nodes",       HTTP_GET,     handleApiNodes);
@@ -1357,5 +1677,6 @@ inline void initWebServer() {
   webServerActive = true;
   lastWebActivity = millis();
   repeaterWakeTime = millis();
-  Serial.printf("[Web] Server started (Role=%d, Ch=%d)\n", deviceRole, hubChannel);
+  Serial.printf("[Web] Server started (Role=%s, Lang=%s, Ch=%d)\n",
+                FW_ROLE_CODE, STR_LANG_CODE, hubChannel);
 }

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="uk">
+<html lang="__LANG__">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -21,7 +21,6 @@
 body{background-color:var(--bg);background-image:var(--glow);background-repeat:no-repeat;color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:74px;min-height:100vh}
 .num{font-variant-numeric:tabular-nums}
 
-/* ── NAV ── */
 nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:fixed;bottom:0;left:0;right:0;z-index:99}
 .tab{flex:1;padding:10px 4px;text-align:center;font-size:11px;font-weight:600;color:var(--mut);cursor:pointer;border:none;border-top:2px solid transparent;border-bottom:none;background:transparent;font-family:inherit;transition:color .2s,border-color .2s}
 .tab.on{color:var(--ac);border-top-color:var(--ac)}
@@ -33,12 +32,10 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
   .tab.on{border-bottom-color:var(--ac);border-top-color:transparent}
 }
 
-/* ── PAGES ── */
 .pg{display:none;padding:12px;max-width:1180px;margin:0 auto}
 .pg.on{display:block}
 @media(min-width:768px){.pg{padding:18px 20px}}
 
-/* ── HEADER ── */
 .phdr{display:flex;align-items:center;justify-content:space-between;background:var(--sur);border:1px solid var(--brd);border-radius:16px;padding:12px 14px;margin-bottom:14px;gap:10px;flex-wrap:wrap}
 .logo-wrap{display:flex;align-items:center;gap:10px;min-width:0}
 .logo-ico{width:38px;height:38px;border-radius:11px;background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.35);display:flex;align-items:center;justify-content:center;color:var(--ac);flex-shrink:0}
@@ -48,22 +45,24 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 .srow{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--mut);flex-wrap:wrap}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--err);animation:pu 2s infinite;flex-shrink:0}
 .dot.ok{background:var(--ac2);animation:none}
+.dot.wn{background:var(--warn);animation:none}
+.dot.off{background:#64748b;animation:none}
 @keyframes pu{0%,100%{opacity:1}50%{opacity:.3}}
 .chip{font-size:11px;font-weight:600;padding:4px 10px;border-radius:999px;background:var(--sur2);border:1px solid var(--brd);color:var(--mut);white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
 .chip.ok{background:rgba(52,211,153,.12);color:var(--ac2);border-color:rgba(52,211,153,.4)}
 .chip.er{background:rgba(248,113,113,.12);color:var(--err);border-color:rgba(248,113,113,.4)}
 .chip.wn{background:rgba(251,191,36,.12);color:var(--warn);border-color:rgba(251,191,36,.4)}
+.chip-btn{cursor:pointer;font-family:inherit}
+.chip-btn:hover{border-color:var(--ac);color:var(--txt)}
 .icon-btn{background:var(--sur2);border:1px solid var(--brd);color:var(--txt);width:32px;height:32px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;font-size:14px}
 .icon-btn:hover{border-color:var(--ac);color:var(--ac)}
 
-/* ── TWO-COLUMN HOME LAYOUT (>=768px) ── */
 .hcols{display:grid;grid-template-columns:1fr;gap:14px;align-items:start}
 .hcol{display:flex;flex-direction:column;gap:14px;min-width:0}
 @media(min-width:768px){
   .hcols{grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:16px}
 }
 
-/* ── METRIC TILES ── */
 .mgrid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 @media(min-width:640px){.mgrid3{gap:12px}}
 .mtile{background:var(--sur);border:1px solid var(--brd);border-radius:14px;padding:10px 11px;min-width:0}
@@ -72,13 +71,11 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 @media(min-width:640px){.mtile-val{font-size:21px}}
 .mtile-sub{font-size:10px;color:var(--mut);margin-top:3px}
 
-/* ── WARNING BANNER ── */
-.wbanner{display:none;background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.45);border-radius:14px;padding:11px 13px;gap:10px;align-items:flex-start}
+.wbanner{display:none;background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.45);border-radius:14px;padding:11px 13px;gap:10px;align-items:flex-start;margin-bottom:14px}
 .wbanner.show{display:flex}
 .wbanner-t{font-size:12px;font-weight:700;color:var(--warn)}
 .wbanner-d{font-size:11px;color:var(--txt);margin-top:2px;line-height:1.4}
 
-/* ── BATTERY BANK (5 PER ROW) ── */
 .bank-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
 @media(min-width:640px){.bank-grid{gap:10px}}
 .bat-btn{background:var(--sur2);border:1px solid var(--brd);border-radius:12px;padding:7px 4px;display:flex;flex-direction:column;align-items:center;cursor:pointer;color:var(--txt);font-family:inherit;transition:border-color .15s,background-color .15s;min-width:0}
@@ -91,7 +88,6 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 .bat-id{font-size:10px;color:var(--mut);font-weight:600}
 .bat-st{font-size:9px;font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-/* ── ANIMATIONS & REDUCED MOTION ── */
 @keyframes waveSlide{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}
 @keyframes dashFlow{0%{stroke-dashoffset:24}100%{stroke-dashoffset:0}}
 .wave-anim{animation:waveSlide 3.6s linear infinite}
@@ -100,7 +96,6 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
   .wave-anim,.flow-dash,.dot,.cell.bal,.spin{animation:none!important;transition:none!important}
 }
 
-/* ── LEGACY & SETTINGS CARDS ── */
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin-bottom:14px}
 .card{background:var(--sur);border:1px solid var(--brd);border-radius:14px;padding:12px 14px}
 .clbl{font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.7px;margin-bottom:5px}
@@ -111,7 +106,6 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 .stitle{font-size:13px;color:var(--txt);font-weight:700;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px}
 .ssub{font-size:11px;color:var(--mut);font-weight:400}
 
-/* ── MOSFET SWITCH CARDS ── */
 .mos-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .mos-btn{background:var(--sur2);border:1px solid var(--brd);border-radius:14px;padding:13px;text-align:left;cursor:pointer;color:var(--txt);font-family:inherit;display:flex;flex-direction:column;gap:8px}
 .mos-btn.on-chg{background:rgba(52,211,153,.10);border-color:rgba(52,211,153,.50)}
@@ -125,7 +119,6 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 .mos-btn.on-dsg .mos-sw{background:var(--ac);justify-content:flex-end}
 .mos-knob{width:18px;height:18px;border-radius:50%;background:#fff}
 
-/* ── CELL GRID & FLAGS ── */
 .cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:6px}
 .cell{background:var(--sur2);border:1px solid var(--brd);border-radius:8px;padding:7px;text-align:center}
 .cell.hi{border-color:var(--ac2)}.cell.lo{border-color:var(--warn)}
@@ -146,7 +139,6 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 .bar{height:10px;background:var(--sur2);border-radius:6px;overflow:hidden;border:1px solid var(--brd)}
 .bar-f{height:100%;border-radius:6px;background:var(--ac2);transition:width .5s}
 
-/* ── BUTTONS & FORMS ── */
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 button{background:transparent;border:1px solid var(--brd);color:var(--txt);font-family:inherit;font-size:11px;padding:8px 13px;border-radius:8px;cursor:pointer;transition:border-color .2s,color .2s}
 button:hover{border-color:var(--ac);color:var(--ac)}
@@ -162,6 +154,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .field input,.field select{width:100%;background:var(--sur2);border:1px solid var(--brd);color:var(--txt);font-family:inherit;font-size:12px;padding:8px 10px;border-radius:8px;outline:none}
 .field input:focus,.field select:focus{border-color:var(--ac)}
 .frow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.fpin{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
 @media(max-width:480px){.frow{grid-template-columns:1fr}}
 .hint{font-size:11px;color:var(--mut);margin-top:4px;line-height:1.45}
 .hr{border:none;border-top:1px solid var(--brd);margin:12px 0}
@@ -174,7 +167,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .wmeta,.baddr{font-size:10px;color:var(--mut);margin-top:2px}
 .spin{display:inline-block;width:13px;height:13px;border:2px solid var(--brd);border-top-color:var(--ac);border-radius:50%;animation:sp .7s linear infinite;vertical-align:middle;margin-right:5px}
 @keyframes sp{to{transform:rotate(360deg)}}
-.toast{position:fixed;bottom:68px;left:50%;transform:translateX(-50%);background:var(--sur);border:1px solid var(--brd);border-radius:10px;padding:9px 16px;font-size:12px;opacity:0;transition:opacity .25s;pointer-events:none;z-index:999;white-space:nowrap;max-width:92vw}
+.toast{position:fixed;bottom:68px;left:50%;transform:translateX(-50%);background:var(--sur);border:1px solid var(--brd);border-radius:10px;padding:9px 16px;font-size:12px;opacity:0;transition:opacity .25s;pointer-events:none;z-index:999;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis}
 @media(min-width:768px){.toast{bottom:20px}}
 .toast.show{opacity:1}
 .toast.ok{border-color:var(--ac2);color:var(--ac2)}
@@ -183,16 +176,24 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .strow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
 .rinfo{font-size:11px;color:var(--mut);display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
 footer{text-align:center;font-size:11px;color:var(--mut);padding-top:12px;margin-top:14px;border-top:1px solid var(--brd)}
+
+.modal-back{position:fixed;inset:0;background:rgba(2,6,23,.76);z-index:1200;display:none;align-items:center;justify-content:center;padding:12px}
+.modal-back.show{display:flex}
+.modal-box{background:var(--sur);border:1px solid var(--brd);border-radius:16px;width:100%;max-width:700px;max-height:88vh;overflow-y:auto;padding:16px}
+.tbl-wrap{overflow-x:auto;border:1px solid var(--brd);border-radius:10px;margin-top:10px}
+.tbl{width:100%;border-collapse:collapse;font-size:11px;text-align:left}
+.tbl th,.tbl td{padding:8px 10px;border-bottom:1px solid var(--brd);white-space:nowrap}
+.tbl th{color:var(--mut);font-weight:600;background:var(--sur2);font-size:10px;text-transform:uppercase}
+.tbl tr:last-child td{border-bottom:none}
 </style>
 </head>
 <body>
 
-<!-- ═══════════════════════════════════ NAV ═══ -->
-<nav aria-label="Навігація">
-  <button type="button" class="tab on" onclick="gNav('dash',this)">⚡ Головна</button>
-  <button type="button" class="tab"    onclick="gNav('net',this)">📡 Мережа</button>
-  <button type="button" class="tab"    onclick="gNav('cloud',this)">☁ Хмара</button>
-  <button type="button" class="tab"    onclick="gNav('eeprom',this)">⚙ EEPROM</button>
+<nav aria-label="{{Навігація||Navigation}}">
+  <button type="button" class="tab on" id="tab-dash"   onclick="gNav('dash',this)">⚡ {{Головна||Home}}</button>
+  <button type="button" class="tab"    id="tab-net"    onclick="gNav('net',this)">📡 {{Мережа та Дисплей||Network &amp; Display}}</button>
+  <button type="button" class="tab"    id="tab-cloud"  onclick="gNav('cloud',this)">☁ {{ESP-NOW та OTA||ESP-NOW &amp; OTA}}</button>
+  <button type="button" class="tab"    id="tab-eeprom" onclick="gNav('eeprom',this)">⚙ EEPROM</button>
 </nav>
 <script>
 (function(){try{if(localStorage.getItem('jbd_hub_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(e){}})();
@@ -204,7 +205,11 @@ function gNav(id, el) {
   var pg = document.getElementById('pg-' + id);
   if (pg) pg.classList.add('on');
   if (el && el.classList) el.classList.add('on');
-  if (id === 'net' && typeof loadBleNetState === 'function') loadBleNetState();
+  if (id === 'net') {
+    if (typeof loadBleNetState === 'function') loadBleNetState();
+    if (typeof loadDisplayConfig === 'function') loadDisplayConfig();
+    if (typeof loadEspnowDiscovery === 'function') loadEspnowDiscovery();
+  }
 }
 </script>
 
@@ -213,60 +218,87 @@ function gNav(id, el) {
 <!-- ═══════════════════════════════════════════ -->
 <div class="pg on" id="pg-dash">
 
-  <!-- 1. Header -->
   <div class="phdr">
     <div class="logo-wrap">
       <div class="logo-ico" aria-hidden="true">⚡</div>
       <div>
-        <div class="logo">JBD <b>BMS</b> <span class="chip" id="roleChip" style="font-size:10px;padding:2px 7px;margin-left:4px">NODE #1</span></div>
-        <div class="sub-hdr num" id="hdrSub">0 батарей · оновлено -- с тому</div>
+        <div class="logo">JBD <b>BMS</b> <span class="chip" id="roleChip" style="font-size:10px;padding:2px 7px;margin-left:4px">--</span></div>
+        <div class="sub-hdr num" id="hdrSub">--</div>
       </div>
     </div>
     <div class="srow">
-      <span class="chip ok" id="srcChip"><span class="dot ok"></span><span id="srcLbl">Локально (Wi-Fi)</span></span>
+      <button type="button" class="chip chip-btn" id="espnowChip" onclick="onEspnowChipClick()" title="ESP-NOW">
+        <span class="dot wn" id="espnowDot"></span>
+        <span>ESP-NOW</span>
+        <span id="espnowCh" class="num">ch6</span>
+        <span>·</span>
+        <span id="espnowSub">--</span>
+      </button>
       <span class="dot" id="wifiDot" style="display:none"></span>
       <span class="chip" id="mqttChip" style="display:none">MQTT --</span>
       <span class="chip" id="wifiChip" style="display:none">WiFi --</span>
       <span class="chip" id="bmsChip" style="display:none">BMS --</span>
       <span class="dot" id="bmsDot" style="display:none"></span>
-      <button type="button" class="icon-btn" id="themeBtn" onclick="toggleHubTheme()" title="Змінити тему" aria-label="Змінити тему">☀</button>
+      <button type="button" class="icon-btn" id="themeBtn" onclick="toggleHubTheme()" title="{{Змінити тему||Toggle theme}}" aria-label="{{Змінити тему||Toggle theme}}">☀</button>
     </div>
   </div>
 
-  <!-- 2-column layout on >=768px -->
-  <div class="hcols">
-    <!-- LEFT COLUMN: EnergyFlow + 3 Metrics + Warning + Battery Bank -->
+  <!-- Global Warning Banner (incl. Display Safe Mode) -->
+  <div class="wbanner" id="warnBanner" role="alert">
+    <span style="font-size:18px;line-height:1">⚠</span>
+    <div style="flex:1">
+      <div class="wbanner-t">{{Попередження системи||System warning}}</div>
+      <div class="wbanner-d" id="warnText"></div>
+    </div>
+    <button type="button" id="warnDispBtn" class="bwn" style="display:none;padding:5px 10px" onclick="jumpToDisplaySettings()">{{Дисплей||Display}}</button>
+  </div>
+
+  <!-- Repeater Overview Card (visible only when role === 2) -->
+  <div class="box" id="repDashBox" style="display:none;margin-bottom:14px">
+    <div class="stitle">
+      <span>📡 {{Режим репітера ESP-NOW||ESP-NOW Repeater Mode}}</span>
+      <span class="chip ok" id="repApChip">SoftAP</span>
+    </div>
+    <div class="grid" style="margin-bottom:10px">
+      <div class="card"><div class="clbl">{{Точка доступу||Access Point}}</div><div class="cval" style="font-size:16px" id="repApSsid">JBD-Repeater-Setup</div><div class="csub num" id="repApIp">192.168.4.1</div></div>
+      <div class="card"><div class="clbl">{{Канал радіо||Radio Channel}}</div><div class="cval num" id="repChanVal">ch6</div><div class="csub" id="repClientsVal">AP: 0</div></div>
+      <div class="card"><div class="clbl">{{Пристроїв поруч||Nearby devices}}</div><div class="cval num" id="repNearbyVal">0</div><div class="csub">{{За останніми пакетами||Heard via ESP-NOW}}</div></div>
+    </div>
+    <div class="btns" style="margin-bottom:0">
+      <button type="button" class="bac" onclick="openEspnowModal()">🔍 {{Знайти пристрій||Find device}}</button>
+      <button type="button" onclick="jumpToDisplaySettings()">🖥 {{Налаштування дисплея||Display settings}}</button>
+    </div>
+  </div>
+
+  <!-- 2-column layout for Hub & Node -->
+  <div class="hcols" id="dashMainCols">
     <div class="hcol">
-      <!-- 2. Large Energy Flow Diagram -->
-      <div class="box" style="padding:12px 14px">
+      <div class="box" id="flowBox" style="padding:12px 14px">
         <div id="flowWrap">
-          <svg viewBox="0 0 600 282" style="width:100%;height:auto;display:block" role="img" aria-label="Схема потоку енергії між батареями, гібридним інвертором та будинком">
+          <svg viewBox="0 0 600 282" style="width:100%;height:auto;display:block" role="img" aria-label="{{Схема потоку енергії між батареями, гібридним інвертором та будинком||Energy flow between batteries, hybrid inverter, and home}}">
             <defs>
               <clipPath id="hBatClip"><rect x="34" y="142" width="68" height="82" rx="10"/></clipPath>
               <marker id="hArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M0 1.5 L9 5 L0 8.5 z" fill="#22d3ee"/>
               </marker>
             </defs>
-            <!-- Top Sun & Grid (muted) -->
             <g opacity="0.52">
               <rect x="184" y="12" width="98" height="58" rx="12" fill="rgba(141,162,189,.06)" stroke="#475569" stroke-width="1.4" stroke-dasharray="4 4"/>
               <circle cx="206" cy="38" r="8" fill="none" stroke="#8da2bd" stroke-width="1.8"/>
-              <text x="223" y="37" fill="#8da2bd" font-size="12" font-weight="600">Сонце</text>
+              <text x="223" y="37" fill="#8da2bd" font-size="12" font-weight="600">{{Сонце||Solar}}</text>
               <text x="223" y="53" fill="#64748b" font-size="11">—</text>
               <line x1="233" y1="70" x2="262" y2="130" stroke="#475569" stroke-width="1.5" stroke-dasharray="4 4"/>
               <rect x="318" y="12" width="98" height="58" rx="12" fill="rgba(141,162,189,.06)" stroke="#475569" stroke-width="1.4" stroke-dasharray="4 4"/>
               <path d="M337 50 L343 27 L349 50 M334 36 L352 36 M336 43 L350 43" fill="none" stroke="#8da2bd" stroke-width="1.7" stroke-linecap="round"/>
-              <text x="360" y="37" fill="#8da2bd" font-size="12" font-weight="600">Мережа</text>
+              <text x="360" y="37" fill="#8da2bd" font-size="12" font-weight="600">{{Мережа||Grid}}</text>
               <text x="360" y="53" fill="#64748b" font-size="11">—</text>
               <line x1="367" y1="70" x2="338" y2="130" stroke="#475569" stroke-width="1.5" stroke-dasharray="4 4"/>
             </g>
-            <!-- Center Inverter (muted dashed violet) -->
             <rect x="212" y="130" width="176" height="104" rx="16" fill="rgba(167,139,250,.07)" stroke="#a78bfa" stroke-opacity=".45" stroke-width="1.8" stroke-dasharray="6 4"/>
-            <text x="300" y="159" text-anchor="middle" fill="#a78bfa" font-size="11" font-weight="700">гібридний інвертор</text>
-            <text x="300" y="183" text-anchor="middle" fill="currentColor" font-size="15" font-weight="800" opacity=".75">Anenji 6.2 кВт</text>
+            <text x="300" y="159" text-anchor="middle" fill="#a78bfa" font-size="11" font-weight="700">{{гібридний інвертор||hybrid inverter}}</text>
+            <text x="300" y="183" text-anchor="middle" fill="currentColor" font-size="15" font-weight="800" opacity=".75">Anenji 6.2 {{кВт||kW}}</text>
             <rect x="223" y="198" width="154" height="24" rx="12" fill="rgba(141,162,189,.1)" stroke="#475569" stroke-width="1"/>
-            <text x="300" y="214" text-anchor="middle" fill="#8da2bd" font-size="10" font-weight="600">Anenji: підключення в планах</text>
-            <!-- Left Battery -->
+            <text x="300" y="214" text-anchor="middle" fill="#8da2bd" font-size="10" font-weight="600">{{Anenji: підключення в планах||Anenji: integration planned}}</text>
             <rect x="52" y="133" width="32" height="8" rx="3" fill="#34d399" opacity=".85"/>
             <rect x="32" y="140" width="72" height="86" rx="12" fill="rgba(15,23,42,.45)" stroke="#34d399" stroke-width="2" id="efBatBox"/>
             <g clip-path="url(#hBatClip)">
@@ -276,82 +308,66 @@ function gNav(id, el) {
               </g>
             </g>
             <text id="efSocTxt" x="68" y="189" text-anchor="middle" fill="currentColor" font-size="20" font-weight="800" class="num">--%</text>
-            <text x="68" y="246" text-anchor="middle" fill="#8da2bd" font-size="12" font-weight="600">Батареї</text>
-            <!-- Right House -->
+            <text x="68" y="246" text-anchor="middle" fill="#8da2bd" font-size="12" font-weight="600">{{Батареї||Batteries}}</text>
             <rect x="478" y="136" width="98" height="92" rx="14" fill="rgba(34,211,238,.06)" stroke="#475569" stroke-opacity=".5" stroke-width="1.8" id="efHouseBox"/>
             <path d="M509 173 L527 157 L545 173 M514 170 L514 189 L540 189 L540 170" fill="none" stroke="#22d3ee" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-            <text id="efPwrTxt" x="527" y="212" text-anchor="middle" fill="currentColor" font-size="15" font-weight="800" class="num">-- Вт</text>
-            <text x="527" y="246" text-anchor="middle" fill="#8da2bd" font-size="11" font-weight="600">Будинок · потужність батарей</text>
-            <!-- Flow lines -->
+            <text id="efPwrTxt" x="527" y="212" text-anchor="middle" fill="currentColor" font-size="15" font-weight="800" class="num">-- {{Вт||W}}</text>
+            <text x="527" y="246" text-anchor="middle" fill="#8da2bd" font-size="11" font-weight="600">{{Будинок · потужність батарей||Home · battery power}}</text>
             <line id="efLine1" x1="110" y1="182" x2="204" y2="182" stroke="#334155" stroke-width="2" stroke-dasharray="4 4"/>
             <line id="efLine2" x1="394" y1="182" x2="470" y2="182" stroke="#334155" stroke-width="2" stroke-dasharray="4 4"/>
           </svg>
         </div>
         <div style="margin-top:8px;padding-top:9px;border-top:1px solid var(--brd);display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px">
-          <span id="efDirLbl" style="font-weight:700">Очікування...</span>
+          <span id="efDirLbl" style="font-weight:700">{{Очікування...||Waiting...}}</span>
           <span id="efEtaLbl" class="num" style="color:var(--mut)">--</span>
         </div>
       </div>
 
-      <!-- 3. Three Metric Tiles -->
-      <div class="mgrid3">
+      <div class="mgrid3" id="metricsGrid3">
         <div class="mtile">
-          <div class="mtile-top"><span>Напруга</span><span style="color:var(--ac)">⚡</span></div>
-          <div class="mtile-val num" id="vPack">-- В</div>
+          <div class="mtile-top"><span>{{Напруга||Voltage}}</span><span style="color:var(--ac)">⚡</span></div>
+          <div class="mtile-val num" id="vPack">-- {{В||V}}</div>
           <div class="mtile-sub num" id="vDiff">Δ: --</div>
         </div>
         <div class="mtile">
-          <div class="mtile-top"><span>Струм</span><span style="color:var(--ac2)">〰</span></div>
-          <div class="mtile-val num" id="vCurr">-- А</div>
+          <div class="mtile-top"><span>{{Струм||Current}}</span><span style="color:var(--ac2)">〰</span></div>
+          <div class="mtile-val num" id="vCurr">-- {{А||A}}</div>
           <div class="mtile-sub" id="iMode">--</div>
         </div>
         <div class="mtile">
-          <div class="mtile-top"><span>Макс. темп.</span><span style="color:var(--warn)">🌡</span></div>
+          <div class="mtile-top"><span>{{Макс. темп.||Max Temp}}</span><span style="color:var(--warn)">🌡</span></div>
           <div class="mtile-val num" id="vMaxTemp">-- °C</div>
-          <div class="mtile-sub" id="vCyc">Цикли: --</div>
+          <div class="mtile-sub" id="vCyc">{{Цикли||Cycles}}: --</div>
         </div>
       </div>
 
-      <!-- 4. Yellow Warning Banner -->
-      <div class="wbanner" id="warnBanner" role="alert">
-        <span style="font-size:18px;line-height:1">⚠</span>
-        <div>
-          <div class="wbanner-t">Попередження системи</div>
-          <div class="wbanner-d" id="warnText"></div>
-        </div>
-      </div>
-
-      <!-- 5. Battery Bank (5 per row) -->
       <div class="box" id="nodeBar">
         <div class="stitle">
-          <span>Батарейний банк</span>
-          <span class="ssub"><b id="hubOnlineCnt" style="color:var(--ac2)">0</b>/10 онлайн · Ch <b id="hubChLbl" style="color:var(--ac)">6</b> · <b id="hubTotCap" style="color:var(--ac2)">0 / 0 Аг</b></span>
+          <span>{{Батарейний банк||Battery Bank}}</span>
+          <span class="ssub"><b id="hubOnlineCnt" style="color:var(--ac2)">0</b>/10 {{онлайн||online}} · Ch <b id="hubChLbl" style="color:var(--ac)">6</b> · <b id="hubTotCap" style="color:var(--ac2)">0 / 0 {{Аг||Ah}}</b></span>
         </div>
         <div class="bank-grid" id="nodeGrid"></div>
       </div>
     </div>
 
-    <!-- RIGHT COLUMN: 24h Power Chart + MOSFET Controls + Active Node Details -->
     <div class="hcol">
-      <!-- 6. Power Chart -->
       <div class="box" id="histBox">
         <div class="stitle">
           <div>
-            <span>Потужність за добу</span>
-            <div class="ssub">Заряд (зелений) / Розряд (бірюзовий) · <b id="histNodeLbl" style="color:var(--ac)">Node 1</b></div>
+            <span>{{Потужність за добу||24h Power}}</span>
+            <div class="ssub">{{Заряд (зелений) / Розряд (бірюзовий)||Charge (green) / Discharge (cyan)}} · <b id="histNodeLbl" style="color:var(--ac)">Node 1</b></div>
           </div>
           <button type="button" onclick="loadHistory()" style="padding:4px 9px;font-size:11px">⟳</button>
         </div>
         <div id="histSvgWrap" style="width:100%;min-height:150px;background:var(--sur2);border:1px solid var(--brd);border-radius:10px;display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:11px;padding:8px">
-          Немає записаних точок потужності
+          {{Немає записаних точок потужності||No power history recorded yet}}
         </div>
       </div>
 
-      <!-- 7. MOSFET Controls -->
-      <div class="box">
+      <div class="box" id="mosBox">
         <div class="stitle">
-          <span>Керування</span>
-          <span class="ssub" id="mosNodeLbl">Вузол #1</span>
+          <span>{{Керування||MOSFET Control}}</span>
+          <span class="ssub" id="mosNodeLbl">{{Вузол #1||Node #1}}</span>
         </div>
         <div class="mos-grid">
           <button type="button" role="switch" aria-checked="false" class="mos-btn" id="chgCard" onclick="toggleMosfetConfirm('chg')">
@@ -360,8 +376,8 @@ function gNav(id, el) {
               <div class="mos-sw"><div class="mos-knob"></div></div>
             </div>
             <div>
-              <div style="font-size:14px;font-weight:700">Заряд</div>
-              <div id="chgStateLbl" style="font-size:11px;color:var(--mut);margin-top:2px">Невідомо</div>
+              <div style="font-size:14px;font-weight:700">{{Заряд||Charge}}</div>
+              <div id="chgStateLbl" style="font-size:11px;color:var(--mut);margin-top:2px">{{Невідомо||Unknown}}</div>
             </div>
           </button>
           <button type="button" role="switch" aria-checked="false" class="mos-btn" id="dsgCard" onclick="toggleMosfetConfirm('dsg')">
@@ -370,36 +386,35 @@ function gNav(id, el) {
               <div class="mos-sw"><div class="mos-knob"></div></div>
             </div>
             <div>
-              <div style="font-size:14px;font-weight:700">Розряд</div>
-              <div id="dsgStateLbl" style="font-size:11px;color:var(--mut);margin-top:2px">Невідомо</div>
+              <div style="font-size:14px;font-weight:700">{{Розряд||Discharge}}</div>
+              <div id="dsgStateLbl" style="font-size:11px;color:var(--mut);margin-top:2px">{{Невідомо||Unknown}}</div>
             </div>
           </button>
         </div>
       </div>
 
-      <!-- Selected Node Details (cells, temps, protections, ESP info) -->
       <div class="box" id="nodeDetailBox">
         <div class="stitle">
-          <span>Деталі вузла: <b id="bmsName" style="color:var(--ac)">--</b></span>
+          <span>{{Деталі вузла||Node details}}: <b id="bmsName" style="color:var(--ac)">--</b></span>
           <div style="display:flex;gap:6px;align-items:center">
-            <span id="balInd" style="font-size:10px;color:var(--warn);display:none">⚡ Балансування</span>
-            <span class="chip" id="cellChip">-- клітин</span>
+            <span id="balInd" style="font-size:10px;color:var(--warn);display:none">⚡ {{Балансування||Balancing}}</span>
+            <span class="chip" id="cellChip">-- {{клітин||cells}}</span>
           </div>
         </div>
         <div style="margin-bottom:10px">
           <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:4px">
-            <span style="color:var(--mut)">Заряд вузла</span>
-            <span class="num" style="font-weight:700"><span id="socN">--%</span> · <span id="socAh">-- / -- Аг</span></span>
+            <span style="color:var(--mut)">{{Заряд вузла||Node SoC}}</span>
+            <span class="num" style="font-weight:700"><span id="socN">--%</span> · <span id="socAh">-- / -- {{Аг||Ah}}</span></span>
           </div>
           <div class="bar"><div class="bar-f" id="socF" style="width:0%"></div></div>
         </div>
         <div class="trow" id="tRow"></div>
         <div class="cgrid" id="cellGrid">
-          <div style="color:var(--mut);font-size:11px;grid-column:1/-1">BMS не підключено</div>
+          <div style="color:var(--mut);font-size:11px;grid-column:1/-1">{{BMS не підключено||BMS not connected}}</div>
         </div>
         <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--brd)">
           <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--mut);margin-bottom:6px">
-            <span>Захисні прапори JBD</span>
+            <span>{{Захисні прапори JBD||JBD Protection Flags}}</span>
             <span>Raw: <code id="protRaw" style="color:var(--ac)">0x0000</code></span>
           </div>
           <div class="fgrid" id="flagGrid"></div>
@@ -415,184 +430,271 @@ function gNav(id, el) {
   </div>
 
   <div class="rinfo">
-    <span id="lastUpd">Не оновлено</span>
+    <span id="lastUpd">{{Не оновлено||Not updated}}</span>
     <span>|</span><span>WiFi IP: <span id="wifiIp" style="color:var(--ac)">--</span></span>
-    <span id="hubTotPwr" style="display:none">0 Вт</span>
+    <span id="hubTotPwr" style="display:none">0 {{Вт||W}}</span>
   </div>
 
-  <footer>ESP32-S3 Super Mini · JBD BMS · LittleFS</footer>
+  <footer id="ftrInfo">JBD BMS · ESP-NOW Mesh</footer>
 </div>
 
 <!-- ═══════════════════════════════════════════ -->
-<!--  PAGE 2 — NETWORK                           -->
+<!--  PAGE 2 — NETWORK, BLE, ESP-NOW & DISPLAY   -->
 <!-- ═══════════════════════════════════════════ -->
 <div class="pg" id="pg-net">
-  <div class="sg">
-    <h3>📶 Wi-Fi STA — підключення ESP32 до мережі</h3>
+
+  <!-- SoftAP info card for Repeater -->
+  <div class="sg" id="repApInfoCard" style="display:none">
+    <h3>📡 {{Сервісна точка доступу репітера||Repeater Service Access Point}}</h3>
+    <div class="strow">
+      <span class="chip ok" id="repInfoSsid">AP: JBD-Repeater-Setup</span>
+      <span class="chip" id="repInfoIp">IP: 192.168.4.1</span>
+      <span class="chip" id="repInfoClients">{{Клієнтів||Clients}}: 0</span>
+    </div>
+    <div class="hint">{{Сервісна AP активна перші 60 с після подачі живлення або натискання кнопки BOOT. Репітер працює без підключення до роутера та без BMS.||Service AP stays active for 60 s after boot or BOOT button press. Repeater operates without router Wi-Fi or BMS.}}</div>
+  </div>
+
+  <!-- Wi-Fi STA card (Hub & Node only) -->
+  <div class="sg" id="wifiStaCard">
+    <h3>📶 {{Wi-Fi STA — підключення ESP32 до мережі||Wi-Fi STA — Connect ESP32 to Router}}</h3>
     <div class="hint" style="margin-bottom:10px">
-      AP завжди активна: <code>JBD-BMS-ESP32</code>
+      {{Власна точка доступу||Local Access Point}}: <code id="apSsidBadge">JBD-BMS</code>
     </div>
 
     <div class="strow">
-      <button class="bac" id="wScanBtn" onclick="wifiScan()">⟳ Сканувати</button>
+      <button class="bac" id="wScanBtn" onclick="wifiScan()">⟳ {{Сканувати||Scan}}</button>
       <span class="chip" id="wChip">
         <span class="dot" id="wDot" style="width:6px;height:6px"></span>&nbsp;
-        <span id="wTxt">завантаження...</span>
+        <span id="wTxt">{{завантаження...||loading...}}</span>
       </span>
       <span id="wCurIp" style="font-size:11px;color:var(--ac)"></span>
     </div>
 
     <div class="wlist" id="wList">
-      <div style="padding:16px;text-align:center;color:var(--mut);font-size:11px">Натисніть «Сканувати»</div>
+      <div style="padding:16px;text-align:center;color:var(--mut);font-size:11px">{{Натисніть «Сканувати»||Click "Scan"}}</div>
     </div>
 
     <div class="field">
       <label>SSID</label>
-      <input id="wSsid" type="text" placeholder="SSID мережі">
+      <input id="wSsid" type="text" placeholder="{{SSID мережі||Network SSID}}">
     </div>
     <div class="field">
-      <label>Пароль</label>
-      <input id="wPass" type="password" placeholder="Пароль Wi-Fi" autocomplete="new-password">
+      <label>{{Пароль||Password}}</label>
+      <input id="wPass" type="password" placeholder="{{Пароль Wi-Fi||Wi-Fi password}}" autocomplete="new-password">
     </div>
     <hr class="hr">
     <div class="btns">
-      <button class="bac2" onclick="wifiSave()">💾 Зберегти і підключити</button>
+      <button class="bac2" onclick="wifiSave()">💾 {{Зберегти і підключити||Save &amp; Connect}}</button>
     </div>
   </div>
 
+  <!-- ESP-NOW Status & Discovery card -->
+  <div class="sg" id="espnowCard">
+    <h3>🔗 {{ESP-NOW радіомережа та пошук пристроїв||ESP-NOW Radio &amp; Device Discovery}}</h3>
+    <div class="strow">
+      <span class="chip" id="enCardChip"><span class="dot wn" id="enCardDot" style="width:6px;height:6px"></span>&nbsp;<span id="enCardTxt">--</span></span>
+      <span class="chip">{{Канал||Channel}}: <b id="enCardCh">6</b></span>
+      <button type="button" class="bac" id="findDevBtn" style="display:none;margin-left:auto" onclick="openEspnowModal()">🔍 {{Знайти пристрій||Find device}}</button>
+    </div>
+    <div class="hint" id="enCardHint">{{Для надійного зв'язку усі пристрої ESP-NOW (Хаб, Вузли, Репітери) мають працювати на одному радіоканалі (1–13).||All ESP-NOW devices (Hub, Nodes, Repeaters) must share the same radio channel (1–13).}}</div>
+  </div>
+
+  <!-- BLE BMS card (Node & Hub; hidden on Repeater) -->
   <div class="sg" id="bleCard">
-    <h3>🔵 Bluetooth (BLE) — підключення до JBD BMS</h3>
+    <h3>🔵 Bluetooth (BLE) — {{підключення до JBD BMS||Connect to JBD BMS}}</h3>
     <div class="hint" id="bleRoleHint" style="display:none;margin-bottom:10px;color:var(--warn)">
-      ℹ️ BLE використовується лише в ролі Ноди батареї (ROLE_BMS_NODE = 1). Поточна роль: <b id="bleRoleName">--</b>.
+      ℹ {{Репітер не використовує BLE.||Repeater does not use BLE.}}
     </div>
 
     <div class="strow">
       <span class="chip" id="bChip">
         <span class="dot" id="bDot" style="width:6px;height:6px"></span>&nbsp;
-        <span id="bTxt">відключено</span>
+        <span id="bTxt">{{відключено||disconnected}}</span>
       </span>
       <span style="font-size:11px;color:var(--mut)">
-        Пристрій: <b id="bDevName" style="color:var(--txt)">—</b> · MAC: <code id="bSavedMac" style="color:var(--ac)">—</code>
+        {{Пристрій||Device}}: <b id="bDevName" style="color:var(--txt)">—</b> · MAC: <code id="bSavedMac" style="color:var(--ac)">—</code>
       </span>
     </div>
 
     <div class="btns" style="align-items:center">
-      <button class="bac" id="bScanBtn" onclick="bleScan()">🔍 Сканувати BLE</button>
-      <button class="ber" id="bDiscBtn" onclick="bleDisconnect()">🔌 Відключити</button>
+      <button class="bac" id="bScanBtn" onclick="bleScan()">🔍 {{Сканувати BLE||Scan BLE}}</button>
+      <button class="ber" id="bDiscBtn" onclick="bleDisconnect()">🔌 {{Відключити||Disconnect}}</button>
       <label style="font-size:11px;display:flex;align-items:center;gap:6px;cursor:pointer;margin-left:auto">
         <input type="checkbox" id="bAutoPoll" checked onchange="toggleAutoPoll(this.checked)" style="width:16px;height:16px;accent-color:var(--ac2)">
-        Автоопитування (Auto-poll)
+        {{Автоопитування||Auto-poll}}
       </label>
     </div>
 
     <div class="blist" id="bList">
-      <div style="padding:16px;text-align:center;color:var(--mut);font-size:11px">Натисніть «🔍 Сканувати BLE» для пошуку JBD BMS</div>
+      <div style="padding:16px;text-align:center;color:var(--mut);font-size:11px">{{Натисніть «🔍 Сканувати BLE» для пошуку JBD BMS||Click "Scan BLE" to search for JBD BMS}}</div>
     </div>
 
     <div class="field">
-      <label>Ручний ввід MAC-адреси BMS</label>
+      <label>{{Ручний ввід MAC-адреси BMS||Manual BMS MAC Address}}</label>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <input id="bManualMac" type="text" placeholder="AA:BB:CC:DD:EE:FF" style="flex:1;min-width:170px">
-        <button class="bac2" id="bManualBtn" onclick="bleConnectManual()">Підключити за MAC</button>
+        <button class="bac2" id="bManualBtn" onclick="bleConnectManual()">{{Підключити за MAC||Connect by MAC}}</button>
       </div>
-      <div class="hint">Використовуйте ручний ввід, якщо пристрій приховує назву в BLE-оголошенні.</div>
+      <div class="hint">{{Використовуйте ручний ввід, якщо пристрій приховує назву в BLE-оголошенні.||Use manual MAC entry if the BMS hides its BLE advertising name.}}</div>
+    </div>
+  </div>
+
+  <!-- Display Configuration & Safe Mode Card (Group C) -->
+  <div class="sg" id="dispCard">
+    <h3>🖥 {{Дисплей ST7789 (240×320 SPI)||ST7789 Display (240×320 SPI)}}</h3>
+
+    <div class="wbanner" id="dispSafeAlert" style="margin-bottom:10px">
+      <span style="font-size:16px;line-height:1">⚠</span>
+      <div>
+        <div class="wbanner-t">{{Дисплей вимкнено через збої завантаження||Display disabled after boot failures}}</div>
+        <div class="wbanner-d">{{Плата перезавантажувалась 3 рази поспіль під час ініціалізації дисплея. Перевірте піни GPIO, підключення або вимкніть дисплей.||Board rebooted 3 times consecutively during display init. Verify GPIO pins, wiring, or leave display disabled.}}</div>
+      </div>
+    </div>
+
+    <div id="dispUnsupportedHint" class="hint" style="display:none;color:var(--warn);margin-bottom:10px">
+      {{Ця прошивка зібрана без драйвера дисплея (NO_DISPLAY). Налаштування дисплея недоступні.||This firmware build excludes the display driver (NO_DISPLAY). Display configuration is unavailable.}}
+    </div>
+
+    <div id="dispFormWrap">
+      <div class="strow" style="margin-bottom:10px">
+        <label style="font-size:12px;font-weight:700;display:flex;align-items:center;gap:8px;cursor:pointer">
+          <input type="checkbox" id="d_enabled" style="width:17px;height:17px;accent-color:var(--ac2)">
+          {{Увімкнути дисплей на старті||Enable display on boot}}
+        </label>
+        <span class="chip" id="dispBoardChip">Board: --</span>
+      </div>
+
+      <div class="fpin" style="margin-bottom:10px">
+        <div class="field"><label>SCLK</label><input id="d_sclk" type="number" min="-1" max="48"></div>
+        <div class="field"><label>MOSI</label><input id="d_mosi" type="number" min="-1" max="48"></div>
+        <div class="field"><label>MISO (-1=off)</label><input id="d_miso" type="number" min="-1" max="48"></div>
+        <div class="field"><label>DC</label><input id="d_dc" type="number" min="-1" max="48"></div>
+        <div class="field"><label>CS</label><input id="d_cs" type="number" min="-1" max="48"></div>
+        <div class="field"><label>RST</label><input id="d_rst" type="number" min="-1" max="48"></div>
+        <div class="field"><label>BL (-1=3.3V)</label><input id="d_bl" type="number" min="-1" max="48"></div>
+      </div>
+
+      <div class="frow">
+        <div class="field">
+          <label>{{Орієнтація / Поворот||Rotation}}</label>
+          <select id="d_rot">
+            <option value="0">0° (0)</option>
+            <option value="1">90° (1)</option>
+            <option value="2">180° (2)</option>
+            <option value="3">270° (3)</option>
+          </select>
+        </div>
+        <div class="field" style="display:flex;align-items:center;padding-top:18px">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;font-size:12px;color:var(--txt)">
+            <input type="checkbox" id="d_inv" checked style="width:16px;height:16px;accent-color:var(--ac)">
+            {{Інверсія кольорів (ST7789 invert)||Invert colors (ST7789 invert)}}
+          </label>
+        </div>
+      </div>
+
+      <div class="hint" id="dispPinHint" style="margin-bottom:10px">
+        {{Не використовуйте піни USB D-/D+, Flash/PSRAM SPI, strapping/BOOT або вбудований LED. Прошивка перевіряє коректність пінів перед збереженням.||Do not use USB D-/D+, Flash/PSRAM SPI, strapping/BOOT, or onboard LED GPIOs. Firmware validates pins before saving.}}
+      </div>
+
+      <div class="btns">
+        <button type="button" onclick="resetDisplayDefaults()">↺ {{Скинути піни до стандартних||Reset pins to defaults}}</button>
+        <button type="button" class="bac2" onclick="saveDisplayConfig()">💾 {{Зберегти і перезавантажити||Save &amp; Reboot}}</button>
+      </div>
     </div>
   </div>
 </div>
 
 <!-- ═══════════════════════════════════════════ -->
-<!--  PAGE 3 — NETWORK, MQTT CLOUD & MESH        -->
+<!--  PAGE 3 — MESH, MQTT CLOUD & OTA            -->
 <!-- ═══════════════════════════════════════════ -->
 <div class="pg" id="pg-cloud">
   <div class="sg">
-    <h3>🔀 Роль пристрою та ESP-NOW Mesh</h3>
+    <h3>🔀 {{Параметри ролі та ESP-NOW Mesh||Role Info &amp; ESP-NOW Mesh}}</h3>
+    <div class="strow">
+      <span class="chip ok" id="cloudRoleBadge">{{Роль||Role}}: --</span>
+      <span class="chip" id="cloudVerBadge">FW: --</span>
+      <span class="chip" id="cloudBoardBadge">Board: --</span>
+    </div>
+    <div class="hint" style="margin-bottom:10px">{{Роль пристрою задається під час компіляції прошивки й не перемикається на платі.||Device role is compiled into the firmware image and cannot be changed on the device.}}</div>
+
     <div class="frow">
       <div class="field">
-        <label>Роль у мережі</label>
-        <select id="tRole" onchange="updateRoleHint()">
-          <option value="1">1 — Вузол батареї (BLE + ESP-NOW)</option>
-          <option value="2">2 — Репітер ESP-NOW (Ретранслятор)</option>
-          <option value="3">3 — Центральний Wi-Fi Хаб (PSRAM + MQTT)</option>
-        </select>
-        <div class="hint" id="tRepeaterHint" style="display:none;margin-top:6px;color:var(--warn);line-height:1.45">
-          У режимі репітера веб-інтерфейс працює перші 60 с після подачі живлення. Для примусового виходу в режим налаштування затисніть кнопку BOOT на платі на 5 секунд.
-        </div>
-      </div>
-      <div class="field">
-        <label>Wi-Fi / ESP-NOW канал (1–13)</label>
+        <label>{{Wi-Fi / ESP-NOW канал (1–13)||Wi-Fi / ESP-NOW channel (1–13)}}</label>
         <input id="tChannel" type="number" min="1" max="13" placeholder="6">
       </div>
-    </div>
-    <div class="frow">
-      <div class="field">
-        <label>Node ID (1–10 для вузла)</label>
+      <div class="field" id="nodeIdWrap">
+        <label>{{Node ID (1–10 для вузла)||Node ID (1–10 for Node)}}</label>
         <input id="tNodeId" type="number" min="1" max="10" placeholder="1">
       </div>
-      <div class="field">
-        <label>Назва батареї (Node Name)</label>
-        <input id="tNodeName" type="text" maxlength="23" placeholder="Battery-1">
-      </div>
     </div>
-    <div class="hint">Зміна ролі, каналу або Node ID автоматично перезапустить ESP32 для застосування налаштувань.</div>
+    <div class="field" id="nodeNameWrap">
+      <label>{{Назва батареї (Node Name)||Battery Name (Node Name)}}</label>
+      <input id="tNodeName" type="text" maxlength="23" placeholder="Battery-1">
+    </div>
+    <div class="hint">{{Зміна каналу або Node ID автоматично перезапустить ESP32 для застосування налаштувань.||Changing channel or Node ID automatically reboots ESP32 to apply changes.}}</div>
+    <div class="btns" id="meshOnlySaveWrap" style="margin-top:10px;margin-bottom:0;display:none">
+      <button type="button" class="bac2" onclick="saveCloudConfig()">💾 {{Зберегти параметри мережі||Save Network Settings}}</button>
+    </div>
   </div>
 
-  <div class="sg">
-    <h3>☁ Хмара MQTT (TLS, для Wi-Fi Хаба)</h3>
+  <!-- Cloud MQTT (Hub S3 only) -->
+  <div class="sg" id="cloudMqttCard">
+    <h3>☁ {{Хмара MQTT (TLS, для Wi-Fi Хаба)||MQTT Cloud (TLS, Wi-Fi Hub only)}}</h3>
     <div class="strow">
-      <span class="chip" id="mStatusChip">Статус: --</span>
+      <span class="chip" id="mStatusChip">{{Статус||Status}}: --</span>
       <span class="chip" id="mFwChip">FW: --</span>
-      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mEnabled"> Увімкнути MQTT</label>
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mEnabled"> {{Увімкнути MQTT||Enable MQTT}}</label>
     </div>
-    <div class="hint" id="mErrHint" style="color:var(--er);display:none;margin-bottom:6px"></div>
+    <div class="hint" id="mErrHint" style="color:var(--err);display:none;margin-bottom:6px"></div>
     <div class="frow">
       <div class="field">
-        <label>Host брокера (EMQX Cloud)</label>
+        <label>{{Host брокера (EMQX Cloud)||Broker Host (EMQX Cloud)}}</label>
         <input id="mHost" type="text" placeholder="u0964e0a.aka.eu-central-1.emqxsl.com">
       </div>
       <div class="field">
-        <label>Порт TLS</label>
+        <label>{{Порт TLS||TLS Port}}</label>
         <input id="mPort" type="number" min="1" max="65535" placeholder="8883">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>Логін MQTT</label>
+        <label>{{Логін MQTT||MQTT Username}}</label>
         <input id="mUser" type="text" placeholder="BMS-HUB">
       </div>
       <div class="field">
-        <label>Пароль MQTT (не повертається в API)</label>
-        <input id="mPass" type="password" placeholder="Залиште порожнім, щоб не змінювати">
+        <label>{{Пароль MQTT (не повертається в API)||MQTT Password (write-only)}}</label>
+        <input id="mPass" type="password" placeholder="{{Залиште порожнім, щоб не змінювати||Leave blank to keep unchanged}}">
       </div>
     </div>
     <div class="field">
-      <label>Префікс теми (за замовчуванням jbd/hub1)</label>
+      <label>{{Префікс теми (за замовчуванням jbd/hub1)||Topic prefix (default jbd/hub1)}}</label>
       <input id="mPrefix" type="text" placeholder="jbd/hub1">
     </div>
     <div class="frow" style="margin-top:6px">
-      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mAllowMosfet"> Дозволити віддалене керування MOSFET</label>
-      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mAllowOta"> Дозволити віддалене оновлення хаба</label>
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mAllowMosfet"> {{Дозволити віддалене керування MOSFET||Allow remote MOSFET control}}</label>
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mAllowOta"> {{Дозволити віддалене оновлення хаба||Allow remote Hub OTA}}</label>
     </div>
     <div style="margin-top:6px">
-      <label style="font-size:11px;display:flex;align-items:center;gap:6px;color:var(--wn)"><input type="checkbox" id="mAllowEeprom"> Дозволити віддалений запис в EEPROM BMS</label>
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px;color:var(--warn)"><input type="checkbox" id="mAllowEeprom"> {{Дозволити віддалений запис в EEPROM BMS||Allow remote BMS EEPROM write}}</label>
     </div>
-    <div class="hint" style="margin-top:6px">TLS-перевірка сертифіката (ISRG Root X1 + DigiCert Global Root G2) увімкнена завжди. Усі дозволи віддаленого керування за замовчуванням вимкнені.</div>
+    <div class="hint" style="margin-top:6px">{{TLS-перевірка сертифіката (ISRG Root X1 + DigiCert Global Root G2) увімкнена завжди. Усі дозволи віддаленого керування за замовчуванням вимкнені.||TLS certificate verification (ISRG Root X1 + DigiCert Global Root G2) is always enforced. All remote control permissions are off by default.}}</div>
     <hr class="hr">
     <div class="btns">
-      <button class="bac2" onclick="saveCloudConfig()">💾 Зберегти хмару і мережу</button>
-      <button onclick="loadCloudConfig()">⟳ Оновити</button>
+      <button class="bac2" onclick="saveCloudConfig()">💾 {{Зберегти хмару і мережу||Save Cloud &amp; Mesh}}</button>
+      <button onclick="loadCloudConfig()">⟳ {{Оновити||Refresh}}</button>
     </div>
   </div>
 
   <div class="sg">
-    <h3>⬆ OTA Оновлення прошивки (.bin)</h3>
+    <h3>⬆ {{OTA Оновлення прошивки (.bin)||OTA Firmware Update (.bin)}}</h3>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       <input type="file" id="otaFile" accept=".bin" style="font-size:11px;color:var(--txt)">
-      <button class="bwn" id="otaBtn" onclick="otaUpload()">🚀 Зашити OTA</button>
+      <button class="bwn" id="otaBtn" onclick="otaUpload()">🚀 {{Зашити OTA||Upload OTA}}</button>
     </div>
     <div id="otaProgWrap" style="display:none;margin-top:8px">
       <div class="bar" style="height:10px"><div class="bar-f" id="otaProgBar" style="width:0%;background:var(--ac);transition:width .15s"></div></div>
     </div>
-    <div class="hint" id="otaStat" style="margin-top:6px">Оберіть скомпільований *.app.bin файл прошивки (до 1.9 МБ)</div>
+    <div class="hint" id="otaStat" style="margin-top:6px">{{Оберіть скомпільований *.app.bin файл прошивки (до 1.9 МБ)||Select a compiled *.app.bin firmware file (up to 1.9 MB)}}</div>
   </div>
 </div>
 
@@ -601,69 +703,67 @@ function gNav(id, el) {
 <!-- ═══════════════════════════════════════════ -->
 <div class="pg" id="pg-eeprom">
   <div class="phdr">
-    <div class="logo">EEPROM <b>Налаштування та Аварії</b> <span class="chip" id="eepromNodeLbl" style="vertical-align:middle;margin-left:6px">Node 1</span></div>
+    <div class="logo">EEPROM <b>{{Налаштування та Аварії||Settings &amp; Fault Log}}</b> <span class="chip" id="eepromNodeLbl" style="vertical-align:middle;margin-left:6px">Node 1</span></div>
     <div class="srow">
-      <button class="bac" onclick="loadEEPROM()"><span class="spin" id="eLoadSpin" style="display:none"></span>⟳ Зчитати з BMS</button>
-      <button class="bac2" onclick="saveEEPROM()">💾 Записати в BMS</button>
-      <button onclick="exportEEPROMJson()">⬇ Експорт JSON</button>
-      <button onclick="importEEPROMJson()">⬆ Імпорт JSON</button>
+      <button class="bac" onclick="loadEEPROM()"><span class="spin" id="eLoadSpin" style="display:none"></span>⟳ {{Зчитати з BMS||Read from BMS}}</button>
+      <button class="bac2" onclick="saveEEPROM()">💾 {{Записати в BMS||Write to BMS}}</button>
+      <button onclick="exportEEPROMJson()">⬇ {{Експорт JSON||Export JSON}}</button>
+      <button onclick="importEEPROMJson()">⬆ {{Імпорт JSON||Import JSON}}</button>
       <input type="file" id="eImportFile" accept=".json,application/json" style="display:none" onchange="handleImportFile(event)">
     </div>
   </div>
 
-  <!-- Error Counters Section (0xAA) & Factory Info (0x15–0x17) -->
   <div class="sg">
-    <h3>Журнал аварій BMS (0xAA) та заводські дані (0x15–0x17)</h3>
+    <h3>{{Журнал аварій BMS (0xAA) та заводські дані (0x15–0x17)||BMS Fault Counters (0xAA) &amp; Factory Data (0x15–0x17)}}</h3>
     <div class="frow" style="margin-bottom:10px">
       <div class="field">
-        <label>Дата виробництва (0x15)</label>
+        <label>{{Дата виробництва (0x15)||Production Date (0x15)}}</label>
         <input type="text" id="e_mfg_date_str" readonly placeholder="--" style="opacity:.8">
       </div>
       <div class="field">
-        <label>Серійний номер (0x16)</label>
+        <label>{{Серійний номер (0x16)||Serial Number (0x16)}}</label>
         <input type="number" id="e_serial_num" readonly placeholder="0" style="opacity:.8">
       </div>
     </div>
     <div class="frow" style="margin-bottom:10px">
       <div class="field">
-        <label>Лічильник циклів (0x17)</label>
+        <label>{{Лічильник циклів (0x17)||Cycle Count (0x17)}}</label>
         <input type="number" id="e_cycle_cnt" placeholder="0">
       </div>
       <div class="field">
-        <label>Швидкість саморозряду (0x14, ×0.1%)</label>
+        <label>{{Швидкість саморозряду (0x14, ×0.1%)||Self-discharge Rate (0x14, ×0.1%)}}</label>
         <input type="number" id="e_dsg_rate" placeholder="2">
       </div>
     </div>
-    <div class="hint" style="margin-bottom:10px">Кількість спрацювань захистів за весь час експлуатації батареї:</div>
+    <div class="hint" style="margin-bottom:10px">{{Кількість спрацювань захистів за весь час експлуатації батареї:||Lifetime protection trigger counts:}}</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;font-size:11px" id="errorCountersGrid">
-      <div style="color:var(--mut)">Дані не зчитано</div>
+      <div style="color:var(--mut)">{{Дані не зчитано||No data read yet}}</div>
     </div>
   </div>
 
-  <!-- Capacity & 11-point SoC Curve -->
   <div class="sg">
-    <h3>Ємність та 11-точкова крива SoC (100% → 0%)</h3>
+    <h3>{{Ємність та 11-точкова крива SoC (100% → 0%)||Capacity &amp; 11-Point SoC Curve (100% → 0%)}}</h3>
     <div class="frow">
       <div class="field">
-        <label>Проєктна ємність (0x10, ×10 мА·год)</label>
+        <label>{{Проєктна ємність (0x10, ×10 мА·год)||Design Capacity (0x10, ×10 mAh)}}</label>
         <input type="number" id="e_design_cap" placeholder="10000">
       </div>
       <div class="field">
-        <label>Циклічна ємність (0x11, ×10 мА·год)</label>
+        <label>{{Циклічна ємність (0x11, ×10 мА·год)||Cycle Capacity (0x11, ×10 mAh)}}</label>
         <input type="number" id="e_cycle_cap" placeholder="10000">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>Напруга 100% (0x12, мВ/кліт.)</label>
+        <label>{{Напруга 100% (0x12, мВ/кліт.)||100% Cell Voltage (0x12, mV)}}</label>
         <input type="number" id="e_full_voltage" placeholder="3600">
       </div>
       <div class="field">
-        <label>Напруга 0% (0x13 end_of_voltage, мВ)</label>
+        <label>{{Напруга 0% (0x13 end_of_voltage, мВ)||0% Cell Voltage (0x13 end_of_voltage, mV)}}</label>
         <input type="number" id="e_end_voltage" placeholder="2800">
       </div>
     </div>
-    <div style="font-size:10px;color:var(--mut);margin:8px 0 4px">Точки напруги кривої SoC (мВ):</div>
+    <div style="font-size:10px;color:var(--mut);margin:8px 0 4px">{{Точки напруги кривої SoC (мВ):||SoC curve voltage points (mV):}}</div>
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px">
       <div class="field"><label>Cell 100% (0x47)</label><input type="number" id="e_cap_100" placeholder="3600"></div>
       <div class="field"><label>Cell 90% (0x42)</label><input type="number" id="e_cap_90" placeholder="3450"></div>
@@ -678,241 +778,186 @@ function gNav(id, el) {
     </div>
   </div>
 
-  <!-- Cell Protections -->
   <div class="sg">
-    <h3>Захист комірок та апаратний 2-й рівень (0x24–0x27, 0x36–0x39, 0x3D)</h3>
+    <h3>{{Захист комірок та апаратний 2-й рівень (0x24–0x27, 0x36–0x39, 0x3D)||Cell Protections &amp; HW Level 2 (0x24–0x27, 0x36–0x39, 0x3D)}}</h3>
     <div class="frow">
       <div class="field">
-        <label>COVP — Перенапруга комірки (0x24, мВ)</label>
+        <label>{{COVP — Перенапруга комірки (0x24, мВ)||COVP — Cell Overvoltage (0x24, mV)}}</label>
         <input type="number" id="e_covp" placeholder="3650">
-        <div class="hint">Діапазон: 2500–4500 мВ</div>
+        <div class="hint">{{Діапазон: 2500–4500 мВ||Range: 2500–4500 mV}}</div>
       </div>
       <div class="field">
-        <label>COVP Rel — Відновлення (0x25, мВ)</label>
+        <label>{{COVP Rel — Відновлення (0x25, мВ)||COVP Rel — Release (0x25, mV)}}</label>
         <input type="number" id="e_covp_rel" placeholder="3400">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>CUVP — Перерозряд комірки (0x26, мВ)</label>
+        <label>{{CUVP — Перерозряд комірки (0x26, мВ)||CUVP — Cell Undervoltage (0x26, mV)}}</label>
         <input type="number" id="e_cuvp" placeholder="2500">
-        <div class="hint">Діапазон: 2000–3500 мВ</div>
+        <div class="hint">{{Діапазон: 2000–3500 мВ||Range: 2000–3500 mV}}</div>
       </div>
       <div class="field">
-        <label>CUVP Rel — Відновлення (0x27, мВ)</label>
+        <label>{{CUVP Rel — Відновлення (0x27, мВ)||CUVP Rel — Release (0x27, mV)}}</label>
         <input type="number" id="e_cuvp_rel" placeholder="2700">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>Затримка COVP (0x3D hi, сек)</label>
+        <label>{{Затримка COVP (0x3D hi, сек)||COVP Delay (0x3D hi, s)}}</label>
         <input type="number" id="e_covp_delay" placeholder="2">
       </div>
       <div class="field">
-        <label>Затримка CUVP (0x3D lo, сек)</label>
+        <label>{{Затримка CUVP (0x3D lo, сек)||CUVP Delay (0x3D lo, s)}}</label>
         <input type="number" id="e_cuvp_delay" placeholder="2">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>COVP High (0x36) — 2-й рівень OV (мВ)</label>
+        <label>{{COVP High (0x36) — 2-й рівень OV (мВ)||COVP High (0x36) — Level 2 OV (mV)}}</label>
         <input type="number" id="e_covp_high" placeholder="3900">
       </div>
       <div class="field">
-        <label>CUVP High (0x37) — 2-й рівень UV (мВ)</label>
+        <label>{{CUVP High (0x37) — 2-й рівень UV (мВ)||CUVP High (0x37) — Level 2 UV (mV)}}</label>
         <input type="number" id="e_cuvp_high" placeholder="2200">
       </div>
     </div>
     <div class="field">
-      <label>Затримки 2-го рівня OV/UV та SC Rel (0x39, raw U16)</label>
+      <label>{{Затримки 2-го рівня OV/UV та SC Rel (0x39, raw U16)||Level 2 OV/UV &amp; SC Rel Delays (0x39, raw U16)}}</label>
       <input type="number" id="e_cxvp_high_delay_sc_rel" placeholder="0">
     </div>
   </div>
 
-  <!-- Pack & Current Group -->
   <div class="sg">
-    <h3>Захист батареї, струму та КЗ (0x20–0x23, 0x28–0x2A, 0x38, 0x3C, 0x3E–0x3F)</h3>
+    <h3>{{Захист батареї, струму та КЗ (0x20–0x23, 0x28–0x2A, 0x38, 0x3C, 0x3E–0x3F)||Pack, Current &amp; Short-Circuit Protections (0x20–0x23, 0x28–0x2A, 0x38, 0x3C, 0x3E–0x3F)}}</h3>
     <div class="frow">
       <div class="field">
-        <label>POVP — Перенапр. батареї (0x20, ×10 мВ)</label>
+        <label>{{POVP — Перенапр. батареї (0x20, ×10 мВ)||POVP — Pack Overvoltage (0x20, ×10 mV)}}</label>
         <input type="number" id="e_povp" placeholder="5800">
       </div>
       <div class="field">
-        <label>POVP Rel — Відновл. пакету (0x21, ×10 мВ)</label>
+        <label>{{POVP Rel — Відновл. пакету (0x21, ×10 мВ)||POVP Rel — Release (0x21, ×10 mV)}}</label>
         <input type="number" id="e_povp_rel" placeholder="5600">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>PUVP — Перерозряд батареї (0x22, ×10 мВ)</label>
+        <label>{{PUVP — Перерозряд батареї (0x22, ×10 мВ)||PUVP — Pack Undervoltage (0x22, ×10 mV)}}</label>
         <input type="number" id="e_puvp" placeholder="4000">
       </div>
       <div class="field">
-        <label>PUVP Rel — Відновл. пакету (0x23, ×10 мВ)</label>
+        <label>{{PUVP Rel — Відновл. пакету (0x23, ×10 мВ)||PUVP Rel — Release (0x23, ×10 mV)}}</label>
         <input type="number" id="e_puvp_rel" placeholder="4300">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>Затримка POVP (0x3C hi, сек)</label>
+        <label>{{Затримка POVP (0x3C hi, сек)||POVP Delay (0x3C hi, s)}}</label>
         <input type="number" id="e_povp_delay" placeholder="2">
       </div>
       <div class="field">
-        <label>Затримка PUVP (0x3C lo, сек)</label>
+        <label>{{Затримка PUVP (0x3C lo, сек)||PUVP Delay (0x3C lo, s)}}</label>
         <input type="number" id="e_puvp_delay" placeholder="2">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>CHGOC — Струм заряду (0x28, ×10 мА)</label>
+        <label>{{CHGOC — Струм заряду (0x28, ×10 мА)||CHGOC — Charge Current (0x28, ×10 mA)}}</label>
         <input type="number" id="e_chgoc" placeholder="5000">
       </div>
       <div class="field">
-        <label>DSGOC — Струм розряду (0x29, ×10 мА)</label>
+        <label>{{DSGOC — Струм розряду (0x29, ×10 мА)||DSGOC — Discharge Current (0x29, ×10 mA)}}</label>
         <input type="number" id="e_dsgoc" placeholder="10000">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>Затримка CHGOC (0x3E hi, сек)</label>
+        <label>{{Затримка CHGOC (0x3E hi, сек)||CHGOC Delay (0x3E hi, s)}}</label>
         <input type="number" id="e_chgoc_delay" placeholder="5">
       </div>
       <div class="field">
-        <label>Відновл. CHGOC (0x3E lo, сек)</label>
+        <label>{{Відновл. CHGOC (0x3E lo, сек)||CHGOC Release (0x3E lo, s)}}</label>
         <input type="number" id="e_chgoc_rel" placeholder="30">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>Затримка DSGOC (0x3F hi, сек)</label>
+        <label>{{Затримка DSGOC (0x3F hi, сек)||DSGOC Delay (0x3F hi, s)}}</label>
         <input type="number" id="e_dsgoc_delay" placeholder="5">
       </div>
       <div class="field">
-        <label>Відновл. DSGOC (0x3F lo, сек)</label>
+        <label>{{Відновл. DSGOC (0x3F lo, сек)||DSGOC Release (0x3F lo, s)}}</label>
         <input type="number" id="e_dsgoc_rel" placeholder="30">
       </div>
     </div>
     <div class="frow">
       <div class="field">
-        <label>SC &amp; DSGOC2 (0x38) — Апаратне КЗ</label>
+        <label>{{SC &amp; DSGOC2 (0x38) — Апаратне КЗ||SC &amp; DSGOC2 (0x38) — HW Short Circuit}}</label>
         <input type="number" id="e_sc_dsgoc2" placeholder="0">
       </div>
       <div class="field">
-        <label>Опір шунта Shunt Res (0x2A, ×0.1 мОм)</label>
+        <label>{{Опір шунта Shunt Res (0x2A, ×0.1 мОм)||Shunt Resistance (0x2A, ×0.1 mΩ)}}</label>
         <input type="number" id="e_shunt_res" placeholder="10">
       </div>
     </div>
   </div>
 
-  <!-- Temperature Protections Group -->
   <div class="sg">
-    <h3>Температурні захисти (0x18–0x1F, 0x3A–0x3B)</h3>
+    <h3>{{Температурні захисти (0x18–0x1F, 0x3A–0x3B)||Temperature Protections (0x18–0x1F, 0x3A–0x3B)}}</h3>
     <div class="frow">
-      <div class="field">
-        <label>CHGOT — Перегрів заряду (0x18, °C)</label>
-        <input type="number" step="0.1" id="e_chgot" placeholder="60">
-      </div>
-      <div class="field">
-        <label>CHGOT Rel — Відновлення (0x19, °C)</label>
-        <input type="number" step="0.1" id="e_chgot_rel" placeholder="50">
-      </div>
+      <div class="field"><label>{{CHGOT — Перегрів заряду (0x18, °C)||CHGOT — Charge Overtemp (0x18, °C)}}</label><input type="number" step="0.1" id="e_chgot" placeholder="60"></div>
+      <div class="field"><label>{{CHGOT Rel — Відновлення (0x19, °C)||CHGOT Rel — Release (0x19, °C)}}</label><input type="number" step="0.1" id="e_chgot_rel" placeholder="50"></div>
     </div>
     <div class="frow">
-      <div class="field">
-        <label>CHGUT — Переохол. заряду (0x1A, °C)</label>
-        <input type="number" step="0.1" id="e_chgut" placeholder="0">
-      </div>
-      <div class="field">
-        <label>CHGUT Rel — Відновлення (0x1B, °C)</label>
-        <input type="number" step="0.1" id="e_chgut_rel" placeholder="5">
-      </div>
+      <div class="field"><label>{{CHGUT — Переохол. заряду (0x1A, °C)||CHGUT — Charge Undertemp (0x1A, °C)}}</label><input type="number" step="0.1" id="e_chgut" placeholder="0"></div>
+      <div class="field"><label>{{CHGUT Rel — Відновлення (0x1B, °C)||CHGUT Rel — Release (0x1B, °C)}}</label><input type="number" step="0.1" id="e_chgut_rel" placeholder="5"></div>
     </div>
     <div class="frow">
-      <div class="field">
-        <label>Затримка CHGOT (0x3A hi, сек)</label>
-        <input type="number" id="e_chgot_delay" placeholder="2">
-      </div>
-      <div class="field">
-        <label>Затримка CHGUT (0x3A lo, сек)</label>
-        <input type="number" id="e_chgut_delay" placeholder="2">
-      </div>
+      <div class="field"><label>{{Затримка CHGOT (0x3A hi, сек)||CHGOT Delay (0x3A hi, s)}}</label><input type="number" id="e_chgot_delay" placeholder="2"></div>
+      <div class="field"><label>{{Затримка CHGUT (0x3A lo, сек)||CHGUT Delay (0x3A lo, s)}}</label><input type="number" id="e_chgut_delay" placeholder="2"></div>
     </div>
     <div class="frow">
-      <div class="field">
-        <label>DSGOT — Перегрів розряду (0x1C, °C)</label>
-        <input type="number" step="0.1" id="e_dsgot" placeholder="70">
-      </div>
-      <div class="field">
-        <label>DSGOT Rel — Відновлення (0x1D, °C)</label>
-        <input type="number" step="0.1" id="e_dsgot_rel" placeholder="60">
-      </div>
+      <div class="field"><label>{{DSGOT — Перегрів розряду (0x1C, °C)||DSGOT — Discharge Overtemp (0x1C, °C)}}</label><input type="number" step="0.1" id="e_dsgot" placeholder="70"></div>
+      <div class="field"><label>{{DSGOT Rel — Відновлення (0x1D, °C)||DSGOT Rel — Release (0x1D, °C)}}</label><input type="number" step="0.1" id="e_dsgot_rel" placeholder="60"></div>
     </div>
     <div class="frow">
-      <div class="field">
-        <label>DSGUT — Переохол. розряду (0x1E, °C)</label>
-        <input type="number" step="0.1" id="e_dsgut" placeholder="-20">
-      </div>
-      <div class="field">
-        <label>DSGUT Rel — Відновлення (0x1F, °C)</label>
-        <input type="number" step="0.1" id="e_dsgut_rel" placeholder="-15">
-      </div>
+      <div class="field"><label>{{DSGUT — Переохол. розряду (0x1E, °C)||DSGUT — Discharge Undertemp (0x1E, °C)}}</label><input type="number" step="0.1" id="e_dsgut" placeholder="-20"></div>
+      <div class="field"><label>{{DSGUT Rel — Відновлення (0x1F, °C)||DSGUT Rel — Release (0x1F, °C)}}</label><input type="number" step="0.1" id="e_dsgut_rel" placeholder="-15"></div>
     </div>
     <div class="frow">
-      <div class="field">
-        <label>Затримка DSGOT (0x3B hi, сек)</label>
-        <input type="number" id="e_dsgot_delay" placeholder="2">
-      </div>
-      <div class="field">
-        <label>Затримка DSGUT (0x3B lo, сек)</label>
-        <input type="number" id="e_dsgut_delay" placeholder="2">
-      </div>
+      <div class="field"><label>{{Затримка DSGOT (0x3B hi, сек)||DSGOT Delay (0x3B hi, s)}}</label><input type="number" id="e_dsgot_delay" placeholder="2"></div>
+      <div class="field"><label>{{Затримка DSGUT (0x3B lo, сек)||DSGUT Delay (0x3B lo, s)}}</label><input type="number" id="e_dsgut_delay" placeholder="2"></div>
     </div>
   </div>
 
-  <!-- Balancer & Config Group -->
   <div class="sg">
-    <h3>Балансир, бітові маски та конфігурація (0x2B–0x31)</h3>
+    <h3>{{Балансир, бітові маски та конфігурація (0x2B–0x31)||Balancer, Bitmasks &amp; Configuration (0x2B–0x31)}}</h3>
     <div class="frow">
-      <div class="field">
-        <label>Старт балансування (0x2B, мВ)</label>
-        <input type="number" id="e_bal_start" placeholder="3400">
-      </div>
-      <div class="field">
-        <label>Дельта балансування (0x2C, мВ)</label>
-        <input type="number" id="e_bal_window" placeholder="30">
-      </div>
+      <div class="field"><label>{{Старт балансування (0x2B, мВ)||Balance Start (0x2B, mV)}}</label><input type="number" id="e_bal_start" placeholder="3400"></div>
+      <div class="field"><label>{{Дельта балансування (0x2C, мВ)||Balance Delta (0x2C, mV)}}</label><input type="number" id="e_bal_window" placeholder="30"></div>
     </div>
     <div class="frow">
-      <div class="field">
-        <label>Кількість комірок Cell Count (0x2F, S)</label>
-        <input type="number" id="e_cell_cnt" placeholder="16">
-      </div>
-      <div class="field">
-        <label>Керування FET (0x30 fet_ctrl)</label>
-        <input type="number" id="e_fet_ctrl" placeholder="0">
-      </div>
+      <div class="field"><label>{{Кількість комірок Cell Count (0x2F, S)||Cell Count (0x2F, S)}}</label><input type="number" id="e_cell_cnt" placeholder="16"></div>
+      <div class="field"><label>{{Керування FET (0x30 fet_ctrl)||FET Control (0x30 fet_ctrl)}}</label><input type="number" id="e_fet_ctrl" placeholder="0"></div>
     </div>
-    <div class="field">
-      <label>Таймер LED (0x31, сек)</label>
-      <input type="number" id="e_led_timer" placeholder="60">
-    </div>
+    <div class="field"><label>{{Таймер LED (0x31, сек)||LED Timer (0x31, s)}}</label><input type="number" id="e_led_timer" placeholder="60"></div>
 
     <hr class="hr">
     <div class="stitle">
-      <span>Функціональна конфігурація (0x2D func_config)</span>
+      <span>{{Функціональна конфігурація (0x2D func_config)||Function Config (0x2D func_config)}}</span>
       <span class="chip" id="e_func_hex">0x0000</span>
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:12px;font-size:11px">
-      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_0" onchange="updateMaskChips()"> switch (bit0 вимикач)</label>
-      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_1" onchange="updateMaskChips()"> scrl (bit1 екран/підсв.)</label>
-      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_2" onchange="updateMaskChips()"> balance_en (bit2 балансир)</label>
-      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_3" onchange="updateMaskChips()"> chg_balance_en (bit3 при заряді)</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_0" onchange="updateMaskChips()"> switch (bit0 {{вимикач||switch}})</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_1" onchange="updateMaskChips()"> scrl (bit1 {{екран/підсв.||scrl}})</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_2" onchange="updateMaskChips()"> balance_en (bit2 {{балансир||balancer}})</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_3" onchange="updateMaskChips()"> chg_balance_en (bit3 {{при заряді||chg bal}})</label>
       <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_4" onchange="updateMaskChips()"> led_en (bit4 LED)</label>
-      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_5" onchange="updateMaskChips()"> led_num (bit5 числовий LED)</label>
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="fc_5" onchange="updateMaskChips()"> led_num (bit5 {{числовий LED||num LED}})</label>
     </div>
 
     <div class="stitle">
-      <span>Увімкнені датчики NTC (0x2E ntc_config)</span>
+      <span>{{Увімкнені датчики NTC (0x2E ntc_config)||Enabled NTC Sensors (0x2E ntc_config)}}</span>
       <span class="chip" id="e_ntc_hex">0x0000</span>
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(95px,1fr));gap:8px;font-size:11px">
@@ -928,30 +973,73 @@ function gNav(id, el) {
   </div>
 </div>
 
+<!-- ═══════════════════════════════════════════ -->
+<!--  ESP-NOW DEVICE DISCOVERY MODAL             -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="modal-back" id="espnowModal" onclick="if(event.target===this)closeEspnowModal()">
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="espnowModalTitle">
+    <div class="stitle" style="margin-bottom:10px">
+      <span id="espnowModalTitle">🔍 {{Пошук пристроїв ESP-NOW||ESP-NOW Device Discovery}}</span>
+      <button type="button" onclick="closeEspnowModal()" style="padding:4px 10px">✕</button>
+    </div>
+    <div class="btns" style="margin-bottom:8px">
+      <button type="button" class="bac" id="scanListenBtn" onclick="startEspnowScan('listen')">📡 {{Прослухати ефір (30 с, поточний канал)||Listen on current channel (30 s)}}</button>
+      <button type="button" class="bwn" id="scanChanBtn" onclick="startEspnowScan('channels')">🌐 {{Сканувати канали 1–13 (~40 с)||Scan channels 1–13 (~40 s)}}</button>
+      <button type="button" onclick="loadEspnowDiscovery()">⟳ {{Оновити||Refresh}}</button>
+    </div>
+    <div class="hint" id="espnowScanStat">{{Натисніть один із режимів сканування, щоб побачити усі пристрої ESP-NOW в ефірі.||Select a scan mode to discover ESP-NOW devices on the air.}}</div>
+
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead>
+          <tr>
+            <th>MAC</th>
+            <th>{{Роль||Role}}</th>
+            <th>Node ID</th>
+            <th>{{Канал||Ch}}</th>
+            <th>{{Статус||Status}}</th>
+            <th>{{Був||Seen}}</th>
+          </tr>
+        </thead>
+        <tbody id="espnowPeersBody">
+          <tr><td colspan="6" style="color:var(--mut);text-align:center">{{Немає зафіксованих пристроїв||No devices heard yet}}</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div id="espnowGuideBox" class="hint" style="margin-top:10px;display:none;background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.35);border-radius:10px;padding:9px 11px;color:var(--txt)"></div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
 'use strict';
 
+const EP_INFO = '/api/info';
+const EP_DISPLAY_CFG = '/api/display';
+const EP_ESPNOW = '/api/espnow';
+const EP_ESPNOW_SCAN = '/api/espnow/scan';
 const EP_DATA = '/data';
-const EP_CONTROL = '/control';
 const EP_SCAN = '/scan';
 const EP_WIFISCAN = '/wifiscan';
 const EP_WIFICONNECT = '/wificonnect';
 const EP_CONNECT = '/connect';
 const EP_AUTOPOLL = '/autopoll';
 const EP_DISCONNECT = '/disconnect';
-const EP_DISPLAY = '/display';
 const EP_UPDATE = '/update';
 
-function gNav(id, el) {
-  document.querySelectorAll('.pg').forEach(p => p.classList.remove('on'));
-  document.querySelectorAll('.tab').forEach(t => t.classList.remove('on'));
-  const pg = document.getElementById('pg-' + id);
-  if (pg) pg.classList.add('on');
-  if (el && el.classList) el.classList.add('on');
-  if (id === 'net' && typeof loadBleNetState === 'function') loadBleNetState();
-}
+let boardInfo = {
+  role: 1,
+  lang: '__LANG__',
+  board: 's3',
+  version: 'dev',
+  hwDisplaySupported: true,
+  displayEnabled: false,
+  displaySafeDisabled: false,
+  bleSupported: true,
+  apName: 'JBD-BMS'
+};
 
 let _tt;
 function toast(msg, type = 'ok') {
@@ -960,23 +1048,23 @@ function toast(msg, type = 'ok') {
   el.textContent = msg;
   el.className = 'toast show ' + type;
   clearTimeout(_tt);
-  _tt = setTimeout(() => el.className = 'toast', 2800);
+  _tt = setTimeout(() => el.className = 'toast', 3200);
 }
 
 const FLAGS = [
-  { bit:0,  k:'cell_ovp', l:'bit0 — Клітина: перенапруга'   },
-  { bit:1,  k:'cell_uvp', l:'bit1 — Клітина: недонапруга'   },
-  { bit:2,  k:'pack_ovp', l:'bit2 — Пакет: перенапруга'     },
-  { bit:3,  k:'pack_uvp', l:'bit3 — Пакет: недонапруга'     },
-  { bit:4,  k:'chg_otp',  l:'bit4 — Перегрів (заряд)'       },
-  { bit:5,  k:'chg_utp',  l:'bit5 — Переохол. (заряд)'      },
-  { bit:6,  k:'dsg_otp',  l:'bit6 — Перегрів (розряд)'      },
-  { bit:7,  k:'dsg_utp',  l:'bit7 — Переохол. (розряд)'     },
-  { bit:8,  k:'chg_ocp',  l:'bit8 — Перевантаж. (заряд)'    },
-  { bit:9,  k:'dsg_ocp',  l:'bit9 — Перевантаж. (розряд)'   },
-  { bit:10, k:'scp',      l:'bit10 — Коротке замикання'      },
-  { bit:11, k:'afe_err',  l:'bit11 — Помилка AFE/IC'         },
-  { bit:12, k:'sw_lock',  l:'bit12 — Software lock MOS'      },
+  { bit:0,  k:'cell_ovp', l:'bit0 — {{Клітина: перенапруга||Cell Overvoltage}}' },
+  { bit:1,  k:'cell_uvp', l:'bit1 — {{Клітина: недонапруга||Cell Undervoltage}}' },
+  { bit:2,  k:'pack_ovp', l:'bit2 — {{Пакет: перенапруга||Pack Overvoltage}}' },
+  { bit:3,  k:'pack_uvp', l:'bit3 — {{Пакет: недонапруга||Pack Undervoltage}}' },
+  { bit:4,  k:'chg_otp',  l:'bit4 — {{Перегрів (заряд)||Charge Overtemp}}' },
+  { bit:5,  k:'chg_utp',  l:'bit5 — {{Переохол. (заряд)||Charge Undertemp}}' },
+  { bit:6,  k:'dsg_otp',  l:'bit6 — {{Перегрів (розряд)||Discharge Overtemp}}' },
+  { bit:7,  k:'dsg_utp',  l:'bit7 — {{Переохол. (розряд)||Discharge Undertemp}}' },
+  { bit:8,  k:'chg_ocp',  l:'bit8 — {{Перевантаж. (заряд)||Charge Overcurrent}}' },
+  { bit:9,  k:'dsg_ocp',  l:'bit9 — {{Перевантаж. (розряд)||Discharge Overcurrent}}' },
+  { bit:10, k:'scp',      l:'bit10 — {{Коротке замикання||Short Circuit}}' },
+  { bit:11, k:'afe_err',  l:'bit11 — {{Помилка AFE/IC||AFE/IC Error}}' },
+  { bit:12, k:'sw_lock',  l:'bit12 — {{Software lock MOS||Software lock MOS}}' }
 ];
 function initFlagGrid() {
   const fg = document.getElementById('flagGrid');
@@ -992,6 +1080,12 @@ let cachedNodes = [];
 let lastPollAtMs = 0;
 let curChgMos = false;
 let curDsgMos = false;
+let curWifiConnected = false;
+let espnowTimer = null;
+
+function escHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
 
 function toggleHubTheme() {
   const cur = document.documentElement.getAttribute('data-theme');
@@ -1007,6 +1101,326 @@ function toggleHubTheme() {
   if (btn && document.documentElement.getAttribute('data-theme') === 'light') btn.textContent = '🌙';
 })();
 
+function jumpToDisplaySettings() {
+  const tab = document.getElementById('tab-net');
+  gNav('net', tab);
+  setTimeout(() => {
+    const el = document.getElementById('dispCard');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, 120);
+}
+
+function applyRoleLayout(role) {
+  currentRole = role || 1;
+  const isHub = currentRole === 3;
+  const isRep = currentRole === 2;
+  const isNode = currentRole === 1;
+
+  const setVis = (id, show) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = show ? '' : 'none';
+  };
+
+  setVis('tab-eeprom', !isRep);
+  setVis('repDashBox', isRep);
+  setVis('dashMainCols', !isRep);
+  setVis('histBox', isHub);
+  setVis('nodeBar', isHub);
+
+  setVis('repApInfoCard', isRep);
+  setVis('wifiStaCard', !isRep);
+  setVis('bleCard', !isRep);
+  setVis('findDevBtn', isHub || isRep);
+
+  setVis('cloudMqttCard', isHub);
+  setVis('meshOnlySaveWrap', !isHub);
+  setVis('nodeIdWrap', isNode);
+  setVis('nodeNameWrap', !isRep);
+
+  const tabCloud = document.getElementById('tab-cloud');
+  if (tabCloud) {
+    tabCloud.textContent = isHub
+      ? '☁ {{Хмара та OTA||Cloud & OTA}}'
+      : '⚙ {{Мережа та OTA||Mesh & OTA}}';
+  }
+
+  const rc = document.getElementById('roleChip');
+  const crb = document.getElementById('cloudRoleBadge');
+  const roleLabel = isHub
+    ? '{{WI-FI ХАБ||WI-FI HUB}}'
+    : isRep
+      ? '{{РЕПІТЕР||REPEATER}}'
+      : ('{{ВУЗОЛ||NODE}} #' + (boardInfo.nodeId || selectedNode));
+  if (rc) rc.textContent = roleLabel;
+  if (crb) crb.textContent = '{{Роль||Role}}: ' + roleLabel;
+}
+
+function loadBoardInfo() {
+  fetch(EP_INFO)
+    .then(r => r.json())
+    .then(info => {
+      boardInfo = Object.assign(boardInfo, info || {});
+      currentRole = Number(boardInfo.role || 1);
+      applyRoleLayout(currentRole);
+
+      const apBadge = document.getElementById('apSsidBadge');
+      if (apBadge && boardInfo.apName) apBadge.textContent = boardInfo.apName;
+      const repSsid = document.getElementById('repApSsid');
+      if (repSsid && boardInfo.apName) repSsid.textContent = boardInfo.apName;
+      const repInfoSsid = document.getElementById('repInfoSsid');
+      if (repInfoSsid && boardInfo.apName) repInfoSsid.textContent = 'AP: ' + boardInfo.apName;
+
+      const cv = document.getElementById('cloudVerBadge');
+      if (cv) cv.textContent = 'FW: v' + (boardInfo.version || 'dev');
+      const cb = document.getElementById('cloudBoardBadge');
+      if (cb) cb.textContent = 'ESP32-' + String(boardInfo.board || 's3').toUpperCase();
+      const db = document.getElementById('dispBoardChip');
+      if (db) db.textContent = 'ESP32-' + String(boardInfo.board || 's3').toUpperCase();
+      const ftr = document.getElementById('ftrInfo');
+      if (ftr) ftr.textContent = 'ESP32-' + String(boardInfo.board || 's3').toUpperCase() + ' · JBD BMS · v' + (boardInfo.version || 'dev');
+
+      const dsa = document.getElementById('dispSafeAlert');
+      if (dsa) dsa.className = 'wbanner' + (boardInfo.displaySafeDisabled ? ' show' : '');
+      const duh = document.getElementById('dispUnsupportedHint');
+      const dfw = document.getElementById('dispFormWrap');
+      if (duh && dfw) {
+        const sup = boardInfo.hwDisplaySupported !== false;
+        duh.style.display = sup ? 'none' : 'block';
+        dfw.style.opacity = sup ? '1' : '.5';
+        dfw.querySelectorAll('input,select,button').forEach(el => { el.disabled = !sup; });
+      }
+      renderFlowAndWarnings({});
+    })
+    .catch(() => {});
+}
+
+function loadDisplayConfig() {
+  fetch(EP_DISPLAY_CFG)
+    .then(r => r.json())
+    .then(d => {
+      if (d.hwSupported !== undefined) boardInfo.hwDisplaySupported = !!d.hwSupported;
+      if (d.safeDisabled !== undefined) boardInfo.displaySafeDisabled = !!d.safeDisabled;
+      if (d.board) boardInfo.board = d.board;
+
+      const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = v; };
+
+      setChk('d_enabled', d.enabled);
+      setVal('d_sclk', d.sclk);
+      setVal('d_mosi', d.mosi);
+      setVal('d_miso', d.miso);
+      setVal('d_dc', d.dc);
+      setVal('d_cs', d.cs);
+      setVal('d_rst', d.rst);
+      setVal('d_bl', d.bl);
+      setVal('d_rot', d.rotation !== undefined ? d.rotation : 0);
+      setChk('d_inv', d.invert !== undefined ? d.invert : true);
+
+      const dsa = document.getElementById('dispSafeAlert');
+      if (dsa) dsa.className = 'wbanner' + (d.safeDisabled ? ' show' : '');
+      const duh = document.getElementById('dispUnsupportedHint');
+      const dfw = document.getElementById('dispFormWrap');
+      if (duh && dfw) {
+        const sup = d.hwSupported !== false;
+        duh.style.display = sup ? 'none' : 'block';
+        dfw.style.opacity = sup ? '1' : '.5';
+        dfw.querySelectorAll('input,select,button').forEach(el => { el.disabled = !sup; });
+      }
+    })
+    .catch(() => {});
+}
+
+function resetDisplayDefaults() {
+  const isC3 = String(boardInfo.board || '').toLowerCase() === 'c3';
+  const def = isC3
+    ? { sclk: 4, mosi: 6, miso: -1, dc: 5, cs: 7, rst: 10, bl: -1, rot: 0, inv: true }
+    : { sclk: 13, mosi: 12, miso: -1, dc: 10, cs: 9, rst: 11, bl: -1, rot: 0, inv: true };
+  document.getElementById('d_sclk').value = def.sclk;
+  document.getElementById('d_mosi').value = def.mosi;
+  document.getElementById('d_miso').value = def.miso;
+  document.getElementById('d_dc').value = def.dc;
+  document.getElementById('d_cs').value = def.cs;
+  document.getElementById('d_rst').value = def.rst;
+  document.getElementById('d_bl').value = def.bl;
+  document.getElementById('d_rot').value = def.rot;
+  document.getElementById('d_inv').checked = def.inv;
+  toast('{{Стандартні піни підставлено у форму. Натисніть «Зберегти і перезавантажити».||Default pins loaded into form. Click "Save & Reboot".}}', 'ok');
+}
+
+function saveDisplayConfig() {
+  if (!confirm('{{Зберегти налаштування дисплея та перезавантажити ESP32?||Save display settings and reboot ESP32?}}')) return;
+  const num = id => parseInt(document.getElementById(id).value, 10);
+  const payload = {
+    enabled: !!document.getElementById('d_enabled').checked,
+    sclk: num('d_sclk'),
+    mosi: num('d_mosi'),
+    miso: num('d_miso'),
+    dc: num('d_dc'),
+    cs: num('d_cs'),
+    rst: num('d_rst'),
+    bl: num('d_bl'),
+    rotation: parseInt(document.getElementById('d_rot').value || '0', 10),
+    invert: !!document.getElementById('d_inv').checked
+  };
+  toast('{{Перевірка пінів та збереження...||Validating pins and saving...}}', 'wn');
+  fetch(EP_DISPLAY_CFG, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+    .then(async r => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
+    .then(({ ok, data }) => {
+      if (ok && data.status === 'ok') {
+        toast('✓ {{Збережено! Перезавантаження ESP32...||Saved! Rebooting ESP32...}}', 'ok');
+        boardInfo.displaySafeDisabled = false;
+      } else {
+        toast(data.error || '{{Помилка збереження дисплея||Display save failed}}', 'er');
+      }
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+
+function updateEspnowHeaderUI(d) {
+  const dot = document.getElementById('espnowDot');
+  const chEl = document.getElementById('espnowCh');
+  const subEl = document.getElementById('espnowSub');
+  const cDot = document.getElementById('enCardDot');
+  const cTxt = document.getElementById('enCardTxt');
+  const cCh = document.getElementById('enCardCh');
+
+  const ch = d.channel || 6;
+  const init = d.initialized !== false;
+  let dotCls = 'off';
+  let subTxt = '--';
+
+  if (currentRole === 3) {
+    const cnt = Number(d.onlineCount ?? 0);
+    dotCls = !init ? 'off' : (cnt > 0 ? 'ok' : 'wn');
+    subTxt = '{{пристроїв підключено||devices connected}} ' + cnt + '/10';
+  } else if (currentRole === 1) {
+    const lnk = !!d.hubLinked;
+    dotCls = !init ? 'off' : (lnk ? 'ok' : 'wn');
+    subTxt = '{{зв\'язок із хабом||hub link}}: ' + (lnk ? '{{так||yes}}' : '{{ні||no}}');
+  } else {
+    const nearby = Number(d.nearbyCount ?? 0);
+    dotCls = !init ? 'off' : (nearby > 0 ? 'ok' : 'wn');
+    subTxt = '{{пристроїв поруч||nearby devices}}: ' + nearby;
+    const rn = document.getElementById('repNearbyVal');
+    if (rn) rn.textContent = String(nearby);
+  }
+
+  if (dot) dot.className = 'dot ' + dotCls;
+  if (chEl) chEl.textContent = 'ch' + ch;
+  if (subEl) subEl.textContent = subTxt;
+  if (cDot) cDot.className = 'dot ' + dotCls;
+  if (cCh) cCh.textContent = String(ch);
+  if (cTxt) cTxt.textContent = init ? subTxt : '{{ESP-NOW не ініціалізовано||ESP-NOW not initialized}}';
+}
+
+function onEspnowChipClick() {
+  if (currentRole === 3 || currentRole === 2) openEspnowModal();
+  else gNav('net', document.getElementById('tab-net'));
+}
+
+function openEspnowModal() {
+  const m = document.getElementById('espnowModal');
+  if (m) m.classList.add('show');
+  loadEspnowDiscovery();
+  if (!espnowTimer) espnowTimer = setInterval(loadEspnowDiscovery, 1200);
+}
+
+function closeEspnowModal() {
+  const m = document.getElementById('espnowModal');
+  if (m) m.classList.remove('show');
+  if (espnowTimer) { clearInterval(espnowTimer); espnowTimer = null; }
+}
+
+function startEspnowScan(mode) {
+  if (mode === 'channels' && currentRole === 3 && curWifiConnected) {
+    if (!confirm('{{Увага: під час сканування каналів 1–13 Wi-Fi і MQTT на хабі тимчасово відключаться приблизно на 40 секунд. Продовжити?||Warning: scanning channels 1–13 will temporarily disconnect Hub Wi-Fi and MQTT for ~40 seconds. Continue?}}')) {
+      return;
+    }
+  }
+  fetch(EP_ESPNOW_SCAN, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode })
+  })
+    .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+    .then(({ ok, d }) => {
+      if (!ok) {
+        toast(d.error || '{{Помилка запуску сканування||Scan start failed}}', 'er');
+        return;
+      }
+      toast(mode === 'channels' ? '{{Запущено скан каналів 1–13...||Channel 1–13 scan started...}}' : '{{Прослуховування ефіру 30 с...||Listening on current channel (30 s)...}}', 'wn');
+      loadEspnowDiscovery();
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+
+function loadEspnowDiscovery() {
+  fetch(EP_ESPNOW)
+    .then(r => r.json())
+    .then(d => {
+      updateEspnowHeaderUI(d);
+      const stat = document.getElementById('espnowScanStat');
+      const b1 = document.getElementById('scanListenBtn');
+      const b2 = document.getElementById('scanChanBtn');
+      const isScan = !!d.scanning;
+      if (b1) b1.disabled = isScan;
+      if (b2) b2.disabled = isScan;
+
+      if (stat) {
+        if (isScan) {
+          stat.innerHTML = `<span class="spin"></span>${d.scanMode === 'channels'
+            ? ('{{Сканування каналів 1–13||Scanning channels 1–13}}: ch' + (d.scanChannel || 1) + ' (' + (d.scanElapsedSec || 0) + '/' + (d.scanTotalSec || 40) + ' {{с||s}})')
+            : ('{{Прослуховування поточного каналу||Listening current channel}}: ch' + (d.channel || 6) + ' (' + (d.scanElapsedSec || 0) + '/' + (d.scanTotalSec || 30) + ' {{с||s}})')}`;
+        } else {
+          stat.textContent = '{{Оберіть «Прослухати ефір» або «Сканувати канали 1–13» для пошуку пристроїв.||Choose Listen (30 s) or Scan channels 1–13 to find devices.}}';
+        }
+      }
+
+      const tbody = document.getElementById('espnowPeersBody');
+      const peers = d.peers || [];
+      if (tbody) {
+        if (!peers.length) {
+          tbody.innerHTML = '<tr><td colspan="6" style="color:var(--mut);text-align:center">{{Пристроїв поки не зафіксовано||No devices heard yet}}</td></tr>';
+        } else {
+          tbody.innerHTML = peers.map(p => {
+            const st = p.status === 'online'
+              ? '<span class="chip ok">{{підключений онлайн||online}}</span>'
+              : p.status === 'known_offline'
+                ? '<span class="chip wn">{{відомий, але офлайн||known offline}}</span>'
+                : '<span class="chip">{{невідомий||unknown}}</span>';
+            const idLbl = p.nodeId > 0 ? ('#' + p.nodeId + (p.name ? ' (' + escHtml(p.name) + ')' : '')) : '—';
+            const seenTxt = (p.lastSeenSec !== undefined) ? (p.lastSeenSec + ' {{с||s}}') : '—';
+            return `<tr>
+              <td><code>${escHtml(p.mac)}</code></td>
+              <td>${escHtml(p.roleLabel || '—')}</td>
+              <td class="num">${idLbl}</td>
+              <td class="num">ch${p.channel || d.channel || 6}</td>
+              <td>${st}</td>
+              <td class="num">${seenTxt}</td>
+            </tr>`;
+          }).join('');
+        }
+      }
+
+      const gBox = document.getElementById('espnowGuideBox');
+      const guides = d.guidance || [];
+      if (gBox) {
+        if (guides.length) {
+          gBox.style.display = 'block';
+          gBox.innerHTML = guides.map(g => '<div>💡 ' + escHtml(g) + '</div>').join('');
+        } else {
+          gBox.style.display = 'none';
+          gBox.innerHTML = '';
+        }
+      }
+    })
+    .catch(() => {});
+}
+
 function selectNode(n) {
   selectedNode = n;
   const eLbl = document.getElementById('eepromNodeLbl');
@@ -1014,7 +1428,7 @@ function selectNode(n) {
   const hLbl = document.getElementById('histNodeLbl');
   if (hLbl) hLbl.textContent = 'Node ' + n;
   const mLbl = document.getElementById('mosNodeLbl');
-  if (mLbl) mLbl.textContent = 'Вузол #' + n;
+  if (mLbl) mLbl.textContent = '{{Вузол||Node}} #' + n;
   document.querySelectorAll('.bat-btn').forEach(b => {
     b.classList.toggle('on', Number(b.dataset.node) === n);
   });
@@ -1026,102 +1440,117 @@ function selectNode(n) {
 
 function fmtPow(w) {
   const a = Math.abs(w || 0);
-  return a >= 1000 ? (a / 1000).toFixed(2) + ' кВт' : Math.round(a) + ' Вт';
+  return a >= 1000 ? (a / 1000).toFixed(2) + ' {{кВт||kW}}' : Math.round(a) + ' {{Вт||W}}';
 }
 
 function updateHeaderMeta() {
   const sub = document.getElementById('hdrSub');
   if (!sub) return;
+  if (currentRole === 2) {
+    sub.textContent = '{{Репітер ESP-NOW||ESP-NOW Repeater}} · v' + (boardInfo.version || 'dev');
+    return;
+  }
   const onlineCnt = cachedNodes.filter(n => n.online).length || (lastPollAtMs ? 1 : 0);
   const ago = lastPollAtMs ? Math.max(0, Math.floor((Date.now() - lastPollAtMs) / 1000)) : '--';
-  const word = onlineCnt === 1 ? 'батарея' : 'батарей';
-  sub.textContent = `${onlineCnt} ${word} · оновлено ${ago} с тому`;
+  const word = '{{батарей||batteries}}';
+  sub.textContent = `${onlineCnt} ${word} · {{оновлено||updated}} ${ago} {{с тому||s ago}}`;
 }
 setInterval(updateHeaderMeta, 1000);
 
 function renderFlowAndWarnings(d) {
-  const onlineNodes = cachedNodes.filter(n => n.online);
-  const totPwr = onlineNodes.length ? onlineNodes.reduce((s, n) => s + (n.power || 0), 0) : ((d.voltage || 0) * (d.current || 0));
-  const totCurr = onlineNodes.length ? onlineNodes.reduce((s, n) => s + (n.current || 0), 0) : (d.current || 0);
-  const remAh = onlineNodes.length ? onlineNodes.reduce((s, n) => s + (n.capacityRemaining || 0), 0) : (d.capacity || 0);
-  const capAh = onlineNodes.length ? onlineNodes.reduce((s, n) => s + (n.capacityTotal || 0), 0) : (d.totalCapacity || 0);
-  const soc = capAh > 0 ? Math.round((remAh / capAh) * 100) : (d.soc || 0);
+  if (currentRole !== 2) {
+    const onlineNodes = cachedNodes.filter(n => n.online);
+    const totPwr = onlineNodes.length ? onlineNodes.reduce((s, n) => s + (n.power || 0), 0) : ((d.voltage || 0) * (d.current || 0));
+    const totCurr = onlineNodes.length ? onlineNodes.reduce((s, n) => s + (n.current || 0), 0) : (d.current || 0);
+    const remAh = onlineNodes.length ? onlineNodes.reduce((s, n) => s + (n.capacityRemaining || 0), 0) : (d.capacity || 0);
+    const capAh = onlineNodes.length ? onlineNodes.reduce((s, n) => s + (n.capacityTotal || 0), 0) : (d.totalCapacity || 0);
+    const soc = capAh > 0 ? Math.round((remAh / capAh) * 100) : (d.soc || 0);
 
-  const socTxt = document.getElementById('efSocTxt');
-  const batRect = document.getElementById('efBatRect');
-  const batWave = document.getElementById('efBatWavePath');
-  const pwrTxt = document.getElementById('efPwrTxt');
-  const dirLbl = document.getElementById('efDirLbl');
-  const etaLbl = document.getElementById('efEtaLbl');
-  const l1 = document.getElementById('efLine1');
-  const l2 = document.getElementById('efLine2');
+    const socTxt = document.getElementById('efSocTxt');
+    const batRect = document.getElementById('efBatRect');
+    const batWave = document.getElementById('efBatWavePath');
+    const pwrTxt = document.getElementById('efPwrTxt');
+    const dirLbl = document.getElementById('efDirLbl');
+    const etaLbl = document.getElementById('efEtaLbl');
+    const l1 = document.getElementById('efLine1');
+    const l2 = document.getElementById('efLine2');
 
-  const fillH = Math.max(0, Math.min(100, soc)) / 100 * 74;
-  const fillY = 148 + 74 - fillH;
-  if (socTxt) socTxt.textContent = soc + '%';
-  if (batRect) { batRect.setAttribute('y', fillY.toFixed(1)); batRect.setAttribute('height', (fillH + 4).toFixed(1)); }
-  if (batWave) {
-    batWave.setAttribute('d', `M20 ${fillY.toFixed(1)} Q34 ${(fillY-4).toFixed(1)} 48 ${fillY.toFixed(1)} T76 ${fillY.toFixed(1)} T104 ${fillY.toFixed(1)} T132 ${fillY.toFixed(1)} L132 ${(fillY+12).toFixed(1)} L20 ${(fillY+12).toFixed(1)} Z`);
-  }
-  if (pwrTxt) pwrTxt.textContent = fmtPow(totPwr);
+    const fillH = Math.max(0, Math.min(100, soc)) / 100 * 74;
+    const fillY = 148 + 74 - fillH;
+    if (socTxt) socTxt.textContent = soc + '%';
+    if (batRect) { batRect.setAttribute('y', fillY.toFixed(1)); batRect.setAttribute('height', (fillH + 4).toFixed(1)); }
+    if (batWave) {
+      batWave.setAttribute('d', `M20 ${fillY.toFixed(1)} Q34 ${(fillY-4).toFixed(1)} 48 ${fillY.toFixed(1)} T76 ${fillY.toFixed(1)} T104 ${fillY.toFixed(1)} T132 ${fillY.toFixed(1)} L132 ${(fillY+12).toFixed(1)} L20 ${(fillY+12).toFixed(1)} Z`);
+    }
+    if (pwrTxt) pwrTxt.textContent = fmtPow(totPwr);
 
-  const isDsg = totCurr < -0.5 || totPwr < -10;
-  const isChg = !isDsg && (totCurr > 0.5 || totPwr > 10);
-  if (l1 && l2) {
-    if (isDsg) {
-      l1.setAttribute('x1','110'); l1.setAttribute('x2','202');
-      l2.setAttribute('x1','394'); l2.setAttribute('x2','468');
-      [l1,l2].forEach(el => { el.setAttribute('stroke','#22d3ee'); el.setAttribute('stroke-width','3'); el.setAttribute('marker-end','url(#hArr)'); el.setAttribute('class','flow-dash'); });
-    } else if (isChg) {
-      l1.setAttribute('x1','202'); l1.setAttribute('x2','110');
-      l2.setAttribute('x1','468'); l2.setAttribute('x2','394');
-      [l1,l2].forEach(el => { el.setAttribute('stroke','#22d3ee'); el.setAttribute('stroke-width','3'); el.setAttribute('marker-end','url(#hArr)'); el.setAttribute('class','flow-dash'); });
-    } else {
-      l1.setAttribute('x1','110'); l1.setAttribute('x2','204');
-      l2.setAttribute('x1','394'); l2.setAttribute('x2','470');
-      [l1,l2].forEach(el => { el.setAttribute('stroke','#334155'); el.setAttribute('stroke-width','2'); el.removeAttribute('marker-end'); el.setAttribute('class',''); });
+    const isDsg = totCurr < -0.5 || totPwr < -10;
+    const isChg = !isDsg && (totCurr > 0.5 || totPwr > 10);
+    if (l1 && l2) {
+      if (isDsg) {
+        l1.setAttribute('x1','110'); l1.setAttribute('x2','202');
+        l2.setAttribute('x1','394'); l2.setAttribute('x2','468');
+        [l1,l2].forEach(el => { el.setAttribute('stroke','#22d3ee'); el.setAttribute('stroke-width','3'); el.setAttribute('marker-end','url(#hArr)'); el.setAttribute('class','flow-dash'); });
+      } else if (isChg) {
+        l1.setAttribute('x1','202'); l1.setAttribute('x2','110');
+        l2.setAttribute('x1','468'); l2.setAttribute('x2','394');
+        [l1,l2].forEach(el => { el.setAttribute('stroke','#22d3ee'); el.setAttribute('stroke-width','3'); el.setAttribute('marker-end','url(#hArr)'); el.setAttribute('class','flow-dash'); });
+      } else {
+        l1.setAttribute('x1','110'); l1.setAttribute('x2','204');
+        l2.setAttribute('x1','394'); l2.setAttribute('x2','470');
+        [l1,l2].forEach(el => { el.setAttribute('stroke','#334155'); el.setAttribute('stroke-width','2'); el.removeAttribute('marker-end'); el.setAttribute('class',''); });
+      }
+    }
+    if (dirLbl) dirLbl.textContent = isDsg ? '{{Розряд батарей → будинок||Discharging → Home}}' : isChg ? '{{Заряд батарей||Charging batteries}}' : '{{Режим очікування||Standby}}';
+    if (etaLbl) {
+      let eta = '{{потік у спокої||idle}}';
+      if (isDsg && Math.abs(totCurr) > 0.1 && remAh > 0) {
+        const m = Math.round((remAh / Math.abs(totCurr)) * 60);
+        eta = '{{вистачить ще на ≈ ||est. runtime ≈ }}' + (m >= 60 ? Math.floor(m/60) + ' {{год||h}} ' + String(m%60).padStart(2,'0') + ' {{хв||m}}' : m + ' {{хв||m}}');
+      } else if (isChg && totCurr > 0.1 && capAh > remAh) {
+        const m = Math.round((((capAh - remAh) / totCurr) * 1.05) * 60);
+        eta = '{{до 100% за ≈ ||to 100% in ≈ }}' + (m >= 60 ? Math.floor(m/60) + ' {{год||h}} ' + String(m%60).padStart(2,'0') + ' {{хв||m}}' : m + ' {{хв||m}}');
+      }
+      etaLbl.textContent = fmtPow(totPwr) + ' · ' + eta;
     }
   }
-  if (dirLbl) dirLbl.textContent = isDsg ? 'Розряд батарей → будинок' : isChg ? 'Заряд батарей' : 'Режим очікування';
-  if (etaLbl) {
-    let eta = 'потік у спокої';
-    if (isDsg && Math.abs(totCurr) > 0.1 && remAh > 0) {
-      const m = Math.round((remAh / Math.abs(totCurr)) * 60);
-      eta = 'вистачить ще на ≈ ' + (m >= 60 ? Math.floor(m/60) + ' г ' + (m%60) + ' хв' : m + ' хв');
-    } else if (isChg && totCurr > 0.1 && capAh > remAh) {
-      const m = Math.round((((capAh - remAh) / totCurr) * 1.05) * 60);
-      eta = 'до 100% за ≈ ' + (m >= 60 ? Math.floor(m/60) + ' г ' + (m%60) + ' хв' : m + ' хв');
-    }
-    etaLbl.textContent = fmtPow(totPwr) + ' · ' + eta;
-  }
 
-  // Warnings
   const warns = [];
-  const offSeen = cachedNodes.filter(n => !n.online && (n.lastSeenSec || 999999) < 86400);
-  if (offSeen.length) warns.push('Поза мережею: ' + offSeen.map(n => '#' + n.id).join(', '));
-  const temps = (d.temperatures || []).filter(t => t > -100 && t < 140);
-  const mxT = temps.length ? Math.max(...temps) : null;
-  if (mxT !== null && mxT >= 45) warns.push('Підвищена температура: ' + mxT.toFixed(1) + ' °C');
-  if (d.protectionStatus && Number(d.protectionStatus) !== 0) warns.push('Активний захист BMS (0x' + Number(d.protectionStatus).toString(16).toUpperCase() + ')');
+  if (boardInfo.displaySafeDisabled) {
+    warns.push('{{Дисплей вимкнено через збої завантаження (перевірте піни у Мережа → Дисплей)||Display disabled after boot failures (check pins in Network → Display)}}');
+  }
+  if (currentRole !== 2) {
+    const offSeen = cachedNodes.filter(n => !n.online && (n.lastSeenSec || 999999) < 86400);
+    if (offSeen.length) warns.push('{{Поза мережею: ||Offline nodes: }}' + offSeen.map(n => '#' + n.id).join(', '));
+    const temps = (d.temperatures || []).filter(t => t > -100 && t < 140);
+    const mxT = temps.length ? Math.max(...temps) : null;
+    if (mxT !== null && mxT >= 45) warns.push('{{Підвищена температура: ||High temperature: }}' + mxT.toFixed(1) + ' °C');
+    if (d.protectionStatus && Number(d.protectionStatus) !== 0) warns.push('{{Активний захист BMS||BMS protection active}} (0x' + Number(d.protectionStatus).toString(16).toUpperCase() + ')');
+  }
   const wb = document.getElementById('warnBanner');
   const wt = document.getElementById('warnText');
+  const wdb = document.getElementById('warnDispBtn');
   if (wb && wt) {
     wb.className = 'wbanner' + (warns.length ? ' show' : '');
     wt.textContent = warns.join(' · ');
   }
+  if (wdb) wdb.style.display = boardInfo.displaySafeDisabled ? '' : 'none';
 }
 
 function loadNodes() {
   fetch('/api/nodes')
     .then(r => r.json())
     .then(d => {
-      currentRole = d.role || 1;
+      if (d.role && d.role !== currentRole) applyRoleLayout(d.role);
       const rc = document.getElementById('roleChip');
-      if (rc) rc.textContent = currentRole === 3 ? 'WIFI HUB' : currentRole === 2 ? 'REPEATER' : ('NODE #' + (d.selectedNode || 1));
-      document.getElementById('hubOnlineCnt').textContent = d.onlineCount ?? 0;
-      document.getElementById('hubChLbl').textContent = d.channel ?? 6;
-      document.getElementById('hubTotPwr').textContent = (d.totalPower ?? 0).toFixed(0) + ' Вт';
-      document.getElementById('hubTotCap').textContent = (d.remainingCapacityAh ?? 0).toFixed(1) + ' / ' + (d.totalCapacityAh ?? 0).toFixed(1) + ' Аг';
+      if (rc) rc.textContent = currentRole === 3 ? '{{WI-FI ХАБ||WI-FI HUB}}' : currentRole === 2 ? '{{РЕПІТЕР||REPEATER}}' : ('{{ВУЗОЛ||NODE}} #' + (d.selectedNode || 1));
+
+      if (currentRole === 3) {
+        document.getElementById('hubOnlineCnt').textContent = d.onlineCount ?? 0;
+        document.getElementById('hubChLbl').textContent = d.channel ?? 6;
+        document.getElementById('hubTotPwr').textContent = (d.totalPower ?? 0).toFixed(0) + ' {{Вт||W}}';
+        document.getElementById('hubTotCap').textContent = (d.remainingCapacityAh ?? 0).toFixed(1) + ' / ' + (d.totalCapacityAh ?? 0).toFixed(1) + ' {{Аг||Ah}}';
+      }
 
       const mc = document.getElementById('mqttChip');
       if (mc) {
@@ -1130,24 +1559,30 @@ function loadNodes() {
         mc.textContent = d.mqttConnected ? 'MQTT ON' : 'MQTT OFF';
       }
 
-      const grid = document.getElementById('nodeGrid');
-      if (!grid) return;
       if (currentRole === 2) {
-        grid.innerHTML = `<div style="grid-column:1/-1;font-size:11px;color:var(--mut)">Репітер: ретрансльовано <b>${d.relayedCount||0}</b> · дублів <b>${d.dedupCount||0}</b></div>`;
+        const ch = d.channel ?? 6;
+        const rcv = document.getElementById('repChanVal');
+        if (rcv) rcv.textContent = 'ch' + ch;
+        updateEspnowHeaderUI(d);
+        updateHeaderMeta();
         return;
       }
 
+      const grid = document.getElementById('nodeGrid');
       const nodes = d.nodes || [];
       cachedNodes = nodes;
       if (currentRole === 1 && nodes.length === 1) selectedNode = nodes[0].id || 1;
+      updateEspnowHeaderUI(d);
       updateHeaderMeta();
+      if (!grid || currentRole !== 3) return;
+
       grid.innerHTML = nodes.map(n => {
         const active = Number(n.id) === Number(selectedNode);
         const on = !!n.online;
         const soc = on ? Math.max(0, Math.min(100, Math.round(n.soc || 0))) : 0;
         const warn = on && (!n.bmsConnected || soc <= 15);
         const col = !on ? '#64748b' : warn ? '#fbbf24' : '#34d399';
-        const stTxt = !on ? 'Офлайн' : warn ? 'Увага' : (n.current > 0.3 ? 'Заряд' : n.current < -0.3 ? 'Розряд' : 'Норма');
+        const stTxt = !on ? '{{Офлайн||Offline}}' : warn ? '{{Увага||Warn}}' : (n.current > 0.3 ? '{{Заряд||Charge}}' : n.current < -0.3 ? '{{Розряд||Disch}}' : '{{Норма||OK}}');
         const fy = 12 + 48 - (soc / 100) * 48;
         const fh = (soc / 100) * 48;
         const inner = on
@@ -1160,7 +1595,7 @@ function loadNodes() {
             ${inner}
           </svg>
           <div class="bat-pct num" style="color:${!on?'var(--mut)':warn?'var(--warn)':'var(--txt)'}">${on?soc+'%':'—'}</div>
-          <div class="bat-id num">№${n.id}</div>
+          <div class="bat-id num">#${n.id}</div>
           <div class="bat-st" style="color:${!on?'var(--mut)':warn?'var(--warn)':'var(--ac2)'}">${stTxt}</div>
         </button>`;
       }).join('');
@@ -1169,13 +1604,7 @@ function loadNodes() {
 }
 
 function loadHistory() {
-  if (currentRole !== 3) {
-    const hb = document.getElementById('histBox');
-    if (hb) hb.style.display = 'none';
-    return;
-  }
-  const hb = document.getElementById('histBox');
-  if (hb) hb.style.display = '';
+  if (currentRole !== 3) return;
   fetch('/api/history?node=' + selectedNode + '&limit=120')
     .then(r => r.json())
     .then(d => {
@@ -1189,7 +1618,7 @@ function renderHistoryChart() {
   const wrap = document.getElementById('histSvgWrap');
   if (!wrap) return;
   if (!cachedHistory || cachedHistory.length < 2) {
-    wrap.innerHTML = '<span>Немає записаної історії потужності (оновлюється кожні 30 с)</span>';
+    wrap.innerHTML = '<span>{{Немає записаної історії потужності (оновлюється кожні 30 с)||No power history recorded yet (samples every 30 s)}}</span>';
     return;
   }
   const vals = cachedHistory.map(p => Number(p.p ?? 0));
@@ -1205,18 +1634,17 @@ function renderHistoryChart() {
     const x = px + (i / 4) * pw;
     return `<text x="${x}" y="${h-6}" text-anchor="${i===0?'start':i===4?'end':'middle'}" fill="#8da2bd" font-size="11" font-weight="600">${t}</text>`;
   }).join('');
-  wrap.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto" role="img" aria-label="Графік потужності за добу">
+  wrap.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto" role="img" aria-label="{{Графік потужності за добу||24h power chart}}">
     <line x1="${px}" y1="${zy}" x2="${w-px}" y2="${zy}" stroke="#64748b" stroke-opacity=".7"/>
     <path d="${cArea}" fill="#34d399" fill-opacity=".28"/><path d="${cLine}" fill="none" stroke="#34d399" stroke-width="2"/>
     <path d="${dArea}" fill="#22d3ee" fill-opacity=".28"/><path d="${dLine}" fill="none" stroke="#22d3ee" stroke-width="2"/>
-    <text x="${px}" y="${pt+10}" fill="#8da2bd" font-size="10">+${(maxAbs/1000).toFixed(1)} кВт</text>
-    <text x="${px}" y="${h-pb-4}" fill="#8da2bd" font-size="10">-${(maxAbs/1000).toFixed(1)} кВт</text>
+    <text x="${px}" y="${pt+10}" fill="#8da2bd" font-size="10">+${(maxAbs/1000).toFixed(1)} {{кВт||kW}}</text>
+    <text x="${px}" y="${h-pb-4}" fill="#8da2bd" font-size="10">-${(maxAbs/1000).toFixed(1)} {{кВт||kW}}</text>
     ${lbls}
   </svg>`;
 }
 
 let _mqttHashChecked = false;
-
 function applyMqttHashAutofill() {
   if (_mqttHashChecked) return;
   _mqttHashChecked = true;
@@ -1228,7 +1656,7 @@ function applyMqttHashAutofill() {
       history.replaceState(null, '', location.pathname + location.search);
     }
   } catch (e) {}
-  if (!raw || raw.length > 1024) return;
+  if (!raw || raw.length > 1024 || currentRole !== 3) return;
   try {
     const b64 = decodeURIComponent(raw).replace(/-/g, '+').replace(/_/g, '/');
     const padLen = (4 - (b64.length % 4)) % 4;
@@ -1239,81 +1667,59 @@ function applyMqttHashAutofill() {
     const obj = JSON.parse(text);
     if (!obj || typeof obj !== 'object') return;
     if (typeof obj.host === 'string' && obj.host.length <= 128 && !/\s/.test(obj.host)) {
-      const hEl = document.getElementById('mHost');
-      if (hEl) hEl.value = obj.host;
+      const hEl = document.getElementById('mHost'); if (hEl) hEl.value = obj.host;
     }
     if (typeof obj.port === 'number' && obj.port >= 1 && obj.port <= 65535) {
-      const pEl = document.getElementById('mPort');
-      if (pEl) pEl.value = String(obj.port);
+      const pEl = document.getElementById('mPort'); if (pEl) pEl.value = String(obj.port);
     }
     if (typeof obj.prefix === 'string' && obj.prefix.length <= 96 && !/\s/.test(obj.prefix)) {
-      const prEl = document.getElementById('mPrefix');
-      if (prEl) prEl.value = obj.prefix;
+      const prEl = document.getElementById('mPrefix'); if (prEl) prEl.value = obj.prefix;
     }
-
-    const cTab = document.querySelector('.tab[onclick*="cloud"]');
-    if (typeof gNav === 'function') gNav('cloud', cTab || null);
-    toast('Host, порт і префікс підставлено. Введіть логін/пароль і натисніть “Зберегти хмару і мережу”.', 'ok');
+    gNav('cloud', document.getElementById('tab-cloud'));
+    toast('{{Host, порт і префікс підставлено. Введіть логін/пароль і збережіть.||Host, port & prefix prefilled. Enter credentials and save.}}', 'ok');
   } catch (e) {}
-}
-
-function updateRoleHint() {
-  const roleSel = document.getElementById('tRole');
-  const hint = document.getElementById('tRepeaterHint');
-  if (!roleSel || !hint) return;
-  hint.style.display = (String(roleSel.value) === '2') ? 'block' : 'none';
 }
 
 function loadCloudConfig() {
   fetch('/api/cloud')
     .then(r => r.json())
     .then(d => {
-      const roleSel = document.getElementById('tRole');
-      if (roleSel) {
-        const hubOpt = roleSel.querySelector('option[value="3"]');
-        if (d.hubAllowed === false || d.board === 'c3') {
-          if (hubOpt) { hubOpt.hidden = true; hubOpt.disabled = true; hubOpt.style.display = 'none'; }
-        } else if (hubOpt) {
-          hubOpt.hidden = false; hubOpt.disabled = false; hubOpt.style.display = '';
-        }
-        roleSel.value = String((d.hubAllowed === false && Number(d.role) === 3) ? 1 : (d.role || 1));
-        updateRoleHint();
-      }
+      if (d.role && d.role !== currentRole) applyRoleLayout(d.role);
       if (document.getElementById('tNodeId')) document.getElementById('tNodeId').value = d.nodeId || 1;
       if (document.getElementById('tNodeName')) document.getElementById('tNodeName').value = d.nodeName || '';
       if (document.getElementById('tChannel')) document.getElementById('tChannel').value = d.channel || 6;
 
-      if (document.getElementById('mEnabled')) document.getElementById('mEnabled').checked = !!d.mqttEnabled;
-      if (document.getElementById('mHost')) document.getElementById('mHost').value = d.mqttHost || '';
-      if (document.getElementById('mPort')) document.getElementById('mPort').value = d.mqttPort || 8883;
-      if (document.getElementById('mUser')) document.getElementById('mUser').value = d.mqttUser || '';
-      const passEl = document.getElementById('mPass');
-      if (passEl) {
-        passEl.value = '';
-        passEl.placeholder = d.hasPass ? 'Збережено (залиште порожнім, щоб не змінювати)' : 'Введіть пароль MQTT';
-      }
-      if (document.getElementById('mPrefix')) document.getElementById('mPrefix').value = d.mqttPrefix || '';
-      if (document.getElementById('mAllowMosfet')) document.getElementById('mAllowMosfet').checked = !!d.allowMosfet;
-      if (document.getElementById('mAllowOta')) document.getElementById('mAllowOta').checked = !!d.allowOta;
-      if (document.getElementById('mAllowEeprom')) document.getElementById('mAllowEeprom').checked = !!d.allowEeprom;
+      if (currentRole === 3) {
+        if (document.getElementById('mEnabled')) document.getElementById('mEnabled').checked = !!d.mqttEnabled;
+        if (document.getElementById('mHost')) document.getElementById('mHost').value = d.mqttHost || '';
+        if (document.getElementById('mPort')) document.getElementById('mPort').value = d.mqttPort || 8883;
+        if (document.getElementById('mUser')) document.getElementById('mUser').value = d.mqttUser || '';
+        const passEl = document.getElementById('mPass');
+        if (passEl) {
+          passEl.value = '';
+          passEl.placeholder = d.hasPass ? '{{Збережено (залиште порожнім, щоб не змінювати)||Saved (leave blank to keep unchanged)}}' : '{{Введіть пароль MQTT||Enter MQTT password}}';
+        }
+        if (document.getElementById('mPrefix')) document.getElementById('mPrefix').value = d.mqttPrefix || '';
+        if (document.getElementById('mAllowMosfet')) document.getElementById('mAllowMosfet').checked = !!d.allowMosfet;
+        if (document.getElementById('mAllowOta')) document.getElementById('mAllowOta').checked = !!d.allowOta;
+        if (document.getElementById('mAllowEeprom')) document.getElementById('mAllowEeprom').checked = !!d.allowEeprom;
 
-      const sc = document.getElementById('mStatusChip');
-      if (sc) {
-        sc.className = 'chip ' + (d.mqttConnected ? 'ok' : (d.mqttEnabled ? 'wn' : ''));
-        sc.textContent = d.mqttConnected ? 'MQTT: Підключено' : (d.mqttEnabled ? 'MQTT: Очікування...' : 'MQTT: Вимкнено');
-      }
-      const fc = document.getElementById('mFwChip');
-      if (fc) {
-        fc.textContent = 'FW: ' + (d.fwVersion || 'dev');
-      }
-      const eh = document.getElementById('mErrHint');
-      if (eh) {
-        if (d.mqttEnabled && !d.mqttConnected && d.mqttLastError) {
-          eh.style.display = 'block';
-          eh.textContent = 'Помилка: ' + d.mqttLastError;
-        } else {
-          eh.style.display = 'none';
-          eh.textContent = '';
+        const sc = document.getElementById('mStatusChip');
+        if (sc) {
+          sc.className = 'chip ' + (d.mqttConnected ? 'ok' : (d.mqttEnabled ? 'wn' : ''));
+          sc.textContent = d.mqttConnected ? 'MQTT: {{Підключено||Connected}}' : (d.mqttEnabled ? 'MQTT: {{Очікування...||Connecting...}}' : 'MQTT: {{Вимкнено||Disabled}}');
+        }
+        const fc = document.getElementById('mFwChip');
+        if (fc) fc.textContent = 'FW: ' + (d.fwVersion || 'dev');
+        const eh = document.getElementById('mErrHint');
+        if (eh) {
+          if (d.mqttEnabled && !d.mqttConnected && d.mqttLastError) {
+            eh.style.display = 'block';
+            eh.textContent = '{{Помилка||Error}}: ' + d.mqttLastError;
+          } else {
+            eh.style.display = 'none';
+            eh.textContent = '';
+          }
         }
       }
     })
@@ -1323,24 +1729,28 @@ function loadCloudConfig() {
 
 function saveCloudConfig() {
   const payload = {
-    role: parseInt(document.getElementById('tRole').value || '1', 10),
-    nodeId: parseInt(document.getElementById('tNodeId').value || '1', 10),
-    nodeName: document.getElementById('tNodeName').value.trim(),
-    channel: parseInt(document.getElementById('tChannel').value || '6', 10),
-    mqttEnabled: document.getElementById('mEnabled').checked,
-    mqttHost: document.getElementById('mHost').value.trim(),
-    mqttPort: parseInt(document.getElementById('mPort').value || '8883', 10),
-    mqttUser: document.getElementById('mUser').value.trim(),
-    mqttPrefix: document.getElementById('mPrefix').value.trim(),
-    allowMosfet: document.getElementById('mAllowMosfet').checked,
-    allowOta: document.getElementById('mAllowOta').checked,
-    allowEeprom: document.getElementById('mAllowEeprom').checked
+    channel: parseInt(document.getElementById('tChannel').value || '6', 10)
   };
-  const passVal = document.getElementById('mPass').value;
-  if (passVal && passVal.length > 0) {
-    payload.mqttPass = passVal;
+  if (currentRole === 1) {
+    payload.nodeId = parseInt(document.getElementById('tNodeId').value || '1', 10);
   }
-  toast('Збереження конфігурації...', 'wn');
+  if (currentRole !== 2) {
+    payload.nodeName = document.getElementById('tNodeName').value.trim();
+  }
+  if (currentRole === 3) {
+    payload.mqttEnabled = document.getElementById('mEnabled').checked;
+    payload.mqttHost = document.getElementById('mHost').value.trim();
+    payload.mqttPort = parseInt(document.getElementById('mPort').value || '8883', 10);
+    payload.mqttUser = document.getElementById('mUser').value.trim();
+    payload.mqttPrefix = document.getElementById('mPrefix').value.trim();
+    payload.allowMosfet = document.getElementById('mAllowMosfet').checked;
+    payload.allowOta = document.getElementById('mAllowOta').checked;
+    payload.allowEeprom = document.getElementById('mAllowEeprom').checked;
+    const passVal = document.getElementById('mPass').value;
+    if (passVal && passVal.length > 0) payload.mqttPass = passVal;
+  }
+
+  toast('{{Збереження конфігурації...||Saving configuration...}}', 'wn');
   fetch('/api/cloud', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1349,17 +1759,16 @@ function saveCloudConfig() {
     .then(r => r.json())
     .then(d => {
       if (d.status === 'ok') {
-        toast(d.restarting ? '✓ Збережено! Перезапуск ESP32...' : '✓ Налаштування MQTT збережено!', 'ok');
+        toast(d.restarting ? '✓ {{Збережено! Перезапуск ESP32...||Saved! Rebooting ESP32...}}' : '✓ {{Налаштування збережено!||Settings saved!}}', 'ok');
         setTimeout(loadCloudConfig, 600);
       } else {
-        toast('Помилка: ' + (d.error || 'невідома'), 'er');
+        toast('{{Помилка||Error}}: ' + (d.error || '{{невідома||unknown}}'), 'er');
       }
     })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
 
 let lastWifiNets = [];
-
 function onWifiItemClick(idx) {
   const net = lastWifiNets[idx];
   const el = document.getElementById('wSsid');
@@ -1369,7 +1778,7 @@ function onWifiItemClick(idx) {
 function wifiScan() {
   const btn = document.getElementById('wScanBtn');
   if (btn) btn.disabled = true;
-  toast('Сканування Wi-Fi мереж...', 'wn');
+  toast('{{Сканування Wi-Fi мереж...||Scanning Wi-Fi networks...}}', 'wn');
   fetch(EP_WIFISCAN)
     .then(r => r.json())
     .then(d => {
@@ -1378,25 +1787,25 @@ function wifiScan() {
       if (!list) return;
       lastWifiNets = d.networks || [];
       if (!lastWifiNets.length) {
-        list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mut);font-size:11px">Мереж не знайдено</div>';
+        list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mut);font-size:11px">{{Мереж не знайдено||No networks found}}</div>';
         return;
       }
       list.innerHTML = lastWifiNets.map((n, idx) => `<div class="witem" onclick="onWifiItemClick(${idx})">
-        <div><div class="wssid">${escHtml(n.ssid || '')}</div><div class="wmeta">${n.open ? 'Відкрита' : 'Захищена'}</div></div>
+        <div><div class="wssid">${escHtml(n.ssid || '')}</div><div class="wmeta">${n.open ? '{{Відкрита||Open}}' : '{{Захищена||Secured}}'}</div></div>
         <div class="chip">${n.rssi} dBm</div>
       </div>`).join('');
     })
     .catch(() => {
       if (btn) btn.disabled = false;
-      toast('Помилка сканування Wi-Fi', 'er');
+      toast('{{Помилка сканування Wi-Fi||Wi-Fi scan failed}}', 'er');
     });
 }
 
 function wifiSave() {
   const ssid = document.getElementById('wSsid').value.trim();
   const password = document.getElementById('wPass').value;
-  if (!ssid) { toast('Введіть SSID мережі', 'er'); return; }
-  toast('Збереження Wi-Fi...', 'wn');
+  if (!ssid) { toast('{{Введіть SSID мережі||Enter network SSID}}', 'er'); return; }
+  toast('{{Збереження Wi-Fi...||Saving Wi-Fi...}}', 'wn');
   fetch(EP_WIFICONNECT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1404,24 +1813,20 @@ function wifiSave() {
   })
     .then(r => r.json())
     .then(d => {
-      toast(d.status === 'ok' ? '✓ Wi-Fi збережено, перезапуск...' : 'Помилка збереження Wi-Fi', d.status === 'ok' ? 'ok' : 'er');
+      toast(d.status === 'ok' ? '✓ {{Wi-Fi збережено, перезапуск...||Wi-Fi saved, rebooting...}}' : '{{Помилка збереження Wi-Fi||Failed to save Wi-Fi}}', d.status === 'ok' ? 'ok' : 'er');
     })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
 
 let savedBmsMac = '';
 let savedBmsName = '';
 let lastBleDevices = [];
 
-function escHtml(s) {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
 function renderBleList(devices) {
   const list = document.getElementById('bList');
   if (!list) return;
   if (!devices || !devices.length) {
-    list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mut);font-size:11px">BLE-пристроїв не знайдено</div>';
+    list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mut);font-size:11px">{{BLE-пристроїв не знайдено||No BLE devices found}}</div>';
     return;
   }
   list.innerHTML = devices.map((d, idx) => {
@@ -1430,10 +1835,7 @@ function renderBleList(devices) {
     const rssi = (d.rssi !== undefined && d.rssi !== null) ? (d.rssi + ' dBm') : 'BLE';
     const isSel = savedBmsMac && mac.toLowerCase() === savedBmsMac.toLowerCase();
     return `<div class="bitem${isSel ? ' sel' : ''}" onclick="onBleItemClick(${idx})">
-      <div>
-        <div class="bname">${escHtml(name)}</div>
-        <div class="baddr">${escHtml(mac)}</div>
-      </div>
+      <div><div class="bname">${escHtml(name)}</div><div class="baddr">${escHtml(mac)}</div></div>
       <div class="chip">${escHtml(rssi)}</div>
     </div>`;
   }).join('');
@@ -1446,17 +1848,15 @@ function onBleItemClick(idx) {
 }
 
 function bleScan() {
-  if (currentRole !== 1) {
-    toast('BLE доступний лише у ролі Ноди батареї (ROLE_BMS_NODE)', 'wn');
+  if (currentRole === 2) {
+    toast('{{Репітер не підтримує BLE||Repeater has no BLE}}', 'wn');
     return;
   }
   const btn = document.getElementById('bScanBtn');
   const list = document.getElementById('bList');
   if (btn) btn.disabled = true;
-  if (list) {
-    list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mut);font-size:11px"><span class="spin"></span>Сканування BLE (3 с)...</div>';
-  }
-  toast('Сканування BLE-пристроїв...', 'wn');
+  if (list) list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mut);font-size:11px"><span class="spin"></span>{{Сканування BLE (3 с)...||Scanning BLE (3 s)...}}</div>';
+  toast('{{Сканування BLE-пристроїв...||Scanning BLE devices...}}', 'wn');
 
   fetch(EP_SCAN)
     .then(r => r.json())
@@ -1464,30 +1864,24 @@ function bleScan() {
       if (btn) btn.disabled = false;
       lastBleDevices = d.devices || [];
       renderBleList(lastBleDevices);
-      toast('Знайдено BLE-пристроїв: ' + lastBleDevices.length, 'ok');
+      toast('{{Знайдено BLE-пристроїв||BLE devices found}}: ' + lastBleDevices.length, 'ok');
     })
     .catch(() => {
       if (btn) btn.disabled = false;
-      if (list) list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--err);font-size:11px">Помилка сканування BLE</div>';
-      toast('Помилка сканування BLE', 'er');
+      if (list) list.innerHTML = '<div style="padding:14px;text-align:center;color:var(--err);font-size:11px">{{Помилка сканування BLE||BLE scan failed}}</div>';
+      toast('{{Помилка сканування BLE||BLE scan failed}}', 'er');
     });
 }
 
 function bleConnect(mac, name) {
-  if (currentRole !== 1) {
-    toast('BLE доступний лише у ролі Ноди батареї (ROLE_BMS_NODE)', 'wn');
-    return;
-  }
+  if (currentRole === 2) return;
   const cleanMac = String(mac || '').trim();
   const cleanName = String(name || '').trim() || 'JBD-BMS';
-  if (!cleanMac) {
-    toast('Вкажіть MAC-адресу BMS', 'er');
-    return;
-  }
+  if (!cleanMac) { toast('{{Вкажіть MAC-адресу BMS||Enter BMS MAC address}}', 'er'); return; }
 
   const mBtn = document.getElementById('bManualBtn');
   if (mBtn) mBtn.disabled = true;
-  toast('Підключення до ' + cleanMac + '...', 'wn');
+  toast('{{Підключення до ||Connecting to }}' + cleanMac + '...', 'wn');
 
   fetch(EP_CONNECT, {
     method: 'POST',
@@ -1507,44 +1901,33 @@ function bleConnect(mac, name) {
         if (nameEl) nameEl.textContent = savedBmsName;
         if (manEl) manEl.value = savedBmsMac;
         if (lastBleDevices.length) renderBleList(lastBleDevices);
-        toast('✓ Підключено до ' + savedBmsName, 'ok');
+        toast('✓ {{Підключено до ||Connected to }}' + savedBmsName, 'ok');
         pollData();
       } else {
-        toast('Помилка підключення BLE (' + (d.message || d.status || 'failed') + ')', 'er');
+        toast('{{Помилка підключення BLE||BLE connect failed}} (' + (d.message || d.status || 'failed') + ')', 'er');
       }
     })
-    .catch(() => {
-      if (mBtn) mBtn.disabled = false;
-      toast('ESP32 не відповідає', 'er');
-    });
+    .catch(() => { if (mBtn) mBtn.disabled = false; toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'); });
 }
 
 function bleConnectManual() {
   const inp = document.getElementById('bManualMac');
   const mac = inp ? inp.value.trim() : '';
-  if (!mac) {
-    toast('Введіть MAC-адресу пристрою', 'er');
-    return;
-  }
+  if (!mac) { toast('{{Введіть MAC-адресу пристрою||Enter device MAC address}}', 'er'); return; }
   bleConnect(mac, 'JBD-BMS');
 }
 
 function bleDisconnect() {
-  if (currentRole !== 1) {
-    toast('BLE доступний лише у ролі Ноди батареї', 'wn');
-    return;
-  }
-  toast('Відключення BLE...', 'wn');
+  if (currentRole === 2) return;
+  toast('{{Відключення BLE...||Disconnecting BLE...}}', 'wn');
   fetch(EP_DISCONNECT)
     .then(r => r.json())
-    .then(() => {
-      toast('BLE відключено', 'ok');
-      pollData();
-    })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
+    .then(() => { toast('{{BLE відключено||BLE disconnected}}', 'ok'); pollData(); })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
 
 function loadAutoPollStatus() {
+  if (currentRole === 2) return;
   fetch(EP_AUTOPOLL)
     .then(r => r.json())
     .then(d => {
@@ -1565,19 +1948,17 @@ function toggleAutoPoll(enabled) {
       const on = !!d.autoPolling;
       const cb = document.getElementById('bAutoPoll');
       if (cb) cb.checked = on;
-      toast(on ? '✓ Автоопитування увімкнено' : 'Автоопитування вимкнено', 'ok');
+      toast(on ? '✓ {{Автоопитування увімкнено||Auto-poll enabled}}' : '{{Автоопитування вимкнено||Auto-poll disabled}}', 'ok');
     })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
 
 function loadBleNetState() {
+  if (currentRole === 2) return;
   loadAutoPollStatus();
   fetch(EP_DATA + '?node=' + selectedNode)
     .then(r => r.json())
-    .then(d => {
-      if (d.role) currentRole = d.role;
-      renderBmsStatus(d);
-    })
+    .then(d => renderBmsStatus(d))
     .catch(() => {});
 }
 
@@ -1588,31 +1969,24 @@ function otaUpload() {
   const bar = document.getElementById('otaProgBar');
   const stat = document.getElementById('otaStat');
   const file = inp && inp.files && inp.files[0];
-  if (!file) { toast('Оберіть .bin файл прошивки', 'er'); return; }
+  if (!file) { toast('{{Оберіть .bin файл прошивки||Select a .bin firmware file}}', 'er'); return; }
 
   const maxOtaBytes = Math.floor(1.9 * 1024 * 1024);
   if (file.size > maxOtaBytes) {
-    const warnMsg = 'Обрано завеликий файл (ймовірно merged.bin). Для OTA оберіть лише app.bin!';
+    const warnMsg = '{{Обрано завеликий файл (ймовірно merged.bin). Для OTA оберіть лише app.bin!||File too large (likely merged.bin). Select app.bin for OTA!}}';
     if (wrap) wrap.style.display = 'none';
-    if (stat) {
-      stat.style.color = 'var(--err)';
-      stat.textContent = '⚠ ' + warnMsg;
-    }
+    if (stat) { stat.style.color = 'var(--err)'; stat.textContent = '⚠ ' + warnMsg; }
     toast(warnMsg, 'er');
     return;
   }
 
-  if (stat) {
-    stat.style.color = 'var(--mut)';
-    stat.textContent = 'Завантаження прошивки: 0% (' + (file.size / 1024).toFixed(0) + ' КБ)...';
-  }
+  if (stat) { stat.style.color = 'var(--mut)'; stat.textContent = '{{Завантаження прошивки: 0%||Uploading firmware: 0%}} (' + (file.size / 1024).toFixed(0) + ' KB)...'; }
   if (wrap) wrap.style.display = 'block';
   if (bar) { bar.style.width = '0%'; bar.style.background = 'var(--ac)'; }
   if (btn) btn.disabled = true;
 
   const fd = new FormData();
   fd.append('update', file, file.name);
-
   const xhr = new XMLHttpRequest();
   xhr.open('POST', EP_UPDATE, true);
 
@@ -1623,63 +1997,50 @@ function otaUpload() {
     if (stat) {
       if (pct >= 100) {
         stat.style.color = 'var(--warn)';
-        stat.textContent = 'Запис у флеш та перезавантаження (10 с)...';
+        stat.textContent = '{{Запис у флеш та перезавантаження (10 с)...||Flashing & rebooting (10 s)...}}';
       } else {
-        stat.textContent = 'Передача прошивки: ' + pct + '% (' + (ev.loaded / 1024).toFixed(0) + ' / ' + (ev.total / 1024).toFixed(0) + ' КБ)';
+        stat.textContent = '{{Передача прошивки||Uploading}}: ' + pct + '% (' + (ev.loaded / 1024).toFixed(0) + ' / ' + (ev.total / 1024).toFixed(0) + ' KB)';
       }
     }
   };
-
   xhr.onload = function() {
     if (btn) btn.disabled = false;
     let d = null;
     try { d = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
     if (xhr.status >= 200 && xhr.status < 300 && d && d.status === 'ok') {
       if (bar) { bar.style.width = '100%'; bar.style.background = 'var(--ac2)'; }
-      if (stat) {
-        stat.style.color = 'var(--ac2)';
-        stat.textContent = '✓ Прошивку оновлено! Запис у флеш та перезавантаження (10 с)...';
-      }
-      toast('✓ OTA успішне, перезапуск...', 'ok');
+      if (stat) { stat.style.color = 'var(--ac2)'; stat.textContent = '✓ {{Прошивку оновлено! Перезавантаження (10 с)...||Firmware updated! Rebooting (10 s)...}}'; }
+      toast('✓ {{OTA успішне, перезапуск...||OTA complete, rebooting...}}', 'ok');
     } else {
       const errMsg = (d && d.message) ? d.message : ('HTTP ' + xhr.status);
       if (bar) bar.style.background = 'var(--err)';
-      if (stat) {
-        stat.style.color = 'var(--err)';
-        stat.textContent = 'Помилка OTA: ' + errMsg;
-      }
-      toast('Помилка OTA: ' + errMsg, 'er');
+      if (stat) { stat.style.color = 'var(--err)'; stat.textContent = '{{Помилка OTA||OTA error}}: ' + errMsg; }
+      toast('{{Помилка OTA||OTA error}}: ' + errMsg, 'er');
     }
   };
-
   xhr.onerror = function() {
     if (btn) btn.disabled = false;
     if (bar) bar.style.background = 'var(--err)';
-    if (stat) {
-      stat.style.color = 'var(--err)';
-      stat.textContent = 'Помилка з’єднання під час OTA';
-    }
-    toast('Помилка з’єднання під час OTA', 'er');
+    if (stat) { stat.style.color = 'var(--err)'; stat.textContent = '{{Помилка з’єднання під час OTA||Connection error during OTA}}'; }
+    toast('{{Помилка з’єднання під час OTA||Connection error during OTA}}', 'er');
   };
-
   xhr.send(fd);
 }
 
 let updatingMosfet = false;
-
 function toggleMosfetConfirm(which) {
   if (updatingMosfet) return;
   const nextChg = which === 'chg' ? !curChgMos : curChgMos;
   const nextDsg = which === 'dsg' ? !curDsgMos : curDsgMos;
   const msg = which === 'chg'
-    ? (nextChg ? 'Увімкнути зарядний ключ (Charge MOSFET)?' : 'Вимкнути зарядний ключ (Charge MOSFET)?')
-    : (nextDsg ? 'Увімкнути розрядний ключ (Discharge MOSFET)?' : 'Вимкнути розрядний ключ (Discharge MOSFET)? Живлення навантаження зникне!');
+    ? (nextChg ? '{{Увімкнути зарядний ключ (Charge MOSFET)?||Enable Charge MOSFET?}}' : '{{Вимкнути зарядний ключ (Charge MOSFET)?||Disable Charge MOSFET?}}')
+    : (nextDsg ? '{{Увімкнути розрядний ключ (Discharge MOSFET)?||Enable Discharge MOSFET?}}' : '{{Вимкнути розрядний ключ (Discharge MOSFET)? Живлення навантаження зникне!||Disable Discharge MOSFET? Load power will be cut!}}');
   if (!confirm(msg)) return;
   let mask = 0;
   if (!nextChg) mask |= 1;
   if (!nextDsg) mask |= 2;
 
-  toast('Зміна стану MOSFET (Node ' + selectedNode + ')...', 'wn');
+  toast('{{Зміна стану MOSFET||Updating MOSFET}} (Node ' + selectedNode + ')...', 'wn');
   fetch('/api/bms/mosfet?node=' + selectedNode, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1687,10 +2048,10 @@ function toggleMosfetConfirm(which) {
   })
     .then(r => r.json())
     .then(d => {
-      if (d.status === 'ok') toast('✓ MOSFET оновлено', 'ok');
-      else toast('Помилка: ' + (d.error || 'MOSFET'), 'er');
+      if (d.status === 'ok') toast('✓ {{MOSFET оновлено||MOSFET updated}}', 'ok');
+      else toast('{{Помилка||Error}}: ' + (d.error || 'MOSFET'), 'er');
     })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
 
 function updateMosfetUI(fetStatus, bmsOk) {
@@ -1712,13 +2073,12 @@ function updateMosfetUI(fetStatus, bmsOk) {
   }
   const cl = document.getElementById('chgStateLbl');
   const dl = document.getElementById('dsgStateLbl');
-  if (cl) { cl.textContent = !bmsOk ? 'BMS не підключено' : (curChgMos ? 'Увімкнено' : 'Вимкнено'); cl.style.color = curChgMos && bmsOk ? 'var(--ac2)' : 'var(--mut)'; }
-  if (dl) { dl.textContent = !bmsOk ? 'BMS не підключено' : (curDsgMos ? 'Увімкнено' : 'Вимкнено'); dl.style.color = curDsgMos && bmsOk ? 'var(--ac)' : 'var(--mut)'; }
+  if (cl) { cl.textContent = !bmsOk ? '{{BMS не підключено||BMS not connected}}' : (curChgMos ? '{{Увімкнено||Enabled}}' : '{{Вимкнено||Disabled}}'); cl.style.color = curChgMos && bmsOk ? 'var(--ac2)' : 'var(--mut)'; }
+  if (dl) { dl.textContent = !bmsOk ? '{{BMS не підключено||BMS not connected}}' : (curDsgMos ? '{{Увімкнено||Enabled}}' : '{{Вимкнено||Disabled}}'); dl.style.color = curDsgMos && bmsOk ? 'var(--ac)' : 'var(--mut)'; }
   updatingMosfet = false;
 }
 
 let lastEepromData = null;
-
 function formatJbdDate(raw) {
   const v = Number(raw) || 0;
   if (!v) return '0x0000';
@@ -1727,253 +2087,115 @@ function formatJbdDate(raw) {
   const d = String(v & 0x1F).padStart(2, '0');
   return `${y}-${m}-${d} (${v})`;
 }
-
 function getFuncConfigMask() {
-  let mask = (lastEepromData && typeof lastEepromData.func_config === 'number')
-    ? (lastEepromData.func_config & ~0x3F) : 0;
-  for (let i = 0; i < 6; i++) {
-    const cb = document.getElementById('fc_' + i);
-    if (cb && cb.checked) mask |= (1 << i);
-  }
+  let mask = (lastEepromData && typeof lastEepromData.func_config === 'number') ? (lastEepromData.func_config & ~0x3F) : 0;
+  for (let i = 0; i < 6; i++) { const cb = document.getElementById('fc_' + i); if (cb && cb.checked) mask |= (1 << i); }
   return mask;
 }
-
 function getNtcConfigMask() {
-  let mask = (lastEepromData && typeof lastEepromData.ntc_config === 'number')
-    ? (lastEepromData.ntc_config & ~0xFF) : 0;
-  for (let i = 0; i < 8; i++) {
-    const cb = document.getElementById('ntc_' + i);
-    if (cb && cb.checked) mask |= (1 << i);
-  }
+  let mask = (lastEepromData && typeof lastEepromData.ntc_config === 'number') ? (lastEepromData.ntc_config & ~0xFF) : 0;
+  for (let i = 0; i < 8; i++) { const cb = document.getElementById('ntc_' + i); if (cb && cb.checked) mask |= (1 << i); }
   return mask;
 }
-
 function updateMaskChips() {
-  const fc = getFuncConfigMask();
-  const nc = getNtcConfigMask();
   const fh = document.getElementById('e_func_hex');
   const nh = document.getElementById('e_ntc_hex');
-  if (fh) fh.textContent = '0x' + fc.toString(16).toUpperCase().padStart(4, '0');
-  if (nh) nh.textContent = '0x' + nc.toString(16).toUpperCase().padStart(4, '0');
+  if (fh) fh.textContent = '0x' + getFuncConfigMask().toString(16).toUpperCase().padStart(4, '0');
+  if (nh) nh.textContent = '0x' + getNtcConfigMask().toString(16).toUpperCase().padStart(4, '0');
 }
-
 function applyEEPROMToUI(d) {
   lastEepromData = d || {};
-  const setVal = (id, v) => {
-    const el = document.getElementById(id);
-    if (el) el.value = (v !== undefined && v !== null) ? v : 0;
-  };
-
-  setVal('e_serial_num', d.serial_num);
-  setVal('e_cycle_cnt', d.cycle_cnt);
-  const mfgEl = document.getElementById('e_mfg_date_str');
-  if (mfgEl) mfgEl.value = formatJbdDate(d.mfg_date);
-
-  setVal('e_design_cap', d.design_cap);
-  setVal('e_cycle_cap', d.cycle_cap);
-  setVal('e_full_voltage', d.full_voltage);
-  setVal('e_end_voltage', d.end_of_voltage);
-  setVal('e_dsg_rate', d.dsg_rate);
-  setVal('e_cap_100', d.cap_100);
-  setVal('e_cap_90', d.cap_90);
-  setVal('e_cap_80', d.cap_80);
-  setVal('e_cap_70', d.cap_70);
-  setVal('e_cap_60', d.cap_60);
-  setVal('e_cap_50', d.cap_50);
-  setVal('e_cap_40', d.cap_40);
-  setVal('e_cap_30', d.cap_30);
-  setVal('e_cap_20', d.cap_20);
-  setVal('e_cap_10', d.cap_10);
-
-  setVal('e_covp', d.covp);
-  setVal('e_covp_rel', d.covp_rel);
-  setVal('e_cuvp', d.cuvp);
-  setVal('e_cuvp_rel', d.cuvp_rel);
-  setVal('e_covp_delay', d.covp_delay);
-  setVal('e_cuvp_delay', d.cuvp_delay);
-  setVal('e_covp_high', d.covp_high);
-  setVal('e_cuvp_high', d.cuvp_high);
-  setVal('e_cxvp_high_delay_sc_rel', d.cxvp_high_delay_sc_rel);
-
-  setVal('e_povp', d.povp);
-  setVal('e_povp_rel', d.povp_rel);
-  setVal('e_puvp', d.puvp);
-  setVal('e_puvp_rel', d.puvp_rel);
-  setVal('e_povp_delay', d.povp_delay);
-  setVal('e_puvp_delay', d.puvp_delay);
-  setVal('e_chgoc', d.chgoc);
-  setVal('e_dsgoc', d.dsgoc);
-  setVal('e_chgoc_delay', d.chgoc_delay);
-  setVal('e_chgoc_rel', d.chgoc_rel);
-  setVal('e_dsgoc_delay', d.dsgoc_delay);
-  setVal('e_dsgoc_rel', d.dsgoc_rel);
-  setVal('e_sc_dsgoc2', d.sc_dsgoc2);
-  setVal('e_shunt_res', d.shunt_res);
-
-  setVal('e_chgot', d.chgot);
-  setVal('e_chgot_rel', d.chgot_rel);
-  setVal('e_chgut', d.chgut);
-  setVal('e_chgut_rel', d.chgut_rel);
-  setVal('e_chgot_delay', d.chgot_delay);
-  setVal('e_chgut_delay', d.chgut_delay);
-  setVal('e_dsgot', d.dsgot);
-  setVal('e_dsgot_rel', d.dsgot_rel);
-  setVal('e_dsgut', d.dsgut);
-  setVal('e_dsgut_rel', d.dsgut_rel);
-  setVal('e_dsgot_delay', d.dsgot_delay);
-  setVal('e_dsgut_delay', d.dsgut_delay);
-
-  setVal('e_bal_start', d.bal_start);
-  setVal('e_bal_window', d.bal_window);
-  setVal('e_cell_cnt', d.cell_cnt);
-  setVal('e_fet_ctrl', d.fet_ctrl);
-  setVal('e_led_timer', d.led_timer);
-
-  const fc = d.func_config || 0;
-  for (let i = 0; i < 6; i++) {
-    const cb = document.getElementById('fc_' + i);
-    if (cb) cb.checked = ((fc >> i) & 1) !== 0;
-  }
-  const nc = d.ntc_config || 0;
-  for (let i = 0; i < 8; i++) {
-    const cb = document.getElementById('ntc_' + i);
-    if (cb) cb.checked = ((nc >> i) & 1) !== 0;
-  }
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = (v !== undefined && v !== null) ? v : 0; };
+  setVal('e_serial_num', d.serial_num); setVal('e_cycle_cnt', d.cycle_cnt);
+  const mfgEl = document.getElementById('e_mfg_date_str'); if (mfgEl) mfgEl.value = formatJbdDate(d.mfg_date);
+  setVal('e_design_cap', d.design_cap); setVal('e_cycle_cap', d.cycle_cap); setVal('e_full_voltage', d.full_voltage);
+  setVal('e_end_voltage', d.end_of_voltage); setVal('e_dsg_rate', d.dsg_rate);
+  setVal('e_cap_100', d.cap_100); setVal('e_cap_90', d.cap_90); setVal('e_cap_80', d.cap_80); setVal('e_cap_70', d.cap_70);
+  setVal('e_cap_60', d.cap_60); setVal('e_cap_50', d.cap_50); setVal('e_cap_40', d.cap_40); setVal('e_cap_30', d.cap_30);
+  setVal('e_cap_20', d.cap_20); setVal('e_cap_10', d.cap_10);
+  setVal('e_covp', d.covp); setVal('e_covp_rel', d.covp_rel); setVal('e_cuvp', d.cuvp); setVal('e_cuvp_rel', d.cuvp_rel);
+  setVal('e_covp_delay', d.covp_delay); setVal('e_cuvp_delay', d.cuvp_delay); setVal('e_covp_high', d.covp_high);
+  setVal('e_cuvp_high', d.cuvp_high); setVal('e_cxvp_high_delay_sc_rel', d.cxvp_high_delay_sc_rel);
+  setVal('e_povp', d.povp); setVal('e_povp_rel', d.povp_rel); setVal('e_puvp', d.puvp); setVal('e_puvp_rel', d.puvp_rel);
+  setVal('e_povp_delay', d.povp_delay); setVal('e_puvp_delay', d.puvp_delay);
+  setVal('e_chgoc', d.chgoc); setVal('e_dsgoc', d.dsgoc); setVal('e_chgoc_delay', d.chgoc_delay); setVal('e_chgoc_rel', d.chgoc_rel);
+  setVal('e_dsgoc_delay', d.dsgoc_delay); setVal('e_dsgoc_rel', d.dsgoc_rel); setVal('e_sc_dsgoc2', d.sc_dsgoc2); setVal('e_shunt_res', d.shunt_res);
+  setVal('e_chgot', d.chgot); setVal('e_chgot_rel', d.chgot_rel); setVal('e_chgut', d.chgut); setVal('e_chgut_rel', d.chgut_rel);
+  setVal('e_chgot_delay', d.chgot_delay); setVal('e_chgut_delay', d.chgut_delay);
+  setVal('e_dsgot', d.dsgot); setVal('e_dsgot_rel', d.dsgot_rel); setVal('e_dsgut', d.dsgut); setVal('e_dsgut_rel', d.dsgut_rel);
+  setVal('e_dsgot_delay', d.dsgot_delay); setVal('e_dsgut_delay', d.dsgut_delay);
+  setVal('e_bal_start', d.bal_start); setVal('e_bal_window', d.bal_window); setVal('e_cell_cnt', d.cell_cnt);
+  setVal('e_fet_ctrl', d.fet_ctrl); setVal('e_led_timer', d.led_timer);
+  const fc = d.func_config || 0; for (let i = 0; i < 6; i++) { const cb = document.getElementById('fc_' + i); if (cb) cb.checked = ((fc >> i) & 1) !== 0; }
+  const nc = d.ntc_config || 0; for (let i = 0; i < 8; i++) { const cb = document.getElementById('ntc_' + i); if (cb) cb.checked = ((nc >> i) & 1) !== 0; }
   updateMaskChips();
-
   if (d.error_counts_obj) {
     const eo = d.error_counts_obj;
     const errMap = [
-      {k:'sc_err_cnt', l:'Коротке замикання (SC)'},
-      {k:'chgoc_err_cnt', l:'Переван. заряду (ChgOC)'},
-      {k:'dsgoc_err_cnt', l:'Переван. розряду (DsgOC)'},
-      {k:'covp_err_cnt', l:'Перенапруга комірки (COVP)'},
-      {k:'cuvp_err_cnt', l:'Недонапруга комірки (CUVP)'},
-      {k:'chgot_err_cnt', l:'Перегрів заряду (ChgOT)'},
-      {k:'chgut_err_cnt', l:'Переохол. заряду (ChgUT)'},
-      {k:'dsgot_err_cnt', l:'Перегрів розряду (DsgOT)'},
-      {k:'dsgut_err_cnt', l:'Переохол. розряду (DsgUT)'},
-      {k:'povp_err_cnt', l:'Перенапруга батареї (POVP)'},
-      {k:'puvp_err_cnt', l:'Недонапруга батареї (PUVP)'}
+      {k:'sc_err_cnt',    l:'{{Коротке замикання (SC)||Short Circuit (SC)}}'},
+      {k:'chgoc_err_cnt', l:'{{Переван. заряду (ChgOC)||Charge Overcurrent (ChgOC)}}'},
+      {k:'dsgoc_err_cnt', l:'{{Переван. розряду (DsgOC)||Discharge Overcurrent (DsgOC)}}'},
+      {k:'covp_err_cnt',  l:'{{Перенапруга комірки (COVP)||Cell Overvoltage (COVP)}}'},
+      {k:'cuvp_err_cnt',  l:'{{Недонапруга комірки (CUVP)||Cell Undervoltage (CUVP)}}'},
+      {k:'chgot_err_cnt', l:'{{Перегрів заряду (ChgOT)||Charge Overtemp (ChgOT)}}'},
+      {k:'chgut_err_cnt', l:'{{Переохол. заряду (ChgUT)||Charge Undertemp (ChgUT)}}'},
+      {k:'dsgot_err_cnt', l:'{{Перегрів розряду (DsgOT)||Discharge Overtemp (DsgOT)}}'},
+      {k:'dsgut_err_cnt', l:'{{Переохол. розряду (DsgUT)||Discharge Undertemp (DsgUT)}}'},
+      {k:'povp_err_cnt',  l:'{{Перенапруга батареї (POVP)||Pack Overvoltage (POVP)}}'},
+      {k:'puvp_err_cnt',  l:'{{Недонапруга батареї (PUVP)||Pack Undervoltage (PUVP)}}'}
     ];
     document.getElementById('errorCountersGrid').innerHTML = errMap.map(e => `
       <div style="background:var(--sur2);padding:6px 10px;border-radius:6px;border:1px solid var(--brd)">
         <div style="color:var(--mut);font-size:9px">${e.l}</div>
-        <div style="font-size:14px;font-weight:bold;color:var(--ac)">${eo[e.k] ?? 0} <span style="font-size:10px;color:var(--mut)">раз(ів)</span></div>
+        <div style="font-size:14px;font-weight:bold;color:var(--ac)">${eo[e.k] ?? 0}</div>
       </div>`).join('');
   }
 }
-
 function collectEEPROMPayload() {
-  const numI = (id) => parseInt(document.getElementById(id)?.value || '0', 10) || 0;
-  const numF = (id) => parseFloat(document.getElementById(id)?.value || '0') || 0;
+  const numI = id => parseInt(document.getElementById(id)?.value || '0', 10) || 0;
+  const numF = id => parseFloat(document.getElementById(id)?.value || '0') || 0;
   return {
-    design_cap: numI('e_design_cap'),
-    cycle_cap: numI('e_cycle_cap'),
-    full_voltage: numI('e_full_voltage'),
-    end_of_voltage: numI('e_end_voltage'),
-    dsg_rate: numI('e_dsg_rate'),
-    cap_100: numI('e_cap_100'),
-    cap_90: numI('e_cap_90'),
-    cap_80: numI('e_cap_80'),
-    cap_70: numI('e_cap_70'),
-    cap_60: numI('e_cap_60'),
-    cap_50: numI('e_cap_50'),
-    cap_40: numI('e_cap_40'),
-    cap_30: numI('e_cap_30'),
-    cap_20: numI('e_cap_20'),
-    cap_10: numI('e_cap_10'),
-
-    cycle_cnt: numI('e_cycle_cnt'),
-
-    chgot: numF('e_chgot'),
-    chgot_rel: numF('e_chgot_rel'),
-    chgut: numF('e_chgut'),
-    chgut_rel: numF('e_chgut_rel'),
-    chgot_delay: numI('e_chgot_delay'),
-    chgut_delay: numI('e_chgut_delay'),
-    dsgot: numF('e_dsgot'),
-    dsgot_rel: numF('e_dsgot_rel'),
-    dsgut: numF('e_dsgut'),
-    dsgut_rel: numF('e_dsgut_rel'),
-    dsgot_delay: numI('e_dsgot_delay'),
-    dsgut_delay: numI('e_dsgut_delay'),
-
-    povp: numI('e_povp'),
-    povp_rel: numI('e_povp_rel'),
-    puvp: numI('e_puvp'),
-    puvp_rel: numI('e_puvp_rel'),
-    povp_delay: numI('e_povp_delay'),
-    puvp_delay: numI('e_puvp_delay'),
-
-    covp: numI('e_covp'),
-    covp_rel: numI('e_covp_rel'),
-    cuvp: numI('e_cuvp'),
-    cuvp_rel: numI('e_cuvp_rel'),
-    covp_delay: numI('e_covp_delay'),
-    cuvp_delay: numI('e_cuvp_delay'),
-    covp_high: numI('e_covp_high'),
-    cuvp_high: numI('e_cuvp_high'),
-    cxvp_high_delay_sc_rel: numI('e_cxvp_high_delay_sc_rel'),
-
-    chgoc: numI('e_chgoc'),
-    dsgoc: numI('e_dsgoc'),
-    chgoc_delay: numI('e_chgoc_delay'),
-    chgoc_rel: numI('e_chgoc_rel'),
-    dsgoc_delay: numI('e_dsgoc_delay'),
-    dsgoc_rel: numI('e_dsgoc_rel'),
-    sc_dsgoc2: numI('e_sc_dsgoc2'),
-    shunt_res: numI('e_shunt_res'),
-
-    bal_start: numI('e_bal_start'),
-    bal_window: numI('e_bal_window'),
-    func_config: getFuncConfigMask(),
-    ntc_config: getNtcConfigMask(),
-    cell_cnt: numI('e_cell_cnt'),
-    fet_ctrl: numI('e_fet_ctrl'),
-    led_timer: numI('e_led_timer')
+    design_cap: numI('e_design_cap'), cycle_cap: numI('e_cycle_cap'), full_voltage: numI('e_full_voltage'),
+    end_of_voltage: numI('e_end_voltage'), dsg_rate: numI('e_dsg_rate'),
+    cap_100: numI('e_cap_100'), cap_90: numI('e_cap_90'), cap_80: numI('e_cap_80'), cap_70: numI('e_cap_70'),
+    cap_60: numI('e_cap_60'), cap_50: numI('e_cap_50'), cap_40: numI('e_cap_40'), cap_30: numI('e_cap_30'),
+    cap_20: numI('e_cap_20'), cap_10: numI('e_cap_10'), cycle_cnt: numI('e_cycle_cnt'),
+    chgot: numF('e_chgot'), chgot_rel: numF('e_chgot_rel'), chgut: numF('e_chgut'), chgut_rel: numF('e_chgut_rel'),
+    chgot_delay: numI('e_chgot_delay'), chgut_delay: numI('e_chgut_delay'),
+    dsgot: numF('e_dsgot'), dsgot_rel: numF('e_dsgot_rel'), dsgut: numF('e_dsgut'), dsgut_rel: numF('e_dsgut_rel'),
+    dsgot_delay: numI('e_dsgot_delay'), dsgut_delay: numI('e_dsgut_delay'),
+    povp: numI('e_povp'), povp_rel: numI('e_povp_rel'), puvp: numI('e_puvp'), puvp_rel: numI('e_puvp_rel'),
+    povp_delay: numI('e_povp_delay'), puvp_delay: numI('e_puvp_delay'),
+    covp: numI('e_covp'), covp_rel: numI('e_covp_rel'), cuvp: numI('e_cuvp'), cuvp_rel: numI('e_cuvp_rel'),
+    covp_delay: numI('e_covp_delay'), cuvp_delay: numI('e_cuvp_delay'), covp_high: numI('e_covp_high'),
+    cuvp_high: numI('e_cuvp_high'), cxvp_high_delay_sc_rel: numI('e_cxvp_high_delay_sc_rel'),
+    chgoc: numI('e_chgoc'), dsgoc: numI('e_dsgoc'), chgoc_delay: numI('e_chgoc_delay'), chgoc_rel: numI('e_chgoc_rel'),
+    dsgoc_delay: numI('e_dsgoc_delay'), dsgoc_rel: numI('e_dsgoc_rel'), sc_dsgoc2: numI('e_sc_dsgoc2'), shunt_res: numI('e_shunt_res'),
+    bal_start: numI('e_bal_start'), bal_window: numI('e_bal_window'),
+    func_config: getFuncConfigMask(), ntc_config: getNtcConfigMask(),
+    cell_cnt: numI('e_cell_cnt'), fet_ctrl: numI('e_fet_ctrl'), led_timer: numI('e_led_timer')
   };
 }
-
 function loadEEPROM() {
   const spin = document.getElementById('eLoadSpin');
   spin.style.display = 'inline-block';
-  toast('Читання EEPROM з BMS (Node ' + selectedNode + ')...', 'wn');
-
+  toast('{{Читання EEPROM з BMS||Reading BMS EEPROM}} (Node ' + selectedNode + ')...', 'wn');
   fetch('/api/bms/eeprom?node=' + selectedNode)
     .then(r => r.json())
     .then(d => {
       spin.style.display = 'none';
-      if (d.error) {
-        toast('Помилка: ' + d.error, 'er');
-        return;
-      }
+      if (d.error) { toast('{{Помилка||Error}}: ' + d.error, 'er'); return; }
       applyEEPROMToUI(d);
-      toast('✓ EEPROM зчитано успішно', 'ok');
+      toast('✓ {{EEPROM зчитано успішно||EEPROM read OK}}', 'ok');
     })
-    .catch(() => {
-      spin.style.display = 'none';
-      toast('ESP32 не відповідає', 'er');
-    });
+    .catch(() => { spin.style.display = 'none'; toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'); });
 }
-
 function saveEEPROM() {
   const payload = collectEEPROMPayload();
-
-  if (payload.covp < 2500 || payload.covp > 4500) {
-    toast('COVP має бути в межах 2500–4500 мВ', 'er');
-    return;
-  }
-  if (payload.cuvp < 2000 || payload.cuvp > 3500) {
-    toast('CUVP має бути в межах 2000–3500 мВ', 'er');
-    return;
-  }
-  if (payload.cell_cnt < 3 || payload.cell_cnt > 32) {
-    toast('Cell Count має бути в межах 3–32', 'er');
-    return;
-  }
-
-  toast('Запис в EEPROM (Node ' + selectedNode + ')...', 'wn');
+  if (payload.covp < 2500 || payload.covp > 4500) { toast('{{COVP має бути в межах 2500–4500 мВ||COVP must be 2500–4500 mV}}', 'er'); return; }
+  if (payload.cuvp < 2000 || payload.cuvp > 3500) { toast('{{CUVP має бути в межах 2000–3500 мВ||CUVP must be 2000–3500 mV}}', 'er'); return; }
+  if (payload.cell_cnt < 3 || payload.cell_cnt > 32) { toast('{{Cell Count має бути в межах 3–32||Cell count must be 3–32}}', 'er'); return; }
+  toast('{{Запис в EEPROM||Writing EEPROM}} (Node ' + selectedNode + ')...', 'wn');
   fetch('/api/bms/eeprom?node=' + selectedNode, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1981,15 +2203,11 @@ function saveEEPROM() {
   })
     .then(r => r.json())
     .then(d => {
-      if (d.status === 'ok') {
-        toast('✓ EEPROM успішно записано та збережено!', 'ok');
-      } else {
-        toast('Помилка: ' + (d.error || 'невідома'), 'er');
-      }
+      if (d.status === 'ok') toast('✓ {{EEPROM успішно записано!||EEPROM saved successfully!}}', 'ok');
+      else toast('{{Помилка||Error}}: ' + (d.error || '{{невідома||unknown}}'), 'er');
     })
-    .catch(() => toast('ESP32 не відповідає', 'er'));
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
-
 function exportEEPROMJson() {
   const data = Object.assign({}, lastEepromData || {}, collectEEPROMPayload());
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -1999,48 +2217,49 @@ function exportEEPROMJson() {
   a.download = 'jbd-bms-eeprom-' + new Date().toISOString().slice(0, 10) + '.json';
   a.click();
   URL.revokeObjectURL(url);
-  toast('✓ Резервну копію JSON експортовано', 'ok');
+  toast('✓ {{Резервну копію JSON експортовано||JSON backup exported}}', 'ok');
 }
-
 function importEEPROMJson() {
   const inp = document.getElementById('eImportFile');
   if (inp) { inp.value = ''; inp.click(); }
 }
-
 function handleImportFile(ev) {
   const file = ev.target.files && ev.target.files[0];
   if (!file) return;
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const parsed = JSON.parse(String(reader.result || '{}'));
-      applyEEPROMToUI(parsed);
-      toast('✓ JSON імпортовано у форму. Натисніть «Записати в BMS»', 'ok');
+      applyEEPROMToUI(JSON.parse(String(reader.result || '{}')));
+      toast('✓ {{JSON імпортовано у форму. Натисніть «Записати в BMS»||JSON imported into form. Click "Write to BMS"}}', 'ok');
     } catch (e) {
-      toast('Некоректний файл JSON', 'er');
+      toast('{{Некоректний файл JSON||Invalid JSON file}}', 'er');
     }
   };
   reader.readAsText(file);
 }
 
 function renderWifiStatus(d) {
-  const ok = d.wifiConnected;
+  const ok = !!d.wifiConnected;
+  curWifiConnected = ok;
   document.getElementById('wifiDot').className = 'dot' + (ok?' ok':'');
   document.getElementById('wifiChip').className = 'chip' + (ok?' ok':' er');
-  document.getElementById('wifiChip').textContent = ok ? ('WiFi '+d.wifiInfo) : 'WiFi відключено';
+  document.getElementById('wifiChip').textContent = ok ? ('WiFi ' + d.wifiInfo) : 'WiFi --';
   document.getElementById('wifiIp').textContent = ok ? d.wifiInfo : '--';
   const wd = document.getElementById('wDot');
   const wt = document.getElementById('wTxt');
   const wi = document.getElementById('wCurIp');
   if (wd) wd.className = 'dot' + (ok ? ' ok' : '');
-  if (wt) wt.textContent = ok ? 'Підключено' : 'Лише AP / не підключено';
+  if (wt) wt.textContent = ok ? '{{Підключено||Connected}}' : '{{Лише AP / не підключено||AP only / disconnected}}';
   if (wi) wi.textContent = ok ? d.wifiInfo : '';
+
+  const repCl = document.getElementById('repClientsVal');
+  if (repCl && d.apClients !== undefined) repCl.textContent = 'AP: ' + d.apClients;
+  const repIc = document.getElementById('repInfoClients');
+  if (repIc && d.apClients !== undefined) repIc.textContent = '{{Клієнтів||Clients}}: ' + d.apClients;
 }
 
 function renderBmsStatus(d) {
   const ok = !!d.bmsConnected;
-  const role = d.role || currentRole || 1;
-  currentRole = role;
   if (d.bmsMac) savedBmsMac = d.bmsMac;
   if (d.bmsInfo || d.bmsSavedName) savedBmsName = d.bmsInfo || d.bmsSavedName;
 
@@ -2049,7 +2268,7 @@ function renderBmsStatus(d) {
   const bmsChipEl = document.getElementById('bmsChip');
   if (bmsChipEl) {
     bmsChipEl.className = 'chip' + (ok?' ok':' er');
-    bmsChipEl.textContent = ok ? ('BMS '+d.bmsInfo) : 'BMS відключено';
+    bmsChipEl.textContent = ok ? ('BMS ' + d.bmsInfo) : 'BMS --';
   }
   const bmsNameEl = document.getElementById('bmsName');
   if (bmsNameEl) bmsNameEl.textContent = d.bmsInfo || '--';
@@ -2061,42 +2280,26 @@ function renderBmsStatus(d) {
   const bMac = document.getElementById('bSavedMac');
   const bMan = document.getElementById('bManualMac');
   const bAp = document.getElementById('bAutoPoll');
-  const bHint = document.getElementById('bleRoleHint');
-  const bRoleName = document.getElementById('bleRoleName');
-  const isNode = (role === 1);
+  const hasBle = (currentRole !== 2);
 
   if (bDot) bDot.className = 'dot' + (ok ? ' ok' : '');
-  if (bChip) bChip.className = 'chip' + (ok ? ' ok' : (isNode ? ' er' : ' wn'));
-  if (bTxt) bTxt.textContent = !isNode ? 'лише для ROLE_BMS_NODE' : (ok ? 'підключено' : 'відключено');
+  if (bChip) bChip.className = 'chip' + (ok ? ' ok' : (hasBle ? ' er' : ' wn'));
+  if (bTxt) bTxt.textContent = ok ? '{{підключено||connected}}' : '{{відключено||disconnected}}';
   if (bDev) bDev.textContent = d.bmsInfo || d.bmsSavedName || savedBmsName || '—';
   if (bMac) bMac.textContent = d.bmsMac || savedBmsMac || '—';
   if (bAp && d.autoPolling !== undefined) bAp.checked = !!d.autoPolling;
   if (bMan && !bMan.value && (d.bmsMac || savedBmsMac) && document.activeElement !== bMan) {
     bMan.value = d.bmsMac || savedBmsMac;
   }
-  if (bHint) {
-    bHint.style.display = isNode ? 'none' : '';
-    if (bRoleName) bRoleName.textContent = role === 3 ? 'Wi-Fi Хаб (ROLE_WIFI_HUB)' : 'Репітер (ROLE_REPEATER)';
-  }
-  const bScanBtn = document.getElementById('bScanBtn');
-  const bDiscBtn = document.getElementById('bDiscBtn');
-  const bManualBtn = document.getElementById('bManualBtn');
-  if (bScanBtn) bScanBtn.disabled = !isNode;
-  if (bDiscBtn) bDiscBtn.disabled = !isNode;
-  if (bManualBtn) bManualBtn.disabled = !isNode;
-}
-
-function renderFET(fetStatus, bmsOk) {
-  updateMosfetUI(fetStatus, bmsOk);
 }
 
 function renderCells(cvs, balLow, balHigh, cellCount) {
   const g = document.getElementById('cellGrid');
   const n = cellCount || cvs.length;
-  const mn = Math.min(...cvs), mx = Math.max(...cvs), rng = mx-mn||.001;
+  const mn = Math.min(...cvs), mx = Math.max(...cvs), rng = mx - mn || .001;
 
-  document.getElementById('cellChip').textContent = n + ' клітин · Δ ' + ((mx-mn)*1000).toFixed(0) + ' мВ';
-  document.getElementById('vDiff').textContent = 'Δ клітин: ' + ((mx-mn)*1000).toFixed(0) + ' мВ';
+  document.getElementById('cellChip').textContent = n + ' {{клітин||cells}} · Δ ' + ((mx-mn)*1000).toFixed(0) + ' {{мВ||mV}}';
+  document.getElementById('vDiff').textContent = 'Δ {{клітин||cells}}: ' + ((mx-mn)*1000).toFixed(0) + ' {{мВ||mV}}';
 
   const balAny = (balLow > 0 || balHigh > 0);
   document.getElementById('balInd').style.display = balAny ? '' : 'none';
@@ -2109,7 +2312,6 @@ function renderCells(cvs, balLow, balHigh, cellCount) {
         <div class="cbar"><div class="cbf" id="cb${i}" style="width:0%"></div></div>
       </div>`).join('');
   }
-
   cvs.forEach((v, i) => {
     const isBal = i < 16 ? ((balLow >> i) & 1) : ((balHigh >> (i-16)) & 1);
     const el = document.getElementById('cl' + i);
@@ -2127,7 +2329,7 @@ function renderTemps(arr) {
   if (row.children.length !== arr.length) {
     row.innerHTML = arr.map((_,i) => `
       <div class="tcard" id="tc${i}">
-        <div class="clbl">Датчик ${i+1}</div>
+        <div class="clbl">{{Датчик||Sensor}} ${i+1}</div>
         <div class="cval ok" id="tv${i}">--<span class="cu">°C</span></div>
       </div>`).join('');
   }
@@ -2136,13 +2338,13 @@ function renderTemps(arr) {
     if (!el) return;
     if (t <= -900) {
       el.className = 'cval er';
-      el.innerHTML = '<span style="font-size:14px;color:var(--err)">Обрив (-30°C)</span>';
+      el.innerHTML = '<span style="font-size:14px;color:var(--err)">{{Обрив||Open}} (-30°C)</span>';
     } else if (t <= -800) {
       el.className = 'cval er';
-      el.innerHTML = '<span style="font-size:14px;color:var(--err)">КЗ (+150°C)</span>';
+      el.innerHTML = '<span style="font-size:14px;color:var(--err)">{{КЗ||Short}} (+150°C)</span>';
     } else {
       el.className = 'cval ok';
-      el.innerHTML = t.toFixed(1)+'<span class="cu">°C</span>';
+      el.innerHTML = t.toFixed(1) + '<span class="cu">°C</span>';
     }
   });
 }
@@ -2161,53 +2363,54 @@ function renderEspSystem(d) {
   if (d.espUptime !== undefined) setTxt('espUptime', d.espUptime);
   if (d.espCpuFreq !== undefined) setTxt('espCpuFreq', d.espCpuFreq + ' MHz');
   if (d.espHeap !== undefined && d.espTotalHeap !== undefined) {
-    setTxt('espHeap', (d.espTotalHeap - d.espHeap) + ' / ' + d.espTotalHeap + ' байт');
+    setTxt('espHeap', (d.espTotalHeap - d.espHeap) + ' / ' + d.espTotalHeap + ' {{байт||B}}');
   }
   if (d.espTotalPsram !== undefined && d.espFreePsram !== undefined && d.espTotalPsram > 0) {
-    setTxt('espPsram', Math.round((d.espTotalPsram - d.espFreePsram)/1024) + ' / ' + Math.round(d.espTotalPsram/1024) + ' КБ');
+    setTxt('espPsram', Math.round((d.espTotalPsram - d.espFreePsram)/1024) + ' / ' + Math.round(d.espTotalPsram/1024) + ' {{КБ||KB}}');
   } else {
-    setTxt('espPsram', 'Немає');
+    setTxt('espPsram', '{{Немає||None}}');
   }
 }
 
 function render(d) {
   lastPollAtMs = Date.now();
+  if (d.role && d.role !== currentRole) applyRoleLayout(d.role);
   renderWifiStatus(d);
   renderBmsStatus(d);
 
-  const soc = d.soc ?? 0;
-  document.getElementById('socN').textContent = soc + '%';
-  const bf = document.getElementById('socF');
-  bf.style.width = soc + '%';
-  bf.className = 'bar-f' + (soc<15?' er':soc<30?' wn':'');
-  const cap = d.capacity ?? '--', tot = d.totalCapacity ?? '--';
-  document.getElementById('socAh').textContent = (typeof cap==='number'?cap.toFixed(1):cap) + ' / ' + (typeof tot==='number'?tot.toFixed(1):tot) + ' Аг';
+  if (currentRole !== 2) {
+    const soc = d.soc ?? 0;
+    document.getElementById('socN').textContent = soc + '%';
+    const bf = document.getElementById('socF');
+    bf.style.width = soc + '%';
+    bf.className = 'bar-f' + (soc<15?' er':soc<30?' wn':'');
+    const cap = d.capacity ?? '--', tot = d.totalCapacity ?? '--';
+    document.getElementById('socAh').textContent = (typeof cap==='number'?cap.toFixed(1):cap) + ' / ' + (typeof tot==='number'?tot.toFixed(1):tot) + ' {{Аг||Ah}}';
 
-  const v = d.voltage ?? 0;
-  document.getElementById('vPack').textContent = v.toFixed(1) + ' В';
+    const v = d.voltage ?? 0;
+    document.getElementById('vPack').textContent = v.toFixed(1) + ' {{В||V}}';
 
-  const curr = d.current ?? 0;
-  document.getElementById('vCurr').textContent = (curr >= 0 ? '+' : '−') + Math.abs(curr).toFixed(1) + ' А';
-  document.getElementById('iMode').textContent = curr > 0.3 ? 'Заряд' : curr < -0.3 ? 'Розряд' : 'Спокій';
+    const curr = d.current ?? 0;
+    document.getElementById('vCurr').textContent = (curr >= 0 ? '+' : '−') + Math.abs(curr).toFixed(1) + ' {{А||A}}';
+    document.getElementById('iMode').textContent = curr > 0.3 ? '{{Заряд||Charge}}' : curr < -0.3 ? '{{Розряд||Discharge}}' : '{{Спокій||Idle}}';
 
-  const temps = (d.temperatures || []).filter(t => t > -100 && t < 140);
-  const mxTemp = temps.length ? Math.max(...temps) : null;
-  document.getElementById('vMaxTemp').textContent = mxTemp !== null ? mxTemp.toFixed(1) + ' °C' : '-- °C';
-  document.getElementById('vCyc').textContent = 'Цикли: ' + (d.cycleCount ?? '--');
+    const temps = (d.temperatures || []).filter(t => t > -100 && t < 140);
+    const mxTemp = temps.length ? Math.max(...temps) : null;
+    document.getElementById('vMaxTemp').textContent = mxTemp !== null ? mxTemp.toFixed(1) + ' °C' : '-- °C';
+    document.getElementById('vCyc').textContent = '{{Цикли||Cycles}}: ' + (d.cycleCount ?? '--');
 
-  renderFET(d.fetStatus ?? 0, !!d.bmsConnected);
-  renderTemps(d.temperatures);
-
-  if (d.cellVoltages?.length) {
-    renderCells(d.cellVoltages, d.balanceStatus??0, d.balanceStatusHigh??0, d.cellCount??d.cellVoltages.length);
+    updateMosfetUI(d.fetStatus ?? 0, !!d.bmsConnected);
+    renderTemps(d.temperatures);
+    if (d.cellVoltages?.length) {
+      renderCells(d.cellVoltages, d.balanceStatus??0, d.balanceStatusHigh??0, d.cellCount??d.cellVoltages.length);
+    }
+    renderFlags(d.protectionStatus ?? 0);
+    renderEspSystem(d);
   }
 
-  renderFlags(d.protectionStatus ?? 0);
-  renderEspSystem(d);
   renderFlowAndWarnings(d);
   updateHeaderMeta();
-
-  document.getElementById('lastUpd').textContent = 'Оновлено: ' + new Date().toLocaleTimeString('uk-UA');
+  document.getElementById('lastUpd').textContent = '{{Оновлено||Updated}}: ' + new Date().toLocaleTimeString('{{uk-UA||en-US}}');
 }
 
 let pollInterval = null;
@@ -2217,26 +2420,20 @@ let isPolling = false;
 function pollData() {
   if (isPolling) return;
   isPolling = true;
-
   fetch(EP_DATA + '?node=' + selectedNode)
-    .then(r => {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
-    })
-    .then(d => {
-      render(d);
-      isPolling = false;
-    })
-    .catch(() => {
-      isPolling = false;
-    });
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(d => { render(d); isPolling = false; })
+    .catch(() => { isPolling = false; });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
   try {
     initFlagGrid();
+    loadBoardInfo();
     loadCloudConfig();
+    loadDisplayConfig();
     loadAutoPollStatus();
+    loadEspnowDiscovery();
     loadNodes();
     pollData();
     setTimeout(loadHistory, 800);
@@ -2244,13 +2441,13 @@ document.addEventListener('DOMContentLoaded', () => {
       pollInterval = setInterval(() => {
         pollData();
         loadNodes();
-      }, 2000);
+      }, 2500);
     }
     if (!histInterval) {
       histInterval = setInterval(loadHistory, 30000);
     }
   } catch(e) {
-    console.error('Poll interval error:', e);
+    console.error('Init error:', e);
   }
 });
 </script>

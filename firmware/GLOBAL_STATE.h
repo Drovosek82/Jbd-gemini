@@ -1,33 +1,76 @@
-// GLOBAL_STATE.h - Centralized Global State (Header-only, ESP-NOW Mesh + Hub)
+// GLOBAL_STATE.h - Centralized Global State (Header-only, Role-Split ESP-NOW Mesh + Hub)
 #pragma once
 
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
-#include <BLEDevice.h>
-#include <BLEClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include "strings.h"
+
+#if !defined(FW_ROLE_REPEATER)
+#include <BLEDevice.h>
+#include <BLEClient.h>
+#endif
 
 // ─── Device Roles ─────────────────────────────────────────
 #define ROLE_BMS_NODE 1
 #define ROLE_REPEATER 2
 #define ROLE_WIFI_HUB 3
 
-#ifndef DEFAULT_DEVICE_ROLE
-#define DEFAULT_DEVICE_ROLE ROLE_BMS_NODE
+#if !defined(FW_ROLE_HUB) && !defined(FW_ROLE_NODE) && !defined(FW_ROLE_REPEATER)
+#define FW_ROLE_NODE
+#endif
+
+#if defined(BOARD_C3) && defined(FW_ROLE_HUB)
+#error "FW_ROLE_HUB is only supported on ESP32-S3"
+#endif
+
+#if defined(FW_ROLE_HUB)
+  #define DEFAULT_DEVICE_ROLE ROLE_WIFI_HUB
+  #define FW_ROLE_CODE "hub"
+#elif defined(FW_ROLE_REPEATER)
+  #define DEFAULT_DEVICE_ROLE ROLE_REPEATER
+  #define FW_ROLE_CODE "repeater"
+#else
+  #define DEFAULT_DEVICE_ROLE ROLE_BMS_NODE
+  #define FW_ROLE_CODE "node"
+#endif
+
+#ifdef BOARD_C3
+  #define FW_BOARD_CODE "c3"
+#else
+  #define FW_BOARD_CODE "s3"
+#endif
+
+#define _FW_STR_EXPAND(x) #x
+#define _FW_STR(x) _FW_STR_EXPAND(x)
+#ifndef FW_VERSION
+  #ifdef FW_VERSION_RAW
+    #define FW_VERSION _FW_STR(FW_VERSION_RAW)
+  #else
+    #define FW_VERSION "dev"
+  #endif
+#endif
+
+#ifndef FW_IMAGE_KEY
+  #if defined(NO_DISPLAY)
+    #define FW_IMAGE_KEY "jbd_" FW_ROLE_CODE "_" FW_BOARD_CODE "_nodisplay_" STR_LANG_CODE
+  #else
+    #define FW_IMAGE_KEY "jbd_" FW_ROLE_CODE "_" FW_BOARD_CODE "_" STR_LANG_CODE
+  #endif
 #endif
 
 #ifndef BOOT_BUTTON_PIN
-#ifdef BOARD_C3
-#define BOOT_BUTTON_PIN 9
-#else
-#define BOOT_BUTTON_PIN 0
-#endif
+  #ifdef BOARD_C3
+    #define BOOT_BUTTON_PIN 9
+  #else
+    #define BOOT_BUTTON_PIN 0
+  #endif
 #endif
 
 // ─── Mesh Constants ───────────────────────────────────────
@@ -39,6 +82,30 @@
 #define MESH_ERROR_CNTS   11
 
 inline WebServer server(80);
+
+// ─── Display Configuration (NVS namespace "disp_cfg") ────
+struct DisplayConfig {
+  bool    enabled;
+  int8_t  sclk;
+  int8_t  mosi;
+  int8_t  miso;
+  int8_t  dc;
+  int8_t  cs;
+  int8_t  rst;
+  int8_t  bl;
+  uint8_t rot;
+  bool    invert;
+  uint8_t bootFail;
+  bool    safeWarn;
+};
+
+#ifdef BOARD_C3
+inline DisplayConfig displayConfig = { false, 4, 6, -1, 5, 7, 10, -1, 0, true, 0, false };
+#else
+inline DisplayConfig displayConfig = { false, 13, 12, -1, 10, 9, 11, -1, 0, true, 0, false };
+#endif
+
+inline bool displaySafeDisabled = false;
 
 // BMS Data Structure
 struct BMSData {
@@ -65,10 +132,12 @@ inline const char* safeCStr(const char* s, const char* fallback = "") {
   return s ? s : fallback;
 }
 
+#if !defined(FW_ROLE_REPEATER)
 // BLE Configuration (inline definitions)
 inline const BLEUUID SERVICE_UUID("0000ff00-0000-1000-8000-00805f9b34fb");
 inline const BLEUUID CHAR_TX_UUID("0000ff01-0000-1000-8000-00805f9b34fb");
 inline const BLEUUID CHAR_RX_UUID("0000ff02-0000-1000-8000-00805f9b34fb");
+#endif
 
 // WiFi Configuration (inline definitions)
 inline const char* DEFAULT_AP_PREFIX = "JBD-BMS";
@@ -79,16 +148,11 @@ inline bool wifiConfigured = false;
 inline bool wifiConnected = false;
 inline IPAddress localIP;
 
-// Mesh & Role Configuration (stored in Preferences)
+// Mesh & Role Configuration (role is compile-time fixed via DEFAULT_DEVICE_ROLE)
 inline uint8_t deviceRole = DEFAULT_DEVICE_ROLE;
 inline uint8_t nodeId = 1;                  // 1..10 for ROLE_BMS_NODE
 inline String nodeName = "Battery-1";
 inline uint8_t hubChannel = MESH_DEFAULT_CH; // 1..13
-
-// Firmware version injected by CI
-#ifndef FW_VERSION
-#define FW_VERSION "dev"
-#endif
 
 // Hybrid Web / AP Auto-Sleep State (Node & Repeater)
 inline bool webServerActive = false;
@@ -97,6 +161,7 @@ inline unsigned long lastWebActivity = 0;
 inline unsigned long lastHubHeartbeat = 0;
 inline unsigned long repeaterWakeTime = 0;
 inline bool meshInitialized = false;
+inline volatile bool meshRadioScanLocked = false;
 inline uint32_t repeaterRelayedCount = 0;
 inline uint32_t repeaterDedupCount = 0;
 inline uint8_t selectedHubNode = 1;
@@ -105,19 +170,31 @@ inline uint8_t selectedHubNode = 1;
 inline bool displayDetected = false;
 inline bool displayActive = false;
 
+#if !defined(FW_ROLE_REPEATER)
 // BLE Objects (inline definitions)
 inline BLEClient* pClient = nullptr;
 inline BLERemoteCharacteristic* pTxCharacteristic = nullptr;
 inline BLERemoteCharacteristic* pRxCharacteristic = nullptr;
+#endif
 
 // BMS State (inline definitions)
 inline BMSData bmsData;
 inline bool bmsConnected = false;
 inline String BMS_MAC = "";
 inline String BMS_NAME = "";
+
+#if !defined(FW_ROLE_REPEATER)
 inline uint8_t bmsResponse[512];
 inline size_t bmsResponseLength = 0;
 inline bool newDataReceived = false;
+inline String availableBMS[20];
+inline int bmsCount = 0;
+inline bool isScanning = false;
+
+// BLE fragment buffer for JBD/Xiaoxiang BMS
+inline uint8_t bleRxBuffer[128];
+inline uint8_t bleRxLen = 0;
+#endif
 
 inline void resetBMSData() {
   bmsData.totalVoltage = 0.0f;
@@ -138,13 +215,6 @@ inline void resetBMSData() {
   bmsData.productionDate = "";
   bmsData.hardwareVersion = "";
 }
-inline String availableBMS[20];
-inline int bmsCount = 0;
-inline bool isScanning = false;
-
-// BLE fragment buffer for JBD/Xiaoxiang BMS
-inline uint8_t bleRxBuffer[128];
-inline uint8_t bleRxLen = 0;
 
 // Mutex for protecting BMS & Mesh data access
 inline SemaphoreHandle_t bmsDataMutex = nullptr;
@@ -175,6 +245,7 @@ inline bool isEEPROMBusy = false;
 inline bool autoPolling = true;
 
 // ─── Function Declarations ────────────────────────────────
+#if !defined(FW_ROLE_REPEATER)
 // bms.h
 void controlMOSFET(uint8_t mask);
 bool readBasicInfo();
@@ -189,6 +260,12 @@ bool verifyChecksum(const uint8_t* data, size_t length);
 uint16_t jbdChecksum(const uint8_t* data, size_t length);
 String decodeProtectionState(uint16_t protectionStatus);
 
+// ble_provision.h
+void initBleProvisioning();
+void stopBleProvisioning();
+void handleBleProvisioning();
+#endif
+
 // wifi_manager.h
 bool startSTAConnection();
 bool checkSTAConnection();
@@ -202,34 +279,45 @@ String getWiFiStatusString();
 bool isWiFiReady();
 IPAddress getAPIP();
 IPAddress getSTAIP();
+#if !defined(FW_ROLE_REPEATER)
 bool saveBMSConfig(const String& mac);
 void loadBMSConfig();
 void resetBMSConfig();
+#endif
 
 // espnow_mesh.h
 void loadMeshConfig();
-bool saveMeshConfig(uint8_t role, uint8_t id, const String& name, uint8_t channel);
+bool saveMeshConfig(uint8_t id, const String& name, uint8_t channel);
 void initMesh();
 void handleMesh();
 void handleBootButtonAndPower();
-void meshBroadcastTelemetry();
 void startLocalWebAndAP();
 void stopLocalWebAndAP();
 void markWebActivity();
+bool startEspnowScan(bool channelsMode);
+
+#if defined(FW_ROLE_NODE)
+void meshBroadcastTelemetry();
+#endif
+
+#if defined(FW_ROLE_HUB)
 bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, uint8_t& outStatus);
 bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_EEPROM_REGS], uint16_t outErrors[MESH_ERROR_CNTS], uint8_t& outStatus);
 bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs[MESH_EEPROM_REGS], uint64_t writeMask, uint8_t& outStatus);
 bool isHubNodeOnline(uint8_t idx0to9);
+#endif
 
 // mqtt_cloud.h
 void loadMqttConfig();
 void handleMqttCloud();
 void resetMqttConnection();
 
-// ble_provision.h
-void initBleProvisioning();
-void stopBleProvisioning();
-void handleBleProvisioning();
+// display.h
+void loadDisplayConfig();
+bool saveDisplayConfig(const DisplayConfig& cfg);
+bool validateDisplayPins(const DisplayConfig& cfg, String& outError);
+void markDisplayBootStable();
+bool hwDisplaySupported();
 
 // web_server.h
 void initWebServer();
@@ -250,9 +338,15 @@ void handleNotFound();
 void handleBMSGetEEPROM();
 void handleBMSPostEEPROM();
 void handleMOSFETPost();
+void handleApiInfo();
+void handleApiDisplay();
+void handleApiEspnow();
+void handleApiEspnowScan();
 void handleApiNodes();
 void handleApiHistory();
 void handleApiCloud();
+#if !defined(FW_ROLE_REPEATER)
 bool validateEepromJson(const JsonDocument& doc, String& outError);
 void eepromRegsToJson(const uint16_t regs[MESH_EEPROM_REGS], const uint16_t errs[MESH_ERROR_CNTS], JsonDocument& doc);
 void jsonToEepromRegs(const JsonDocument& doc, uint16_t regs[MESH_EEPROM_REGS], uint64_t& writeMask);
+#endif

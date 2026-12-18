@@ -21,21 +21,76 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: jbd_bms_esp32s3
+          - name: jbd_hub_s3_uk
+            role: hub
+            board: s3
             chip: esp32s3
+            lang: uk
             fqbn: esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
-            extra_flags: ''
-            install_display_lib: true
-          - name: jbd_bms_esp32s3_nodisplay
+            extra_flags: '-DFW_ROLE_HUB -DFW_LANG_UK'
+          - name: jbd_hub_s3_en
+            role: hub
+            board: s3
             chip: esp32s3
+            lang: en
             fqbn: esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
-            extra_flags: '-DNO_DISPLAY'
-            install_display_lib: false
-          - name: jbd_bms_esp32c3_nodisplay
+            extra_flags: '-DFW_ROLE_HUB -DFW_LANG_EN'
+          - name: jbd_node_s3_uk
+            role: node
+            board: s3
+            chip: esp32s3
+            lang: uk
+            fqbn: esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
+            extra_flags: '-DFW_ROLE_NODE -DFW_LANG_UK'
+          - name: jbd_node_s3_en
+            role: node
+            board: s3
+            chip: esp32s3
+            lang: en
+            fqbn: esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
+            extra_flags: '-DFW_ROLE_NODE -DFW_LANG_EN'
+          - name: jbd_node_c3_uk
+            role: node
+            board: c3
             chip: esp32c3
+            lang: uk
             fqbn: esp32:esp32:esp32c3:FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
-            extra_flags: '-DNO_DISPLAY -DBOARD_C3'
-            install_display_lib: false
+            extra_flags: '-DFW_ROLE_NODE -DBOARD_C3 -DFW_LANG_UK'
+          - name: jbd_node_c3_en
+            role: node
+            board: c3
+            chip: esp32c3
+            lang: en
+            fqbn: esp32:esp32:esp32c3:FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
+            extra_flags: '-DFW_ROLE_NODE -DBOARD_C3 -DFW_LANG_EN'
+          - name: jbd_repeater_s3_uk
+            role: repeater
+            board: s3
+            chip: esp32s3
+            lang: uk
+            fqbn: esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
+            extra_flags: '-DFW_ROLE_REPEATER -DFW_LANG_UK'
+          - name: jbd_repeater_s3_en
+            role: repeater
+            board: s3
+            chip: esp32s3
+            lang: en
+            fqbn: esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
+            extra_flags: '-DFW_ROLE_REPEATER -DFW_LANG_EN'
+          - name: jbd_repeater_c3_uk
+            role: repeater
+            board: c3
+            chip: esp32c3
+            lang: uk
+            fqbn: esp32:esp32:esp32c3:FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
+            extra_flags: '-DFW_ROLE_REPEATER -DBOARD_C3 -DFW_LANG_UK'
+          - name: jbd_repeater_c3_en
+            role: repeater
+            board: c3
+            chip: esp32c3
+            lang: en
+            fqbn: esp32:esp32:esp32c3:FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc
+            extra_flags: '-DFW_ROLE_REPEATER -DBOARD_C3 -DFW_LANG_EN'
 
     steps:
       - name: Checkout repository
@@ -63,14 +118,14 @@ jobs:
         run: |
           arduino-cli lib install "ArduinoJson"
           arduino-cli lib install "PubSubClient"
-          if [ "${{ matrix.install_display_lib }}" = "true" ]; then
-            arduino-cli lib install "LovyanGFX"
+          arduino-cli lib install "LovyanGFX"
+          if [ "${{ matrix.lang }}" = "uk" ]; then
             arduino-cli lib install "Ukr_GFX_fonts"
           fi
 
-      - name: Generate HTML & Compile ${{ matrix.name }}
+      - name: Generate HTML (${{ matrix.lang }}) & Compile ${{ matrix.name }}
         run: |
-          python3 firmware/generate_html.py
+          python3 firmware/generate_html.py --lang "${{ matrix.lang }}"
 
           mkdir -p build_output
           cp firmware/main.cpp firmware/firmware.ino
@@ -83,13 +138,8 @@ jobs:
           }
           trap cleanup EXIT
 
-          FW_DATE=$(date -u +%Y%m%d)
-          FW_SHA=$(git rev-parse --short HEAD)
-          FW_VER="${FW_DATE}-${FW_SHA}"
-          ALL_FLAGS="-DFW_VERSION=\"${FW_VER}\" -DFW_APP_BIN_NAME=\"${{ matrix.name }}.app.bin\""
-          if [ -n "${{ matrix.extra_flags }}" ]; then
-            ALL_FLAGS="${ALL_FLAGS} ${{ matrix.extra_flags }}"
-          fi
+          FW_VER="1.0.${{ github.run_number }}"
+          ALL_FLAGS="-DFW_VERSION_RAW=${FW_VER} ${{ matrix.extra_flags }}"
           EXTRA_ARGS=()
           EXTRA_ARGS+=(--build-property "compiler.cpp.extra_flags=${ALL_FLAGS}")
           EXTRA_ARGS+=(--build-property "compiler.c.extra_flags=${ALL_FLAGS}")
@@ -130,7 +180,7 @@ jobs:
           retention-days: 90
 
   publish:
-    name: Commit Merged Bins & Publish GitHub Release
+    name: Publish firmware-bin Branch & GitHub Release
     needs: build
     if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
@@ -146,49 +196,116 @@ jobs:
           path: release_files
           merge-multiple: true
 
-      - name: List downloaded firmware files
+      - name: Generate manifest.json
+        env:
+          FW_VER: "1.0.${{ github.run_number }}"
+          REPO: "${{ github.repository }}"
         run: |
           mkdir -p release_files
-          ls -lh release_files/ || true
           if ! ls release_files/*.bin >/dev/null 2>&1; then
             echo "No firmware binaries produced by matrix builds."
             exit 1
           fi
 
-      - name: Commit Prebuilt Merged Binaries to public/firmware
+          python3 - << 'PY'
+          import datetime, glob, hashlib, json, os, re
+
+          ver = os.environ["FW_VER"]
+          repo = os.environ["REPO"]
+          raw_base = f"https://raw.githubusercontent.com/{repo}/firmware-bin"
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          manifest = {
+              "version": ver,
+              "generatedAt": now_iso,
+              "images": {}
+          }
+
+          pattern = re.compile(r"^jbd_(hub|node|repeater)_(s3|c3)_(uk|en)\.merged\.bin$")
+          for merged_path in sorted(glob.glob("release_files/*.merged.bin")):
+              merged_name = os.path.basename(merged_path)
+              m = pattern.match(merged_name)
+              if not m:
+                  continue
+              role, board, lang = m.groups()
+              key = f"jbd_{role}_{board}_{lang}"
+              app_name = f"{key}.app.bin"
+              app_path = os.path.join("release_files", app_name)
+
+              size_merged = os.path.getsize(merged_path)
+              sha_merged = sha256_file(merged_path)
+              size_app = os.path.getsize(app_path) if os.path.exists(app_path) else 0
+              sha_app = sha256_file(app_path) if os.path.exists(app_path) else ""
+
+              entry = {
+                  "version": ver,
+                  "date": now_iso,
+                  "key": key,
+                  "role": role,
+                  "board": board,
+                  "lang": lang,
+                  "mergedFile": merged_name,
+                  "appFile": app_name,
+                  "mergedUrl": f"{raw_base}/{merged_name}",
+                  "appUrl": f"{raw_base}/{app_name}",
+                  "sizeMerged": size_merged,
+                  "sizeApp": size_app,
+                  "sha256Merged": sha_merged,
+                  "sha256App": sha_app,
+              }
+              manifest[key] = {
+                  "role": role,
+                  "board": board,
+                  "lang": lang,
+                  "latest": entry,
+              }
+              manifest["images"][key] = entry
+
+          with open("release_files/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print(f"Generated manifest.json with {len(manifest['images'])} images (v{ver})")
+          PY
+          ls -lh release_files/
+
+      - name: Force-Push Orphan firmware-bin Branch
         run: |
-          mkdir -p public/firmware
-          for f in release_files/*.merged.bin; do
-            [ -f "$f" ] && cp "$f" public/firmware/
-          done
+          TMP_DIR=$(mktemp -d)
+          cp release_files/*.bin "$TMP_DIR/"
+          cp release_files/manifest.json "$TMP_DIR/"
+          cd "$TMP_DIR"
+          git init
+          git checkout -b firmware-bin
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/firmware/*.merged.bin
-          git diff --staged --quiet || (git commit -m "chore(firmware): update prebuilt merged.bin images [skip ci]" && git push)
+          git add .
+          git commit -m "chore(firmware): publish v1.0.${{ github.run_number }} (${{ github.sha }})"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push --force origin firmware-bin
 
       - name: Publish Firmware to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: firmware-latest
-          name: JBD BMS ESP32 Firmware (Latest)
+          name: JBD BMS ESP32 Firmware v1.0.${{ github.run_number }}
           body: |
-            Автоматична збірка прошивки (core `esp32:esp32@2.0.17`, `PartitionScheme=min_spiffs` для OTA, `FlashSize=4M`, `CDCOnBoot=cdc`):
+            Automated build (`esp32:esp32@2.0.17`, `PartitionScheme=min_spiffs`, `FlashSize=4M`, `CDCOnBoot=cdc`, v`1.0.${{ github.run_number }}`):
 
-            **Плати та файли:**
-            1. **ESP32-S3 Super Mini (FH4R2) — з дисплеєм (ST7789)**
-               - Опції: `PSRAM=enabled,FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc`
-               - `jbd_bms_esp32s3.merged.bin` — повний образ (запис по USB з адреси `0x0000`)
-               - `jbd_bms_esp32s3.app.bin` — оновлення по WiFi (OTA)
-            2. **ESP32-S3 Super Mini (FH4R2) — без дисплея**
-               - Опції: той самий fqbn + `-DNO_DISPLAY`
-               - `jbd_bms_esp32s3_nodisplay.merged.bin` — повний образ (запис по USB з адреси `0x0000`)
-               - `jbd_bms_esp32s3_nodisplay.app.bin` — оновлення по WiFi (OTA)
-            3. **ESP32-C3 Super Mini — без дисплея (лише ролі «Вузол» та «Репітер», без PSRAM/Hub)**
-               - Опції: `esp32:esp32:esp32c3:FlashSize=4M,PartitionScheme=min_spiffs,CDCOnBoot=cdc` + `-DNO_DISPLAY -DBOARD_C3`
-               - `jbd_bms_esp32c3_nodisplay.merged.bin` — повний образ (запис по USB з адреси `0x0000`)
-               - `jbd_bms_esp32c3_nodisplay.app.bin` — оновлення по WiFi (OTA)
+            - **Role-split single-language images (`uk` / `en`)**:
+              - `jbd_hub_s3_{uk,en}` — Wi-Fi Hub (ESP32-S3, PSRAM, MQTT TLS, OTA, BLE BMS, ESP-NOW)
+              - `jbd_node_s3_{uk,en}` — BMS Node (ESP32-S3, BLE BMS, ESP-NOW)
+              - `jbd_node_c3_{uk,en}` — BMS Node (ESP32-C3, BLE BMS, ESP-NOW)
+              - `jbd_repeater_s3_{uk,en}` — ESP-NOW Repeater (ESP32-S3, no BLE)
+              - `jbd_repeater_c3_{uk,en}` — ESP-NOW Repeater (ESP32-C3, no BLE)
 
-            > Примітка: після переходу на таблицю розділів `min_spiffs` перше оновлення потрібно виконати по USB.
+            All 10 images + `manifest.json` are published to the orphan `firmware-bin` branch.
           files: |
             release_files/*.bin
+            release_files/manifest.json
           make_latest: true

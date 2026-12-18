@@ -1,25 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Copy,
   Cpu,
   Download,
   ExternalLink,
-  Eye,
-  EyeOff,
   FolderOpen,
   Github,
   Globe,
-  Info,
+  Languages,
   Loader2,
   Monitor,
-  MonitorOff,
+  Radio,
   RefreshCw,
   RotateCcw,
+  Router,
   Terminal,
   Trash2,
   Upload,
@@ -33,6 +30,9 @@ import {
   DownloadProgress,
   FlashState,
   FirmwareBoard,
+  FirmwareLang,
+  FirmwareManifest,
+  FirmwareRole,
   getFirmwareTarget,
   getGitHubReleaseAppUrl,
   GITHUB_RELEASES_URL,
@@ -46,12 +46,23 @@ import { OnboardingWizard } from './OnboardingWizard';
 
 type FlasherTab = 'usb' | 'wifi' | 'cloud';
 
+const STORAGE_KEY_ROLE = 'jbd_flasher_role';
 const STORAGE_KEY_BOARD = 'jbd_flasher_board';
-const STORAGE_KEY_DISPLAY = 'jbd_flasher_display';
+const STORAGE_KEY_FW_LANG = 'jbd_flasher_fw_lang';
 const STORAGE_KEY_BOARD_ADDRESS = 'jbd_flasher_board_address';
 
 interface Esp32FlashingConsoleProps {
   onChangeTab?: (tab: string) => void;
+}
+
+function loadSavedRole(): FirmwareRole {
+  try {
+    const val = localStorage.getItem(STORAGE_KEY_ROLE);
+    if (val === 'hub' || val === 'node' || val === 'repeater') return val;
+    return 'hub';
+  } catch {
+    return 'hub';
+  }
 }
 
 function loadSavedBoard(): FirmwareBoard {
@@ -63,12 +74,13 @@ function loadSavedBoard(): FirmwareBoard {
   }
 }
 
-function loadSavedDisplay(): boolean {
+function loadSavedFwLang(fallback: FirmwareLang): FirmwareLang {
   try {
-    const val = localStorage.getItem(STORAGE_KEY_DISPLAY);
-    return val === 'false' ? false : true;
+    const val = localStorage.getItem(STORAGE_KEY_FW_LANG);
+    if (val === 'uk' || val === 'en') return val;
+    return fallback;
   } catch {
-    return true;
+    return fallback;
   }
 }
 
@@ -147,23 +159,29 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const [activeTab, setActiveTab] = useState<FlasherTab>('usb');
   const [isDark, setIsDark] = useState(themeManager.theme === 'dark');
 
-  // Target selection (persisted in localStorage, default: S3 with display)
+  // Target selection (Role x Board x Firmware Language = 10 images)
   const [board, setBoard] = useState<FirmwareBoard>(() => loadSavedBoard());
-  const [hasDisplay, setHasDisplay] = useState<boolean>(() =>
-    loadSavedBoard() === 'c3' ? false : loadSavedDisplay()
-  );
+  const [role, setRole] = useState<FirmwareRole>(() => {
+    const savedBoard = loadSavedBoard();
+    const savedRole = loadSavedRole();
+    return savedBoard === 'c3' && savedRole === 'hub' ? 'node' : savedRole;
+  });
+  const [fwLang, setFwLang] = useState<FirmwareLang>(() => loadSavedFwLang(langManager.lang));
+  const [showWiring, setShowWiring] = useState(false);
 
-  const effectiveDisplay = board === 'c3' ? false : hasDisplay;
+  const effectiveRole: FirmwareRole = board === 'c3' && role === 'hub' ? 'node' : role;
   const target = useMemo(
-    () => getFirmwareTarget(board, effectiveDisplay),
-    [board, effectiveDisplay]
+    () => getFirmwareTarget(effectiveRole, board, fwLang),
+    [effectiveRole, board, fwLang]
   );
-  const otaAppUrl = useMemo(() => getGitHubReleaseAppUrl(target), [target]);
 
-  // File availability check state
+  // Manifest & availability state
+  const [manifest, setManifest] = useState<FirmwareManifest | null>(null);
   const [availability, setAvailability] = useState<AvailabilityStatus>('checking');
   const [availableSizeBytes, setAvailableSizeBytes] = useState<number | null>(null);
+  const [availableVersion, setAvailableVersion] = useState<string | null>(null);
   const [githubBinUrl, setGithubBinUrl] = useState<string | null>(null);
+  const [otaAppUrl, setOtaAppUrl] = useState<string>(() => getGitHubReleaseAppUrl(target));
 
   // Flasher service state
   const [flashState, setFlashState] = useState<FlashState>(espWebFlasher.state);
@@ -194,19 +212,25 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const t = translations[lang].flasherPage;
   const webSerialSupported = isWebSerialSupported();
 
-  const checkAvailability = useCallback(async (mergedFile: string) => {
+  const checkAvailability = useCallback(async (mergedFile: string, currentManifest?: FirmwareManifest | null) => {
     setAvailability('checking');
     setAvailableSizeBytes(null);
+    setAvailableVersion(null);
     setGithubBinUrl(null);
-    const res = await espWebFlasher.checkGitHubRawAvailability(mergedFile);
+    const mf = currentManifest !== undefined ? currentManifest : await espWebFlasher.fetchFirmwareManifest();
+    if (mf) setManifest(mf);
+    const res = await espWebFlasher.checkGitHubRawAvailability(mergedFile, mf);
     if (res.available && res.url) {
       setAvailability('ready');
       setGithubBinUrl(res.url);
+      setOtaAppUrl(res.appUrl || getGitHubReleaseAppUrl(target));
       setAvailableSizeBytes(res.sizeBytes);
+      setAvailableVersion(res.version || null);
     } else {
+      setOtaAppUrl(getGitHubReleaseAppUrl(target));
       setAvailability('unavailable');
     }
-  }, []);
+  }, [target]);
 
   const [, setLangTick] = useState(0);
 
@@ -228,15 +252,27 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
     };
   }, []);
 
-  // Persist board & display choices in localStorage
+  // Load manifest once on mount
+  useEffect(() => {
+    let cancelled = false;
+    espWebFlasher.fetchFirmwareManifest().then((mf) => {
+      if (!cancelled && mf) setManifest(mf);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist role, board & firmware language choices in localStorage
   useEffect(() => {
     try {
+      localStorage.setItem(STORAGE_KEY_ROLE, effectiveRole);
       localStorage.setItem(STORAGE_KEY_BOARD, board);
-      localStorage.setItem(STORAGE_KEY_DISPLAY, String(effectiveDisplay));
+      localStorage.setItem(STORAGE_KEY_FW_LANG, fwLang);
     } catch {
       // ignore storage errors
     }
-  }, [board, effectiveDisplay]);
+  }, [effectiveRole, board, fwLang]);
 
   // Persist last board address (IP or tunnel domain) in localStorage
   useEffect(() => {
@@ -247,26 +283,30 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
     }
   }, [boardIp]);
 
-  // Check file availability whenever target changes
+  // Check file availability whenever target or manifest changes
   useEffect(() => {
     let cancelled = false;
     setAvailability('checking');
     setAvailableSizeBytes(null);
+    setAvailableVersion(null);
     setGithubBinUrl(null);
-    espWebFlasher.checkGitHubRawAvailability(target.mergedFile).then((res) => {
+    espWebFlasher.checkGitHubRawAvailability(target.mergedFile, manifest).then((res) => {
       if (cancelled) return;
       if (res.available && res.url) {
         setAvailability('ready');
         setGithubBinUrl(res.url);
+        setOtaAppUrl(res.appUrl || getGitHubReleaseAppUrl(target));
         setAvailableSizeBytes(res.sizeBytes);
+        setAvailableVersion(res.version || null);
       } else {
+        setOtaAppUrl(getGitHubReleaseAppUrl(target));
         setAvailability('unavailable');
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [target.mergedFile]);
+  }, [target, manifest]);
 
   useEffect(() => {
     const el = logContainerRef.current;
@@ -275,17 +315,24 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
     }
   }, [logs, advancedOpen]);
 
-  const handleSelectBoard = (nextBoard: FirmwareBoard) => {
-    setBoard(nextBoard);
-    if (nextBoard === 'c3') {
-      setHasDisplay(false);
+  const handleSelectRole = (nextRole: FirmwareRole) => {
+    setRole(nextRole);
+    if (nextRole === 'hub' && board === 'c3') {
+      setBoard('s3');
     }
     setUiError(null);
   };
 
-  const handleSelectDisplay = (withDisplay: boolean) => {
-    if (board === 'c3') return;
-    setHasDisplay(withDisplay);
+  const handleSelectBoard = (nextBoard: FirmwareBoard) => {
+    setBoard(nextBoard);
+    if (nextBoard === 'c3' && role === 'hub') {
+      setRole('node');
+    }
+    setUiError(null);
+  };
+
+  const handleSelectFwLang = (nextLang: FirmwareLang) => {
+    setFwLang(nextLang);
     setUiError(null);
   };
 
@@ -502,11 +549,54 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
         </button>
       </div>
 
-      {/* Board & Display Selector (shared between USB and WiFi tabs) */}
+      {/* Role, Board & Firmware Language Selector (shared between USB and WiFi tabs) */}
       {activeTab !== 'cloud' && (
       <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
+        {/* 1. Compile-time Role Selector */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="block text-xs font-bold uppercase tracking-wider opacity-70">
+              {t.roleLabel}
+            </label>
+            <span className="text-[11px] opacity-70">{t.roleLockedNote}</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {([
+              { id: 'hub' as FirmwareRole, label: t.roleHub, desc: t.roleHubDesc, icon: Router },
+              { id: 'node' as FirmwareRole, label: t.roleNode, desc: t.roleNodeDesc, icon: Cpu },
+              { id: 'repeater' as FirmwareRole, label: t.roleRepeater, desc: t.roleRepeaterDesc, icon: Radio },
+            ]).map((item) => {
+              const Icon = item.icon;
+              const selected = effectiveRole === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={isFlashing}
+                  onClick={() => handleSelectRole(item.id)}
+                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer space-y-1 ${
+                    isFlashing
+                      ? 'opacity-60 cursor-not-allowed'
+                      : selected
+                      ? 'bg-cyan-600/15 border-cyan-500 ring-1 ring-cyan-500/40'
+                      : isDark
+                      ? 'bg-slate-950/70 border-slate-700 hover:border-cyan-500/60'
+                      : 'bg-slate-50 border-slate-200 hover:border-cyan-500/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs sm:text-sm font-bold">
+                    <Icon className={`w-4 h-4 shrink-0 ${selected ? 'text-cyan-400' : 'opacity-75'}`} />
+                    <span>{item.label}</span>
+                  </div>
+                  <p className="text-[11px] opacity-75 leading-snug">{item.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 2. Board & Language Selectors */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {/* Board selector */}
           <div className="space-y-2">
             <label className="block text-xs font-bold uppercase tracking-wider opacity-70">
               {t.boardLabel}
@@ -533,29 +623,28 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
             </div>
           </div>
 
-          {/* Display selector */}
           <div className="space-y-2">
             <label className="block text-xs font-bold uppercase tracking-wider opacity-70">
-              {t.displayLabel}
+              {t.fwLangLabel}
             </label>
             <div className="flex gap-2">
               <button
                 type="button"
-                disabled={isFlashing || board === 'c3'}
-                onClick={() => handleSelectDisplay(true)}
-                className={optionBtnClass(effectiveDisplay, isFlashing || board === 'c3')}
+                disabled={isFlashing}
+                onClick={() => handleSelectFwLang('uk')}
+                className={optionBtnClass(fwLang === 'uk', isFlashing)}
               >
-                <Monitor className="w-4 h-4 shrink-0" />
-                <span>{t.displayWith}</span>
+                <Languages className="w-4 h-4 shrink-0" />
+                <span>{t.fwLangUk}</span>
               </button>
               <button
                 type="button"
                 disabled={isFlashing}
-                onClick={() => handleSelectDisplay(false)}
-                className={optionBtnClass(!effectiveDisplay, isFlashing)}
+                onClick={() => handleSelectFwLang('en')}
+                className={optionBtnClass(fwLang === 'en', isFlashing)}
               >
-                <MonitorOff className="w-4 h-4 shrink-0" />
-                <span>{t.displayWithout}</span>
+                <Languages className="w-4 h-4 shrink-0" />
+                <span>{t.fwLangEn}</span>
               </button>
             </div>
           </div>
@@ -564,16 +653,27 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
         {/* ESP32-C3 constraints note */}
         {board === 'c3' && (
           <div
-            className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${
+            className={`rounded-xl border px-3.5 py-2.5 text-xs ${
               isDark
                 ? 'bg-sky-950/35 border-sky-700/50 text-sky-200'
                 : 'bg-sky-50 border-sky-200 text-sky-900'
             }`}
           >
-            <p className="font-semibold">{t.c3DisplayLockedHint}</p>
-            <p className="opacity-90">{t.c3RolesNote}</p>
+            <p className="font-semibold">{t.c3RolesNote}</p>
           </div>
         )}
+
+        {/* Runtime Display Driver info note */}
+        <div
+          className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2 ${
+            isDark
+              ? 'bg-slate-950/60 border-slate-800 text-slate-300'
+              : 'bg-slate-50 border-slate-200 text-slate-700'
+          }`}
+        >
+          <Monitor className="w-4 h-4 text-cyan-500 shrink-0 mt-0.5" />
+          <p className="leading-relaxed">{t.displayRuntimeNote}</p>
+        </div>
 
         {/* Availability status bar (USB tab) */}
         {activeTab === 'usb' && (
@@ -591,6 +691,11 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                 <>
                   <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                   <span className="font-bold text-emerald-500">{t.fileReady}</span>
+                  {availableVersion && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono text-[11px] font-semibold">
+                      v{availableVersion}
+                    </span>
+                  )}
                   <span className="font-mono opacity-80 truncate">{target.mergedFile}</span>
                   {availableSizeBytes !== null && (
                     <span className="opacity-65">
@@ -612,7 +717,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => checkAvailability(target.mergedFile)}
+                  onClick={() => checkAvailability(target.mergedFile, null)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer ${
                     isDark
                       ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
@@ -667,10 +772,11 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
             </div>
           </div>
 
-          {/* Onboarding Wizard (mode selector + pre-flash WSS check + BLE auto-provisioning) */}
+          {/* Onboarding Wizard (mode selector + pre-flash WSS check + USB/BLE auto-provisioning) */}
           <OnboardingWizard
             isDark={isDark}
             flashDone={flashState.status === 'done'}
+            selectedRole={effectiveRole}
             onSaveBoardIp={(ip) => setBoardIp(ip)}
           />
 
@@ -1000,10 +1106,31 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
             )}
           </div>
 
-          {/* Visual ESP32-S3 + Display Wiring Diagram (shown for S3 with display) */}
-          {board === 's3' && effectiveDisplay && (
-            <Esp32DisplayWiringDiagram isDark={isDark} />
-          )}
+          {/* Collapsible Visual ST7789 Display Wiring Reference */}
+          <div className={`rounded-2xl border overflow-hidden ${cardClass}`}>
+            <button
+              type="button"
+              onClick={() => setShowWiring((prev) => !prev)}
+              className={`w-full px-5 py-3.5 flex items-center justify-between text-sm font-semibold transition-colors cursor-pointer ${
+                isDark ? 'hover:bg-slate-800/60 text-slate-300' : 'hover:bg-slate-50 text-slate-700'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                {showWiring ? (
+                  <ChevronDown className="w-4 h-4 text-cyan-500" />
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-cyan-500" />
+                )}
+                <Monitor className="w-4 h-4 text-cyan-500" />
+                <span>ST7789 (240×320 SPI)</span>
+              </span>
+            </button>
+            {showWiring && (
+              <div className="p-4 pt-0">
+                <Esp32DisplayWiringDiagram isDark={isDark} />
+              </div>
+            )}
+          </div>
         </div>
       )}
 

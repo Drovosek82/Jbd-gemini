@@ -10,65 +10,85 @@ export type FlashStatus =
   | 'done'
   | 'error';
 
+export type FirmwareRole = 'hub' | 'node' | 'repeater';
 export type FirmwareBoard = 's3' | 'c3';
+export type FirmwareLang = 'uk' | 'en';
 
 export interface FirmwareTargetConfig {
-  id: 's3_display' | 's3_nodisplay' | 'c3_nodisplay';
+  key: string;
+  role: FirmwareRole;
   board: FirmwareBoard;
-  hasDisplay: boolean;
+  lang: FirmwareLang;
   mergedFile: string;
   appFile: string;
   expectedChip: 'esp32s3' | 'esp32c3';
   chipLabel: string;
 }
 
+export interface ManifestImageEntry {
+  version: string;
+  date?: string;
+  key: string;
+  role: FirmwareRole;
+  board: FirmwareBoard;
+  lang: FirmwareLang;
+  mergedFile: string;
+  appFile: string;
+  mergedUrl: string;
+  appUrl: string;
+  sizeMerged: number;
+  sizeApp: number;
+  sha256Merged?: string;
+  sha256App?: string;
+}
+
+export interface FirmwareManifest {
+  version: string;
+  generatedAt?: string;
+  images: Record<string, ManifestImageEntry>;
+}
+
 export const GITHUB_REPO_URL = 'https://github.com/Drovosek82/Jbd-gemini';
 export const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases/tag/firmware-latest`;
 export const GITHUB_RELEASE_DOWNLOAD_BASE = `${GITHUB_REPO_URL}/releases/download/firmware-latest`;
-export const GITHUB_RAW_FIRMWARE_BASE =
-  'https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/main/public/firmware';
+export const FIRMWARE_BIN_RAW_BASE =
+  'https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/firmware-bin';
+export const FIRMWARE_MANIFEST_URL = `${FIRMWARE_BIN_RAW_BASE}/manifest.json`;
 
-export const FIRMWARE_TARGETS: Record<FirmwareTargetConfig['id'], FirmwareTargetConfig> = {
-  s3_display: {
-    id: 's3_display',
-    board: 's3',
-    hasDisplay: true,
-    mergedFile: 'jbd_bms_esp32s3.merged.bin',
-    appFile: 'jbd_bms_esp32s3.app.bin',
-    expectedChip: 'esp32s3',
-    chipLabel: 'ESP32-S3',
-  },
-  s3_nodisplay: {
-    id: 's3_nodisplay',
-    board: 's3',
-    hasDisplay: false,
-    mergedFile: 'jbd_bms_esp32s3_nodisplay.merged.bin',
-    appFile: 'jbd_bms_esp32s3_nodisplay.app.bin',
-    expectedChip: 'esp32s3',
-    chipLabel: 'ESP32-S3',
-  },
-  c3_nodisplay: {
-    id: 'c3_nodisplay',
-    board: 'c3',
-    hasDisplay: false,
-    mergedFile: 'jbd_bms_esp32c3_nodisplay.merged.bin',
-    appFile: 'jbd_bms_esp32c3_nodisplay.app.bin',
-    expectedChip: 'esp32c3',
-    chipLabel: 'ESP32-C3',
-  },
-};
+export function normalizeTargetSelection(
+  role: FirmwareRole,
+  board: FirmwareBoard,
+  lang: FirmwareLang
+): { role: FirmwareRole; board: FirmwareBoard; lang: FirmwareLang } {
+  const safeRole: FirmwareRole = board === 'c3' && role === 'hub' ? 'node' : role;
+  return { role: safeRole, board, lang };
+}
 
-export function getFirmwareTarget(board: FirmwareBoard, hasDisplay: boolean): FirmwareTargetConfig {
-  if (board === 'c3') return FIRMWARE_TARGETS.c3_nodisplay;
-  return hasDisplay ? FIRMWARE_TARGETS.s3_display : FIRMWARE_TARGETS.s3_nodisplay;
+export function getFirmwareTarget(
+  role: FirmwareRole,
+  board: FirmwareBoard,
+  lang: FirmwareLang
+): FirmwareTargetConfig {
+  const norm = normalizeTargetSelection(role, board, lang);
+  const key = `jbd_${norm.role}_${norm.board}_${norm.lang}`;
+  return {
+    key,
+    role: norm.role,
+    board: norm.board,
+    lang: norm.lang,
+    mergedFile: `${key}.merged.bin`,
+    appFile: `${key}.app.bin`,
+    expectedChip: norm.board === 'c3' ? 'esp32c3' : 'esp32s3',
+    chipLabel: norm.board === 'c3' ? 'ESP32-C3' : 'ESP32-S3',
+  };
 }
 
 export function getGitHubRawMergedUrl(target: FirmwareTargetConfig): string {
-  return `${GITHUB_RAW_FIRMWARE_BASE}/${target.mergedFile}`;
+  return `${FIRMWARE_BIN_RAW_BASE}/${target.mergedFile}`;
 }
 
 export function getGitHubReleaseAppUrl(target: FirmwareTargetConfig): string {
-  return `${GITHUB_RELEASE_DOWNLOAD_BASE}/${target.appFile}`;
+  return `${FIRMWARE_BIN_RAW_BASE}/${target.appFile}`;
 }
 
 export interface FlashState {
@@ -201,23 +221,73 @@ class EspWebFlasherService {
   }
 
   /**
-   * Build direct raw GitHub URLs (branch main) for the given merged binary
+   * Fetch firmware manifest.json from orphan firmware-bin branch
    */
-  private getGithubRawCandidates(mergedFileName: string): string[] {
-    return [`${GITHUB_RAW_FIRMWARE_BASE}/${mergedFileName}`];
+  public async fetchFirmwareManifest(): Promise<FirmwareManifest | null> {
+    try {
+      const res = await fetch(`${FIRMWARE_MANIFEST_URL}?t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!data || typeof data !== 'object') return null;
+
+      const images: Record<string, ManifestImageEntry> = {};
+      if (data.images && typeof data.images === 'object') {
+        for (const [k, v] of Object.entries<any>(data.images)) {
+          if (v && v.mergedUrl) images[k] = v as ManifestImageEntry;
+        }
+      }
+      for (const [k, v] of Object.entries<any>(data)) {
+        if (k.startsWith('jbd_') && v?.latest?.mergedUrl && !images[k]) {
+          images[k] = v.latest as ManifestImageEntry;
+        }
+      }
+      if (Object.keys(images).length === 0) return null;
+
+      return {
+        version: String(data.version || Object.values(images)[0]?.version || ''),
+        generatedAt: data.generatedAt ? String(data.generatedAt) : undefined,
+        images,
+      };
+    } catch {
+      return null;
+    }
   }
 
   /**
-   * Check whether the selected merged.bin is available (200 OK) directly on GitHub Raw (branch main)
+   * Build direct raw GitHub URLs (branch firmware-bin) for the given merged binary
+   */
+  private getGithubRawCandidates(mergedFileName: string): string[] {
+    return [`${FIRMWARE_BIN_RAW_BASE}/${mergedFileName}`];
+  }
+
+  /**
+   * Check whether the selected merged.bin is available via manifest or direct HEAD on firmware-bin
    */
   public async checkGitHubRawAvailability(
-    mergedFileName: string = FIRMWARE_TARGETS.s3_display.mergedFile
+    mergedFileName: string = 'jbd_hub_s3_uk.merged.bin',
+    manifest?: FirmwareManifest | null
   ): Promise<{
     available: boolean;
     url: string | null;
+    appUrl?: string | null;
     sizeBytes: number | null;
+    version?: string | null;
     error?: string;
   }> {
+    const key = mergedFileName.replace(/\.merged\.bin$/, '');
+    const mEntry = manifest?.images?.[key];
+    if (mEntry && mEntry.mergedUrl && mEntry.sizeMerged > 1024) {
+      return {
+        available: true,
+        url: mEntry.mergedUrl,
+        appUrl: mEntry.appUrl || `${FIRMWARE_BIN_RAW_BASE}/${mEntry.appFile}`,
+        sizeBytes: mEntry.sizeMerged,
+        version: mEntry.version || manifest?.version || null,
+      };
+    }
+
     for (const baseUrl of this.getGithubRawCandidates(mergedFileName)) {
       const checkUrl = `${baseUrl}?t=${Date.now()}`;
       try {
@@ -243,7 +313,9 @@ class EspWebFlasherService {
           return {
             available: true,
             url: baseUrl,
+            appUrl: `${FIRMWARE_BIN_RAW_BASE}/${key}.app.bin`,
             sizeBytes: Number.isFinite(sizeBytes as number) ? sizeBytes : null,
+            version: manifest?.version || null,
           };
         }
       } catch {
@@ -257,8 +329,8 @@ class EspWebFlasherService {
       sizeBytes: null,
       error:
         langManager.lang === 'uk'
-          ? `Файл прошивки ${mergedFileName} наразі недоступний на GitHub.`
-          : `Firmware file ${mergedFileName} is currently unavailable on GitHub.`,
+          ? `Файл прошивки ${mergedFileName} наразі недоступний на GitHub (гілка firmware-bin).`
+          : `Firmware file ${mergedFileName} is currently unavailable on GitHub (firmware-bin branch).`,
     };
   }
 
@@ -267,7 +339,7 @@ class EspWebFlasherService {
    * with real streaming progress reporting.
    */
   public async loadGitHubRawBinary(
-    mergedFileName: string = FIRMWARE_TARGETS.s3_display.mergedFile,
+    mergedFileName: string = 'jbd_hub_s3_uk.merged.bin',
     preferredUrl?: string | null,
     onProgress?: (progress: DownloadProgress) => void,
     knownSizeBytes?: number | null

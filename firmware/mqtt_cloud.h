@@ -1,21 +1,16 @@
-// mqtt_cloud.h — MQTT over TLS (EMQX Cloud / DigiCert Global Root G2 + ISRG Root X1) + Remote HTTPS OTA for ROLE_WIFI_HUB (ESP32-S3)
+// mqtt_cloud.h — MQTT over TLS + Remote HTTPS Manifest OTA (FW_ROLE_HUB on ESP32-S3 only)
 #pragma once
 
 #include "GLOBAL_STATE.h"
 
-#ifndef FW_VERSION
-#define FW_VERSION "dev"
-#endif
-
-#ifndef FW_APP_BIN_NAME
-#define FW_APP_BIN_NAME "jbd_bms_esp32s3.app.bin"
-#endif
+#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
 
 // ─── Default EMQX Cloud Settings (used when NVS is empty) ──
 static const char* DEFAULT_MQTT_HOST   = "u0964e0a.aka.eu-central-1.emqxsl.com";
 static const uint16_t DEFAULT_MQTT_PORT = 8883;
 static const char* DEFAULT_MQTT_USER   = "BMS-HUB";
 static const char* DEFAULT_MQTT_PREFIX = "jbd/hub1";
+static const char* FIRMWARE_MANIFEST_URL = "https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/firmware-bin/manifest.json";
 
 // ─── MQTT & Remote OTA Config (inline state) ──────────────
 inline bool mqttEnabled = false;
@@ -56,18 +51,10 @@ inline void loadMqttConfig() {
   mqttAllowEeprom = p.getBool("allow_eep", false);
   p.end();
 
-  if (mqttHost.length() == 0) {
-    mqttHost = DEFAULT_MQTT_HOST;
-  }
-  if (mqttUser.length() == 0) {
-    mqttUser = DEFAULT_MQTT_USER;
-  }
-  if (mqttPrefix.length() == 0) {
-    mqttPrefix = defaultMqttPrefix();
-  }
-  if (mqttPort == 0) {
-    mqttPort = DEFAULT_MQTT_PORT;
-  }
+  if (mqttHost.length() == 0) mqttHost = DEFAULT_MQTT_HOST;
+  if (mqttUser.length() == 0) mqttUser = DEFAULT_MQTT_USER;
+  if (mqttPrefix.length() == 0) mqttPrefix = defaultMqttPrefix();
+  if (mqttPort == 0) mqttPort = DEFAULT_MQTT_PORT;
 }
 
 inline bool saveMqttConfig(
@@ -117,16 +104,15 @@ inline bool saveMqttConfig(
   return true;
 }
 
-#ifndef BOARD_C3
-
 #include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <PubSubClient.h>
 #include <HTTPUpdate.h>
 #include <time.h>
 #include <mbedtls/error.h>
 
 // ─── Embedded Root CA Certificates (NO setInsecure!) ──────
-// ISRG Root X1 (Let's Encrypt) + DigiCert Global Root G2 + DigiCert Global Root CA G1 (EMQX Cloud Serverless / exp 2031-11-10)
+// ISRG Root X1 (Let's Encrypt) + DigiCert Global Root G2 + DigiCert Global Root CA G1
 static const char MQTT_AND_GITHUB_ROOT_CAS[] PROGMEM = R"EOF(
 -----BEGIN CERTIFICATE-----
 MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
@@ -307,9 +293,61 @@ inline void performRemoteHubOta() {
     return;
   }
 
-  String otaUrl = String("https://github.com/Drovosek82/Jbd-gemini/releases/download/firmware-latest/") + FW_APP_BIN_NAME;
-  Serial.printf("[OTA-HTTPS] Starting remote update from %s\n", otaUrl.c_str());
-  mqttPublishOtaStatus("downloading", "Downloading firmware from GitHub...");
+  Serial.printf("[OTA-HTTPS] Fetching manifest for key '%s' from %s\n", FW_IMAGE_KEY, FIRMWARE_MANIFEST_URL);
+  mqttPublishOtaStatus("downloading", "Fetching release manifest...");
+  mqttClient.loop();
+
+  WiFiClientSecure manifestClient;
+  manifestClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
+
+  HTTPClient http;
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setTimeout(10000);
+  if (!http.begin(manifestClient, FIRMWARE_MANIFEST_URL)) {
+    mqttPublishOtaStatus("error", "Failed to start manifest HTTPS request");
+    return;
+  }
+
+  int httpCode = http.GET();
+  if (httpCode != HTTP_CODE_OK) {
+    Serial.printf("[OTA-HTTPS] Manifest GET failed: HTTP %d\n", httpCode);
+    http.end();
+    mqttPublishOtaStatus("error", String("Manifest HTTP ") + String(httpCode));
+    return;
+  }
+
+  String body = http.getString();
+  http.end();
+
+  StaticJsonDocument<160> filter;
+  filter[FW_IMAGE_KEY]["latest"]["version"] = true;
+  filter[FW_IMAGE_KEY]["latest"]["appUrl"] = true;
+
+  StaticJsonDocument<768> manifestDoc;
+  DeserializationError jErr = deserializeJson(manifestDoc, body, DeserializationOption::Filter(filter));
+  if (jErr) {
+    Serial.printf("[OTA-HTTPS] Manifest parse failed: %s\n", jErr.c_str());
+    mqttPublishOtaStatus("error", String("Manifest parse error: ") + jErr.c_str());
+    return;
+  }
+
+  String otaUrl = manifestDoc[FW_IMAGE_KEY]["latest"]["appUrl"] | "";
+  String latestVer = manifestDoc[FW_IMAGE_KEY]["latest"]["version"] | "";
+  otaUrl.trim();
+  if (!otaUrl.startsWith("https://")) {
+    Serial.printf("[OTA-HTTPS] Missing valid latest.appUrl for %s\n", FW_IMAGE_KEY);
+    mqttPublishOtaStatus("error", String("Manifest missing appUrl for ") + FW_IMAGE_KEY);
+    return;
+  }
+
+  if (latestVer.length() > 0 && latestVer == String(FW_VERSION)) {
+    Serial.printf("[OTA-HTTPS] Already at latest version v%s\n", FW_VERSION);
+    mqttPublishOtaStatus("idle", String("Already at latest version v") + FW_VERSION);
+    return;
+  }
+
+  Serial.printf("[OTA-HTTPS] Installing v%s from %s\n", latestVer.c_str(), otaUrl.c_str());
+  mqttPublishOtaStatus("downloading", String("Downloading v") + (latestVer.length() > 0 ? latestVer : String("latest")) + "...");
   mqttClient.loop();
 
   WiFiClientSecure otaClient;
@@ -438,7 +476,6 @@ inline void mqttPublishCmdResult(const String& id, const char* cmd, int node, bo
     }
     String out;
     serializeJson(doc, out);
-    // Non-retained command result
     mqttClient.publish(mqttTopic("result").c_str(), out.c_str(), false);
   }
   mqttPublishAudit(id, cmd, node, ok, verified, err);
@@ -449,7 +486,6 @@ inline void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   if (t != mqttTopic("cmd")) return;
   if (length == 0 || length > 3072) return;
 
-  // Defer execution out of PubSubClient callback to keep loop() safe and allow ESP-NOW waits
   char* buf = (char*)malloc(length + 1);
   if (!buf) return;
   memcpy(buf, payload, length);
@@ -475,13 +511,11 @@ inline void processPendingMqttCommand() {
   String cmdId = doc.containsKey("id") ? doc["id"].as<String>() : "";
   cmdId.trim();
 
-  // Replay protection (last 16 command IDs)
   if (cmdId.length() > 0 && isMqttCmdDuplicate(cmdId)) {
     Serial.printf("[MQTT] Duplicate cmd ignored: id=%s\n", cmdId.c_str());
     return;
   }
 
-  // Helper: enforce mandatory id, ts, synced NTP clock, and max age (60s) on control commands only
   auto checkControlEnvelope = [&](const char* cmdName, int nodeNum) -> bool {
     if (cmdId.length() == 0) {
       mqttPublishCmdResult("", cmdName, nodeNum, false, false, "missing_id");
@@ -497,7 +531,7 @@ inline void processPendingMqttCommand() {
       return false;
     }
     long long tsVal = doc["ts"].as<long long>();
-    if (tsVal > 10000000000LL) tsVal /= 1000LL; // handle ms timestamps
+    if (tsVal > 10000000000LL) tsVal /= 1000LL;
     long age = (long)((long long)nowSec - tsVal);
     if (age > MQTT_CMD_MAX_AGE_SEC) {
       rememberMqttCmdId(cmdId);
@@ -507,7 +541,6 @@ inline void processPendingMqttCommand() {
     return true;
   };
 
-  // Command 1: Remote Hub OTA update (no URL accepted!)
   if (doc.containsKey("ota") && String(doc["ota"].as<const char*>()) == "update") {
     if (!checkControlEnvelope("ota", 0)) return;
     rememberMqttCmdId(cmdId);
@@ -523,8 +556,6 @@ inline void processPendingMqttCommand() {
 
   int n = doc["node"] | 0;
 
-  // Command 2: Remote MOSFET control
-  // Supports both new {"id":"...","node":N,"mosfet":{"mask":0..3}} and legacy {"node":N,"mask":0..3}
   bool isMosfet = doc.containsKey("mosfet") || (doc.containsKey("node") && doc.containsKey("mask"));
   if (isMosfet) {
     if (!checkControlEnvelope("mosfet", n)) return;
@@ -560,7 +591,6 @@ inline void processPendingMqttCommand() {
       return;
     }
 
-    // Confirm new MOSFET state from updated telemetry packet (JBD 0xE1 mask is inverted vs fetStatus)
     uint8_t expectedFet = (~((uint8_t)mask)) & 0x03;
     unsigned long waitStart = millis();
     while (millis() - waitStart < 3500) {
@@ -575,7 +605,6 @@ inline void processPendingMqttCommand() {
     return;
   }
 
-  // Command 3: Remote EEPROM read / write
   if (doc.containsKey("eeprom")) {
     String action = doc["eeprom"].as<String>();
     if (action == "write") {
@@ -622,7 +651,6 @@ inline void processPendingMqttCommand() {
         return;
       }
 
-      // Copy regs object into a JsonDocument and validate using the EXACT same validator as POST /api/bms/eeprom
       StaticJsonDocument<2048> regsDoc;
       regsDoc.set(doc["regs"].as<JsonObjectConst>());
       String valErr;
@@ -631,7 +659,6 @@ inline void processPendingMqttCommand() {
         return;
       }
 
-      // Read current registers first (required for partial packed delay bytes & covp>cuvp against existing value)
       uint16_t curRegs[MESH_EEPROM_REGS] = {0};
       uint16_t curErrs[MESH_ERROR_CNTS] = {0};
       uint8_t rSt = 0;
@@ -642,7 +669,6 @@ inline void processPendingMqttCommand() {
         return;
       }
 
-      // Also enforce covp > cuvp even when only one of them was supplied
       uint16_t effCovp = regsDoc.containsKey("covp") ? regsDoc["covp"].as<uint16_t>() : curRegs[20];
       uint16_t effCuvp = regsDoc.containsKey("cuvp") ? regsDoc["cuvp"].as<uint16_t>() : curRegs[22];
       if (effCovp <= effCuvp) {
@@ -668,7 +694,6 @@ inline void processPendingMqttCommand() {
         return;
       }
 
-      // Read back registers and verify every written register matches
       delay(120);
       uint16_t verifyRegs[MESH_EEPROM_REGS] = {0};
       uint16_t verifyErrs[MESH_ERROR_CNTS] = {0};
@@ -792,8 +817,6 @@ inline void resetMqttConnection() {
 }
 
 inline void handleMqttCloud() {
-  if (deviceRole != ROLE_WIFI_HUB) return;
-
   if (!mqttEnabled || mqttHost.length() == 0) {
     if (mqttConnected) resetMqttConnection();
     return;
@@ -844,7 +867,21 @@ inline void handleMqttCloud() {
 }
 
 #else
-// ESP32-C3 (no ROLE_WIFI_HUB) stubs
+// Non-Hub builds (Node / Repeater / C3): MQTT, TLS Root CAs, and HTTPUpdate stripped
+inline bool mqttEnabled = false;
+inline bool mqttConnected = false;
+inline String mqttHost = "";
+inline uint16_t mqttPort = 8883;
+inline String mqttUser = "";
+inline String mqttPrefix = "";
+inline bool mqttAllowMosfet = false;
+inline bool mqttAllowOta = false;
+inline bool mqttAllowEeprom = false;
+inline String mqttLastError = "";
+inline String mqttOtaState = "idle";
+inline String mqttOtaMessage = "";
+
+inline void loadMqttConfig() {}
 inline void resetMqttConnection() {}
 inline void handleMqttCloud() {}
 inline void mqttPublishState() {}

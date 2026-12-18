@@ -1,7 +1,10 @@
-// ble_provision.h — BLE GATT Provisioning Service for Onboarding Wizard (Wi-Fi + EMQX Cloud MQTT)
+// ble_provision.h — BLE GATT & USB Serial Provisioning Service (Wi-Fi + Hub EMQX Cloud MQTT)
 #pragma once
 
 #include "GLOBAL_STATE.h"
+
+#if !defined(FW_ROLE_REPEATER)
+
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
@@ -72,7 +75,6 @@ class ProvRxCallbacks : public BLECharacteristicCallbacks {
     if (val.empty()) return;
     String chunk = String(val.c_str());
 
-    // Start fresh buffer when receiving the beginning of a JSON object
     if (chunk.startsWith("{")) {
       provRxBuffer = chunk;
     } else {
@@ -84,7 +86,6 @@ class ProvRxCallbacks : public BLECharacteristicCallbacks {
       return;
     }
 
-    // Trigger deferred processing once we have a complete JSON object
     String trimmed = provRxBuffer;
     trimmed.trim();
     if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
@@ -145,7 +146,7 @@ inline void stopBleProvisioning() {
       adv->stop();
     }
   }
-  Serial.println("[BLE-Prov] Advertising stopped — BLE radio freed for JBD BMS polling");
+  Serial.println("[BLE-Prov] Advertising stopped - BLE radio freed for JBD BMS polling");
 }
 
 inline void provPollSerial() {
@@ -164,7 +165,6 @@ inline void provPollSerial() {
     } else if (provSerialBuffer.length() < 1024) {
       provSerialBuffer += c;
     } else {
-      // Prevent unbounded growth on noisy/binary input
       provSerialBuffer = "";
     }
   }
@@ -187,13 +187,13 @@ inline void handleBleProvisioning() {
 
   DynamicJsonDocument doc(1536);
   if (deserializeJson(doc, raw)) {
-    provSendResult(false, false, "", false, "Некоректний JSON команди налаштування");
+    provSendResult(false, false, "", false, STR_ERR_PROV_JSON);
     return;
   }
 
   String cmd = doc["cmd"] | "";
   if (cmd != "provision") {
-    provSendResult(false, false, "", false, "Невідома команда (очікується provision)");
+    provSendResult(false, false, "", false, STR_ERR_PROV_CMD);
     return;
   }
 
@@ -204,28 +204,29 @@ inline void handleBleProvisioning() {
   String pass = doc["wifi_pass"] | "";
   ssid.trim();
   if (ssid.length() == 0) {
-    provSendResult(false, false, "", false, "Не вказано назву домашньої Wi-Fi мережі (SSID)");
+    provSendResult(false, false, "", false, STR_ERR_PROV_SSID);
     return;
   }
 
   bool enableMqtt = doc["mqtt_enable"] | false;
+
+  // Save Wi-Fi config to NVS
+  if (!saveWiFiConfig(ssid, pass)) {
+    provSendResult(false, false, "", false, STR_ERR_PROV_NVS);
+    return;
+  }
+
+#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
   String mHost    = doc["mqtt_host"] | String(DEFAULT_MQTT_HOST);
   uint16_t mPort  = doc["mqtt_port"] | DEFAULT_MQTT_PORT;
   String mUser    = doc["mqtt_user"] | String(DEFAULT_MQTT_USER);
   String mPass    = doc["mqtt_pass"] | "";
   String mPrefix  = doc["mqtt_prefix"] | String(DEFAULT_MQTT_PREFIX);
-
-  // Save Wi-Fi config to NVS
-  if (!saveWiFiConfig(ssid, pass)) {
-    provSendResult(false, false, "", false, "Помилка збереження Wi-Fi у пам'яті NVS");
-    return;
-  }
-
-  // Save MQTT config to NVS (keep existing permissions unchanged)
   bool updatePass = (mPass.length() > 0);
   saveMqttConfig(enableMqtt, mHost, mPort, mUser, mPass, updatePass, mPrefix,
                  mqttAllowMosfet, mqttAllowOta, mqttAllowEeprom);
   resetMqttConnection();
+#endif
 
   // Connect to Wi-Fi STA and wait up to 15 seconds for IP address
   Serial.printf("[BLE-Prov] Connecting to Wi-Fi SSID='%s'...\n", ssid.c_str());
@@ -241,8 +242,7 @@ inline void handleBleProvisioning() {
 
   if (WiFi.status() != WL_CONNECTED) {
     wifiConnected = false;
-    provSendResult(false, false, "", false,
-                   "Не вдалося підключитися до Wi-Fi. Перевірте SSID і пароль.");
+    provSendResult(false, false, "", false, STR_ERR_PROV_WIFI);
     return;
   }
 
@@ -251,7 +251,6 @@ inline void handleBleProvisioning() {
   String ipStr = localIP.toString();
   Serial.printf("[BLE-Prov] Wi-Fi connected! IP=%s\n", ipStr.c_str());
 
-  // Local-only mode: done!
   if (!enableMqtt) {
     provSendResult(true, true, ipStr, false, "");
     delay(150);
@@ -259,18 +258,11 @@ inline void handleBleProvisioning() {
     return;
   }
 
-#ifdef BOARD_C3
-  provSendResult(false, true, ipStr, false,
-                 "ESP32-C3 не підтримує роль Wi-Fi Хаб (MQTT). Wi-Fi підключено локально.");
+#if !defined(FW_ROLE_HUB) || defined(BOARD_C3)
+  // Role is compiled into firmware: Node cannot switch into Hub for MQTT Cloud
+  provSendResult(false, true, ipStr, false, STR_ERR_MQTT_HUB_ONLY);
   return;
 #else
-  // Ensure ESP32-S3 switches to ROLE_WIFI_HUB when MQTT Cloud is enabled during onboarding
-  if (deviceRole != ROLE_WIFI_HUB) {
-    saveMeshConfig(ROLE_WIFI_HUB, nodeId, nodeName, hubChannel);
-    Serial.println("[Prov] Role switched to ROLE_WIFI_HUB for MQTT Cloud");
-  }
-
-  // MQTT mode: ensure hub tries to sync NTP and connect to EMQX Cloud
   Serial.printf("[Prov] Waiting for NTP & MQTT (%s:%d)...\n", mqttHost.c_str(), mqttPort);
   unsigned long startMqtt = millis();
   while (!mqttConnected && (millis() - startMqtt) < 20000UL) {
@@ -294,15 +286,8 @@ inline void handleBleProvisioning() {
       mbedtls_strerror(tlsErr, tlsBuf, sizeof(tlsBuf));
     }
 
-    String stHint =
-      (st == -2) ? "мережа/DNS/TLS" :
-      (st == -4) ? "таймаут" :
-      (st == 4)  ? "невірний логін/пароль" :
-      (st == 5)  ? "відмова ACL" : "";
-
     String err = "Wi-Fi OK, MQTT rc=" + String(st);
-    if (stHint.length() > 0) err += " (" + stHint + ")";
-    err += ", NTP=" + (ntpOk ? ("OK(" + String(year) + ")") : ("НЕ СИНХР(" + String((long)nowSec) + ")"));
+    err += ", NTP=" + (ntpOk ? ("OK(" + String(year) + ")") : ("NOT_SYNCED(" + String((long)nowSec) + ")"));
     if (tlsErr != 0 || tlsBuf[0] != '\0') {
       err += ", TLS=" + String(tlsErr) + " (" + String(tlsBuf) + ")";
     } else if (mqttLastTlsErr != 0 || mqttLastTlsErrText.length() > 0) {
@@ -317,10 +302,16 @@ inline void handleBleProvisioning() {
     return;
   }
 
-  // Publish fresh state & online status immediately
   mqttPublishState();
   provSendResult(true, true, ipStr, true, "");
   delay(150);
   stopBleProvisioning();
 #endif
 }
+
+#else
+// Repeater build: BLE provisioning stripped
+inline void initBleProvisioning() {}
+inline void stopBleProvisioning() {}
+inline void handleBleProvisioning() {}
+#endif

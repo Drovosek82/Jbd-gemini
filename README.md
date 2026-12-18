@@ -41,7 +41,7 @@
   - `{"id":"...","ts":...,"node":N,"mosfet":{"mask":0..3}}` — керування MOSFET із підтвердженням за новим станом `fetStatus`
   - `{"id":"...","ts":...,"node":N,"eeprom":"read"}` — читання EEPROM вузла
   - `{"id":"...","ts":...,"node":N,"eeprom":"write","regs":{...}}` — запис EEPROM (та сама валідація `POST /api/bms/eeprom`, включно з `covp > cuvp`, ліміт 1 запис/вузол/30 с, зворотна перевірка зчитуванням)
-  - `{"id":"...","ts":...,"ota":"update"}` — завантаження `app.bin` напряму з GitHub Releases по HTTPS із перевіркою сертифіката (URL не передається через MQTT)
+  - `{"id":"...","ts":...,"ota":"update"}` — завантаження `app.bin` через `manifest.json` із гілки `firmware-bin` (`https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/firmware-bin/manifest.json`) за ключем `FW_IMAGE_KEY`
 
 ### Часті проблеми
 
@@ -50,12 +50,42 @@
 - **Помилка порту WebSocket:** браузер працює через `wss://` (на EMQX Cloud це порт `8084`, а не TCP `8883`).
 - **Плата офлайн:** якщо `status = offline` або дані старші за 30 с — перевірте живлення хаба, домашній Wi-Fi та статус на дисплеї ST7789.
 
+## 10 спеціалізованих збірок прошивки (Роль × Плата × Мова)
+
+Роль (`FW_ROLE_HUB`, `FW_ROLE_NODE`, `FW_ROLE_REPEATER`) і мова інтерфейсу плати (`FW_LANG_UK` або `FW_LANG_EN`) фіксуються під час збірки:
+
+1. `jbd_hub_s3_uk` / `jbd_hub_s3_en` — Wi-Fi Хаб (ESP32-S3: PSRAM, MQTT TLS, віддалене OTA, BLE BMS, ESP-NOW)
+2. `jbd_node_s3_uk` / `jbd_node_s3_en` — Вузол BMS (ESP32-S3: BLE BMS, ESP-NOW, без MQTT/OTA-клієнта)
+3. `jbd_node_c3_uk` / `jbd_node_c3_en` — Вузол BMS (ESP32-C3: BLE BMS, ESP-NOW)
+4. `jbd_repeater_s3_uk` / `jbd_repeater_s3_en` — Репітер ESP-NOW (ESP32-S3: чистий ретранслятор без BLE і MQTT)
+5. `jbd_repeater_c3_uk` / `jbd_repeater_c3_en` — Репітер ESP-NOW (ESP32-C3: чистий ретранслятор без BLE і MQTT)
+
+Усі готові `.merged.bin`, `.app.bin` та `manifest.json` публікуються CI в окрему гілку `firmware-bin` (і в GitHub Release `firmware-latest`), не засмічуючи `main`.
+
+## Конфігурований дисплей ST7789 (SPI) і Safe Mode
+
+- За замовчуванням дисплей **вимкнено** (`display_enabled = false`, 0 КБ RAM під буфер екрана).
+- У веб-інтерфейсі плати (`GET/POST /api/display`) можна увімкнути дисплей і призначити піни (`SCLK`, `MOSI`, `MISO`, `DC`, `CS`, `RST`, `BL`, поворот, інверсію). Системні, USB D-/D+, Flash/PSRAM та strapping-піни жорстко блокуються.
+- **Safe Mode (3 збої):** якщо плата перезавантажується до 20 секунд стабільної роботи 3 рази поспіль із увімкненим дисплеєм, драйвер автоматично вимикається, і плата запускається без екрана з попередженням у веб-UI.
+
+## Діагностика та пошук вузлів ESP-NOW (`GET /api/espnow`, `POST /api/espnow/scan`)
+
+- Пасивний слухач фіксує виявлені вузли (MAC, Node ID, орієнтовна роль, канал, час останнього пакета).
+- Неблокуюче сканування (`listen` — 30 с на поточному каналі, або `channels` — сканування каналів 1–13 із автоматичним відновленням SoftAP та Wi-Fi STA) допомагає знаходити вузли на іншому каналі чи з однаковими Node ID.
+
 ## Збірка прошивки вручну (Arduino IDE / CLI)
 
-Використовуйте ядро `esp32:esp32@2.0.17` та схему розділів `min_spiffs` (4 MB Flash). Необхідні бібліотеки з Arduino Library Manager:
+Використовуйте ядро `esp32:esp32@2.0.17` та схему розділів `min_spiffs` (4 MB Flash). Перед компіляцією згенеруйте одномовний веб-інтерфейс:
+
+```bash
+python3 firmware/generate_html.py --lang uk   # або --lang en
+```
+
+Необхідні бібліотеки з Arduino Library Manager:
 
 - `ArduinoJson`
 - `PubSubClient`
-- `LovyanGFX` *(лише для збірок з дисплеєм ST7789)*
-- `Ukr_GFX_fonts` *(лише для збірок з дисплеєм ST7789 — українська кирилиця `і/ї/є/ґ`)*
+- `LovyanGFX` *(для всіх збірок, якщо не передано `-DNO_DISPLAY`)*
+- `Ukr_GFX_fonts` *(лише для збірок із `-DFW_LANG_UK`)*
+
 

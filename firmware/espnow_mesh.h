@@ -1,4 +1,4 @@
-// espnow_mesh.h — Distributed 3-Role ESP-NOW Mesh, Repeater & Hub PSRAM
+// espnow_mesh.h — Distributed Role-Split ESP-NOW Mesh, Discovery, Repeater & Hub PSRAM
 #pragma once
 
 #include "GLOBAL_STATE.h"
@@ -21,6 +21,7 @@
 #define EEPROM_ACT_READ   0
 #define EEPROM_ACT_WRITE  1
 
+#if !defined(FW_ROLE_REPEATER)
 // Full ordered list of all JBD EEPROM registers (0x10..0x3F + 0x42..0x47 = 54 regs)
 inline const uint8_t MESH_REG_ADDRS[MESH_EEPROM_REGS] = {
   REG_DESIGN_CAP, REG_CYCLE_CAP, REG_FULL_VOLTAGE, REG_END_OF_VOLTAGE, REG_DSG_RATE, // 0..4
@@ -37,6 +38,7 @@ inline const uint8_t MESH_REG_ADDRS[MESH_EEPROM_REGS] = {
   REG_CHGOC_DELAYS, REG_DSGOC_DELAYS,                                                 // 46..47
   REG_CAP_90, REG_CAP_70, REG_CAP_50, REG_CAP_30, REG_CAP_10, REG_CAP_100             // 48..53
 };
+#endif
 
 // ─── Wire Protocol Structs (Max 250 bytes ESP-NOW v1) ─────
 #pragma pack(push, 1)
@@ -108,6 +110,83 @@ struct MeshAckPayload {
 };
 #pragma pack(pop)
 
+// ─── ESP-NOW Peer Discovery & Scan State (All Roles) ──────
+#define MESH_DISCOVERY_MAX       24
+#define ESPNOW_LISTEN_MS         30000UL
+#define ESPNOW_CH_DWELL_MS       2500UL
+
+struct MeshDiscoveredPeer {
+  bool          used;
+  uint8_t       mac[6];
+  uint8_t       nodeId;
+  uint8_t       roleGuess; // ROLE_WIFI_HUB, ROLE_BMS_NODE, ROLE_REPEATER, or 0
+  uint8_t       channel;
+  uint8_t       lastTtl;
+  unsigned long lastSeenMs;
+};
+
+inline MeshDiscoveredPeer discoveredPeers[MESH_DISCOVERY_MAX];
+inline volatile uint32_t espnowHeardTotal = 0;
+inline volatile unsigned long espnowLastRxMs = 0;
+
+inline bool espnowScanActive = false;
+inline bool espnowScanChannelsMode = false; // false = listen (30s current ch), true = sweep ch 1..13
+inline uint8_t espnowScanCurrentCh = 0;
+inline unsigned long espnowScanStartMs = 0;
+inline unsigned long espnowScanChStepMs = 0;
+inline uint8_t espnowScanSavedChannel = MESH_DEFAULT_CH;
+inline bool espnowScanSavedSoftAp = false;
+
+inline void formatMacAddress(const uint8_t* mac, char* out, size_t len) {
+  if (!mac || len < 18) {
+    if (out && len > 0) out[0] = '\0';
+    return;
+  }
+  snprintf(out, len, "%02X:%02X:%02X:%02X:%02X:%02X",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+inline void recordDiscoveredPeer(const uint8_t* srcMac, uint8_t peerNodeId, uint8_t roleGuess, uint8_t channel, uint8_t ttl) {
+  espnowHeardTotal++;
+  unsigned long now = millis();
+  espnowLastRxMs = now;
+  if (!srcMac) return;
+
+  int emptyIdx = -1;
+  int oldestIdx = 0;
+  unsigned long oldestMs = 0xFFFFFFFFUL;
+
+  for (int i = 0; i < MESH_DISCOVERY_MAX; i++) {
+    MeshDiscoveredPeer& p = discoveredPeers[i];
+    if (p.used) {
+      if (memcmp(p.mac, srcMac, 6) == 0 && p.roleGuess == roleGuess) {
+        p.nodeId = peerNodeId;
+        p.channel = channel;
+        p.lastTtl = ttl;
+        p.lastSeenMs = now;
+        return;
+      }
+      if (p.lastSeenMs < oldestMs) {
+        oldestMs = p.lastSeenMs;
+        oldestIdx = i;
+      }
+    } else if (emptyIdx < 0) {
+      emptyIdx = i;
+    }
+  }
+
+  int target = (emptyIdx >= 0) ? emptyIdx : oldestIdx;
+  MeshDiscoveredPeer& dst = discoveredPeers[target];
+  dst.used = true;
+  memcpy(dst.mac, srcMac, 6);
+  dst.nodeId = peerNodeId;
+  dst.roleGuess = roleGuess;
+  dst.channel = channel;
+  dst.lastTtl = ttl;
+  dst.lastSeenMs = now;
+}
+
+#if defined(FW_ROLE_HUB)
 // ─── Hub PSRAM Structures (POD only — safe for ps_malloc) ─
 struct HubNodeState {
   uint8_t  nodeId;
@@ -115,6 +194,8 @@ struct HubNodeState {
   char     prodDate[16];
   bool     hasData;
   bool     bmsConnected;
+  bool     hasMac;
+  uint8_t  mac[6];
   unsigned long lastSeenMs;
   float    totalVoltage;
   float    current;
@@ -133,7 +214,7 @@ struct HubNodeState {
   uint8_t  tempSensorCount;
 };
 
-#define HUB_HISTORY_CAP 720 // 6 hours @ 30s per node (~144 KB total in PSRAM)
+#define HUB_HISTORY_CAP 720 // 6 hours @ 30s per node
 
 struct HistoryPoint {
   uint32_t tsSec;
@@ -152,6 +233,14 @@ struct HubNodeHistory {
 inline HubNodeState*   hubNodes   = nullptr;
 inline HubNodeHistory* hubHistory = nullptr;
 
+// Pending ACK wait state for Hub
+inline volatile bool hubAckReceived = false;
+inline uint16_t hubAckWaitReqId = 0;
+inline uint8_t hubAckWaitNodeId = 0;
+inline MeshAckPayload hubAckData;
+#endif
+
+#if defined(FW_ROLE_REPEATER)
 // ─── Repeater 48-Entry Circular Dedup Cache ───────────────
 #define REPEATER_DEDUP_SIZE 48
 struct SeenPacket {
@@ -161,21 +250,6 @@ struct SeenPacket {
 };
 inline SeenPacket repeaterCache[REPEATER_DEDUP_SIZE];
 inline uint8_t repeaterCacheIdx = 0;
-
-// ─── Runtime Mesh State ───────────────────────────────────
-inline const uint8_t MESH_BCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-inline uint16_t meshSeq = 1;
-
-// Deferred command buffer for Node (processed safely inside loop(), never inside WiFi ISR/CB)
-inline volatile bool pendingNodeCmdReady = false;
-inline uint8_t pendingNodeCmdBuf[250];
-inline size_t pendingNodeCmdLen = 0;
-
-// Pending ACK wait state for Hub
-inline volatile bool hubAckReceived = false;
-inline uint16_t hubAckWaitReqId = 0;
-inline uint8_t hubAckWaitNodeId = 0;
-inline MeshAckPayload hubAckData;
 
 // Deferred relay queue for Repeater (ring of 8 packets processed in loop)
 #define RELAY_QUEUE_SIZE 8
@@ -187,8 +261,20 @@ struct RelaySlot {
 inline RelaySlot relayQueue[RELAY_QUEUE_SIZE];
 inline volatile uint8_t relayWriteIdx = 0;
 inline uint8_t relayReadIdx = 0;
+#endif
 
-// ─── CRC16 (CCITT-FALSE / Modbus style) ───────────────────
+#if defined(FW_ROLE_NODE)
+// Deferred command buffer for Node (processed safely inside loop(), never inside WiFi callback)
+inline volatile bool pendingNodeCmdReady = false;
+inline uint8_t pendingNodeCmdBuf[250];
+inline size_t pendingNodeCmdLen = 0;
+#endif
+
+// ─── Runtime Mesh State ───────────────────────────────────
+inline const uint8_t MESH_BCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+inline uint16_t meshSeq = 1;
+
+// ─── CRC16 ────────────────────────────────────────────────
 inline uint16_t meshCrc16(const uint8_t* data, size_t len) {
   uint16_t crc = 0xFFFF;
   for (size_t i = 0; i < len; i++) {
@@ -217,8 +303,7 @@ inline bool verifyMeshPacket(const uint8_t* raw, size_t len) {
 inline uint16_t nextPacketId() {
   uint16_t seq = meshSeq++;
   if (meshSeq == 0 || meshSeq >= 0x7FFF) meshSeq = 1;
-  // Hub uses bit15 = 1 (0x8000..0xFFFF), Node uses bit15 = 0 (0x0001..0x7FFE)
-  return (deviceRole == ROLE_WIFI_HUB) ? (0x8000 | seq) : seq;
+  return (DEFAULT_DEVICE_ROLE == ROLE_WIFI_HUB) ? (0x8000 | seq) : seq;
 }
 
 inline bool sendMeshPacket(uint8_t msgType, uint8_t targetOrSrcNode, uint8_t ttl, const void* payload, size_t payloadLen, uint16_t explicitPktId = 0) {
@@ -241,45 +326,48 @@ inline bool sendMeshPacket(uint8_t msgType, uint8_t targetOrSrcNode, uint8_t ttl
   return esp_now_send(MESH_BCAST_MAC, buf, totalLen) == ESP_OK;
 }
 
-// ─── Preferences Load/Save ────────────────────────────────
+// ─── Preferences Load/Save (Role is compile-time fixed) ───
 inline void loadMeshConfig() {
+  deviceRole = DEFAULT_DEVICE_ROLE;
+
   Preferences p;
-  p.begin("mesh_cfg", true);
-  deviceRole = p.getUChar("role", DEFAULT_DEVICE_ROLE);
-  if (deviceRole < ROLE_BMS_NODE || deviceRole > ROLE_WIFI_HUB) deviceRole = DEFAULT_DEVICE_ROLE;
-#ifdef BOARD_C3
-  if (deviceRole == ROLE_WIFI_HUB) deviceRole = ROLE_BMS_NODE;
-#endif
+  p.begin("mesh_cfg", false);
+  uint8_t storedRole = p.getUChar("role", DEFAULT_DEVICE_ROLE);
+  if (storedRole != DEFAULT_DEVICE_ROLE) {
+    p.putUChar("role", DEFAULT_DEVICE_ROLE);
+    Serial.printf("[Mesh] Ignoring NVS role=%u; enforced firmware role=%u\n",
+                  storedRole, DEFAULT_DEVICE_ROLE);
+  }
   nodeId = p.getUChar("node_id", 1);
   if (nodeId < 1 || nodeId > MESH_MAX_NODES) nodeId = 1;
   nodeName = p.getString("node_name", "Battery-" + String(nodeId));
   hubChannel = p.getUChar("channel", MESH_DEFAULT_CH);
   if (hubChannel < 1 || hubChannel > 13) hubChannel = MESH_DEFAULT_CH;
   p.end();
+
   selectedHubNode = 1;
   Serial.printf("[Mesh] Role=%d NodeID=%d Name=%s Channel=%d\n",
                 deviceRole, nodeId, safeCStr(nodeName.c_str(), "Battery"), hubChannel);
 }
 
-inline bool saveMeshConfig(uint8_t role, uint8_t id, const String& name, uint8_t channel) {
-  if (role < ROLE_BMS_NODE || role > ROLE_WIFI_HUB) return false;
-#ifdef BOARD_C3
-  if (role == ROLE_WIFI_HUB) return false;
-#endif
+inline bool saveMeshConfig(uint8_t id, const String& name, uint8_t channel) {
   if (id < 1 || id > MESH_MAX_NODES) id = 1;
   if (channel < 1 || channel > 13) channel = MESH_DEFAULT_CH;
+  String cleanName = name;
+  cleanName.trim();
+  if (cleanName.length() == 0) cleanName = "Battery-" + String(id);
 
   Preferences p;
   p.begin("mesh_cfg", false);
-  p.putUChar("role", role);
+  p.putUChar("role", DEFAULT_DEVICE_ROLE);
   p.putUChar("node_id", id);
-  p.putString("node_name", name.length() > 0 ? name : ("Battery-" + String(id)));
+  p.putString("node_name", cleanName);
   p.putUChar("channel", channel);
   p.end();
 
-  deviceRole = role;
+  deviceRole = DEFAULT_DEVICE_ROLE;
   nodeId = id;
-  nodeName = name.length() > 0 ? name : ("Battery-" + String(id));
+  nodeName = cleanName;
   hubChannel = channel;
   return true;
 }
@@ -312,9 +400,10 @@ inline void stopLocalWebAndAP() {
   }
   webServerActive = false;
   softApActive = false;
-  Serial.println("[Power] Local WebServer & SoftAP STOPPED (ESP-NOW + BLE only)");
+  Serial.println("[Power] Local WebServer & SoftAP STOPPED");
 }
 
+#if defined(FW_ROLE_HUB)
 // ─── PSRAM Allocation for Hub ─────────────────────────────
 inline void initHubPSRAM() {
   size_t nodesSize = sizeof(HubNodeState) * MESH_MAX_NODES;
@@ -375,7 +464,9 @@ inline bool isHubNodeOnline(uint8_t idx0to9) {
   if (!hubNodes[idx0to9].hasData) return false;
   return (millis() - hubNodes[idx0to9].lastSeenMs) <= NODE_HUB_LOST_MS;
 }
+#endif
 
+#if defined(FW_ROLE_REPEATER)
 // ─── Repeater Dedup Filter (48 pairs nodeId + packetId) ───
 inline bool isPacketSeenAndRecord(uint8_t nId, uint16_t pktId) {
   for (int i = 0; i < REPEATER_DEDUP_SIZE; i++) {
@@ -391,12 +482,15 @@ inline bool isPacketSeenAndRecord(uint8_t nId, uint16_t pktId) {
   repeaterCacheIdx = (repeaterCacheIdx + 1) % REPEATER_DEDUP_SIZE;
   return false;
 }
+#endif
 
 // ─── ESP-NOW Receive Callback ─────────────────────────────
 #if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR >= 5
 inline void _onEspNowRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
+  const uint8_t* srcMac = (info != nullptr) ? info->src_addr : nullptr;
 #else
 inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
+  const uint8_t* srcMac = mac;
 #endif
   if (len < (int)sizeof(MeshHeader) || len > 250) return;
   if (!verifyMeshPacket(data, (size_t)len)) return;
@@ -406,128 +500,142 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   const uint8_t* payload = data + sizeof(MeshHeader);
   size_t payloadLen = (size_t)len - sizeof(MeshHeader);
 
-  // ── ROLE_REPEATER: Dedup & queue relay ──────────────────
-  if (deviceRole == ROLE_REPEATER) {
-    if (isPacketSeenAndRecord(hdr.nodeId, hdr.packetId)) {
-      repeaterDedupCount++;
-      return;
+  uint8_t roleGuess = 0;
+  if (hdr.ttl < MESH_MAX_TTL) {
+    roleGuess = ROLE_REPEATER;
+  } else if (hdr.msgType == MSG_HEARTBEAT || hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM) {
+    roleGuess = ROLE_WIFI_HUB;
+  } else if (hdr.msgType == MSG_BASIC_INFO || hdr.msgType == MSG_CELLS_1_16 || hdr.msgType == MSG_CELLS_17_24 || hdr.msgType == MSG_ACK_RESP) {
+    roleGuess = ROLE_BMS_NODE;
+  }
+  uint8_t activeCh = (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh >= 1 && espnowScanCurrentCh <= 13)
+                       ? espnowScanCurrentCh
+                       : hubChannel;
+  recordDiscoveredPeer(srcMac, hdr.nodeId, roleGuess, activeCh, hdr.ttl);
+
+#if defined(FW_ROLE_REPEATER)
+  if (isPacketSeenAndRecord(hdr.nodeId, hdr.packetId)) {
+    repeaterDedupCount++;
+    return;
+  }
+  if (hdr.ttl > 0) {
+    uint8_t nextIdx = (relayWriteIdx + 1) % RELAY_QUEUE_SIZE;
+    if (nextIdx != relayReadIdx) {
+      RelaySlot& slot = relayQueue[relayWriteIdx];
+      memcpy(slot.buf, data, (size_t)len);
+      MeshHeader* rHdr = (MeshHeader*)slot.buf;
+      rHdr->ttl = hdr.ttl - 1;
+      rHdr->crc = 0;
+      rHdr->crc = meshCrc16(slot.buf, (size_t)len);
+      slot.len = (uint8_t)len;
+      slot.ready = true;
+      relayWriteIdx = nextIdx;
     }
-    if (hdr.ttl > 0) {
-      uint8_t nextIdx = (relayWriteIdx + 1) % RELAY_QUEUE_SIZE;
-      if (nextIdx != relayReadIdx) {
-        RelaySlot& slot = relayQueue[relayWriteIdx];
-        memcpy(slot.buf, data, (size_t)len);
-        MeshHeader* rHdr = (MeshHeader*)slot.buf;
-        rHdr->ttl = hdr.ttl - 1;
-        rHdr->crc = 0;
-        rHdr->crc = meshCrc16(slot.buf, (size_t)len);
-        slot.len = (uint8_t)len;
-        slot.ready = true;
-        relayWriteIdx = nextIdx;
-      }
+  }
+  return;
+#elif defined(FW_ROLE_NODE)
+  if (hdr.msgType == MSG_HEARTBEAT && payloadLen >= sizeof(MeshHeartbeatPayload)) {
+    if (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh != hubChannel) return;
+    MeshHeartbeatPayload hb;
+    memcpy(&hb, payload, sizeof(hb));
+    lastHubHeartbeat = millis();
+    if (!wifiConnected && hb.wifiChannel >= 1 && hb.wifiChannel <= 13 && hb.wifiChannel != hubChannel) {
+      hubChannel = hb.wifiChannel;
+    }
+    return;
+  }
+  if ((hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM) && hdr.nodeId == nodeId) {
+    lastHubHeartbeat = millis();
+    if (!pendingNodeCmdReady) {
+      memcpy(pendingNodeCmdBuf, data, (size_t)len);
+      pendingNodeCmdLen = (size_t)len;
+      pendingNodeCmdReady = true;
+    }
+  }
+  return;
+#elif defined(FW_ROLE_HUB)
+  // Do not overwrite Hub fleet telemetry when swept onto a foreign scan channel
+  if (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh != hubChannel) return;
+
+  if (hdr.nodeId < 1 || hdr.nodeId > MESH_MAX_NODES) return;
+  uint8_t idx = hdr.nodeId - 1;
+
+  if (hdr.msgType == MSG_BASIC_INFO && payloadLen >= sizeof(MeshBasicInfoPayload) && hubNodes) {
+    MeshBasicInfoPayload p;
+    memcpy(&p, payload, sizeof(p));
+    HubNodeState& st = hubNodes[idx];
+    st.nodeId = hdr.nodeId;
+    st.hasData = true;
+    st.lastSeenMs = millis();
+    if (srcMac && hdr.ttl == MESH_MAX_TTL) {
+      memcpy(st.mac, srcMac, 6);
+      st.hasMac = true;
+    }
+    st.bmsConnected = (p.bmsConnected != 0);
+    st.totalVoltage = p.voltage_cV / 100.0f;
+    st.current = p.current_cA / 100.0f;
+    st.capacityRemaining = p.capRem_cAh / 100.0f;
+    st.capacityTotal = p.capTot_cAh / 100.0f;
+    st.cycleCount = p.cycleCount;
+    st.balanceStatus = p.balanceStatus;
+    st.balanceStatusHigh = p.balanceStatusHigh;
+    st.protectionStatus = p.protectionStatus;
+    st.soc = p.soc;
+    st.fetStatus = p.fetStatus;
+    st.cellCount = p.cellCount;
+    st.tempSensorCount = p.tempSensorCount;
+    st.softwareVersion = p.softwareVersion;
+    for (int i = 0; i < 6; i++) {
+      st.temperatures[i] = p.temperatures_dC[i] / 10.0f;
+    }
+    strncpy(st.name, p.nodeName, sizeof(st.name) - 1);
+    st.name[sizeof(st.name) - 1] = '\0';
+    strncpy(st.prodDate, p.prodDate, sizeof(st.prodDate) - 1);
+    st.prodDate[sizeof(st.prodDate) - 1] = '\0';
+    return;
+  }
+
+  if (hdr.msgType == MSG_CELLS_1_16 && payloadLen >= sizeof(MeshCells1To16Payload) && hubNodes) {
+    MeshCells1To16Payload p;
+    memcpy(&p, payload, sizeof(p));
+    HubNodeState& st = hubNodes[idx];
+    st.lastSeenMs = millis();
+    st.cellCount = p.cellCount;
+    for (int i = 0; i < 16 && i < p.cellCount; i++) {
+      st.cellVoltages[i] = p.cells_mV[i] / 1000.0f;
     }
     return;
   }
 
-  // ── ROLE_BMS_NODE: Heartbeat & Remote Commands ──────────
-  if (deviceRole == ROLE_BMS_NODE) {
-    if (hdr.msgType == MSG_HEARTBEAT && payloadLen >= sizeof(MeshHeartbeatPayload)) {
-      MeshHeartbeatPayload hb;
-      memcpy(&hb, payload, sizeof(hb));
-      lastHubHeartbeat = millis();
-      if (!wifiConnected && hb.wifiChannel >= 1 && hb.wifiChannel <= 13 && hb.wifiChannel != hubChannel) {
-        hubChannel = hb.wifiChannel;
-      }
-      return;
-    }
-    if ((hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM) && hdr.nodeId == nodeId) {
-      lastHubHeartbeat = millis();
-      if (!pendingNodeCmdReady) {
-        memcpy(pendingNodeCmdBuf, data, (size_t)len);
-        pendingNodeCmdLen = (size_t)len;
-        pendingNodeCmdReady = true;
-      }
+  if (hdr.msgType == MSG_CELLS_17_24 && payloadLen >= sizeof(MeshCells17To24Payload) && hubNodes) {
+    MeshCells17To24Payload p;
+    memcpy(&p, payload, sizeof(p));
+    HubNodeState& st = hubNodes[idx];
+    st.lastSeenMs = millis();
+    for (int i = 0; i < 8 && (16 + i) < p.cellCount; i++) {
+      st.cellVoltages[16 + i] = p.cells_mV[i] / 1000.0f;
     }
     return;
   }
 
-  // ── ROLE_WIFI_HUB: Collect Telemetry & ACKs ─────────────
-  if (deviceRole == ROLE_WIFI_HUB) {
-    if (hdr.nodeId < 1 || hdr.nodeId > MESH_MAX_NODES) return;
-    uint8_t idx = hdr.nodeId - 1;
-
-    if (hdr.msgType == MSG_BASIC_INFO && payloadLen >= sizeof(MeshBasicInfoPayload) && hubNodes) {
-      MeshBasicInfoPayload p;
-      memcpy(&p, payload, sizeof(p));
-      HubNodeState& st = hubNodes[idx];
-      st.nodeId = hdr.nodeId;
-      st.hasData = true;
-      st.lastSeenMs = millis();
-      st.bmsConnected = (p.bmsConnected != 0);
-      st.totalVoltage = p.voltage_cV / 100.0f;
-      st.current = p.current_cA / 100.0f;
-      st.capacityRemaining = p.capRem_cAh / 100.0f;
-      st.capacityTotal = p.capTot_cAh / 100.0f;
-      st.cycleCount = p.cycleCount;
-      st.balanceStatus = p.balanceStatus;
-      st.balanceStatusHigh = p.balanceStatusHigh;
-      st.protectionStatus = p.protectionStatus;
-      st.soc = p.soc;
-      st.fetStatus = p.fetStatus;
-      st.cellCount = p.cellCount;
-      st.tempSensorCount = p.tempSensorCount;
-      st.softwareVersion = p.softwareVersion;
-      for (int i = 0; i < 6; i++) {
-        st.temperatures[i] = p.temperatures_dC[i] / 10.0f;
-      }
-      strncpy(st.name, p.nodeName, sizeof(st.name) - 1);
-      st.name[sizeof(st.name) - 1] = '\0';
-      strncpy(st.prodDate, p.prodDate, sizeof(st.prodDate) - 1);
-      st.prodDate[sizeof(st.prodDate) - 1] = '\0';
-      return;
-    }
-
-    if (hdr.msgType == MSG_CELLS_1_16 && payloadLen >= sizeof(MeshCells1To16Payload) && hubNodes) {
-      MeshCells1To16Payload p;
-      memcpy(&p, payload, sizeof(p));
-      HubNodeState& st = hubNodes[idx];
-      st.lastSeenMs = millis();
-      st.cellCount = p.cellCount;
-      for (int i = 0; i < 16 && i < p.cellCount; i++) {
-        st.cellVoltages[i] = p.cells_mV[i] / 1000.0f;
-      }
-      return;
-    }
-
-    if (hdr.msgType == MSG_CELLS_17_24 && payloadLen >= sizeof(MeshCells17To24Payload) && hubNodes) {
-      MeshCells17To24Payload p;
-      memcpy(&p, payload, sizeof(p));
-      HubNodeState& st = hubNodes[idx];
-      st.lastSeenMs = millis();
-      for (int i = 0; i < 8 && (16 + i) < p.cellCount; i++) {
-        st.cellVoltages[16 + i] = p.cells_mV[i] / 1000.0f;
-      }
-      return;
-    }
-
-    if (hdr.msgType == MSG_ACK_RESP && payloadLen >= 5) {
-      MeshAckPayload ack;
-      memset(&ack, 0, sizeof(ack));
-      size_t copyLen = min(payloadLen, sizeof(MeshAckPayload));
-      memcpy(&ack, payload, copyLen);
-      if (ack.reqId == hubAckWaitReqId && hdr.nodeId == hubAckWaitNodeId) {
-        memcpy(&hubAckData, &ack, sizeof(MeshAckPayload));
-        hubAckReceived = true;
-      }
+  if (hdr.msgType == MSG_ACK_RESP && payloadLen >= 5) {
+    MeshAckPayload ack;
+    memset(&ack, 0, sizeof(ack));
+    size_t copyLen = min(payloadLen, sizeof(MeshAckPayload));
+    memcpy(&ack, payload, copyLen);
+    if (ack.reqId == hubAckWaitReqId && hdr.nodeId == hubAckWaitNodeId) {
+      memcpy(&hubAckData, &ack, sizeof(MeshAckPayload));
+      hubAckReceived = true;
     }
   }
+#endif
 }
 
 // ─── ESP-NOW Initialization ───────────────────────────────
 inline void initMesh() {
-  if (deviceRole == ROLE_WIFI_HUB) {
-    initHubPSRAM();
-  }
+#if defined(FW_ROLE_HUB)
+  initHubPSRAM();
+#endif
 
   esp_wifi_set_promiscuous(false);
   if (WiFi.status() == WL_CONNECTED) {
@@ -548,7 +656,7 @@ inline void initMesh() {
   esp_now_peer_info_t peerInfo;
   memset(&peerInfo, 0, sizeof(peerInfo));
   memcpy(peerInfo.peer_addr, MESH_BCAST_MAC, 6);
-  peerInfo.channel = 0; // Follow active radio channel
+  peerInfo.channel = 0;
   peerInfo.encrypt = false;
   if (!esp_now_is_peer_exist(MESH_BCAST_MAC)) {
     esp_now_add_peer(&peerInfo);
@@ -560,9 +668,84 @@ inline void initMesh() {
   Serial.printf("[Mesh] ESP-NOW initialized (Role=%d, Channel=%d)\n", deviceRole, hubChannel);
 }
 
+// ─── ESP-NOW Discovery Scan Controller (Non-blocking) ─────
+inline bool startEspnowScan(bool channelsMode) {
+  if (espnowScanActive) return false;
+  espnowScanActive = true;
+  espnowScanChannelsMode = channelsMode;
+  espnowScanStartMs = millis();
+  espnowScanChStepMs = espnowScanStartMs;
+  if (channelsMode) {
+    espnowScanSavedChannel = hubChannel;
+    espnowScanSavedSoftAp = softApActive;
+    espnowScanCurrentCh = 0; // Delayed 150ms in handleEspnowScan so HTTP response finishes
+    Serial.printf("[Mesh] Starting channels 1-13 discovery sweep (restore ch=%d)\n", hubChannel);
+  } else {
+    espnowScanCurrentCh = hubChannel;
+    Serial.printf("[Mesh] Starting 30s passive discovery listen on ch=%d\n", hubChannel);
+  }
+  return true;
+}
+
+inline void handleEspnowScan() {
+  if (!espnowScanActive) return;
+  unsigned long now = millis();
+
+  if (!espnowScanChannelsMode) {
+    if (now - espnowScanStartMs >= ESPNOW_LISTEN_MS) {
+      espnowScanActive = false;
+      Serial.println("[Mesh] 30s discovery listen finished");
+    }
+    return;
+  }
+
+  // Channel sweep 1..13
+  if (espnowScanCurrentCh == 0) {
+    if (now - espnowScanStartMs < 180UL) return;
+    meshRadioScanLocked = true;
+    WiFi.disconnect(false);
+    wifiConnected = false;
+    if (softApActive) {
+      WiFi.softAPdisconnect(false);
+      softApActive = false;
+    }
+    WiFi.mode(WIFI_STA);
+    espnowScanCurrentCh = 1;
+    esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+    espnowScanChStepMs = now;
+    Serial.println("[Mesh] Discovery scan channel 1/13");
+    return;
+  }
+
+  if (now - espnowScanChStepMs >= ESPNOW_CH_DWELL_MS) {
+    espnowScanChStepMs = now;
+    if (espnowScanCurrentCh < 13) {
+      espnowScanCurrentCh++;
+      esp_wifi_set_channel(espnowScanCurrentCh, WIFI_SECOND_CHAN_NONE);
+      Serial.printf("[Mesh] Discovery scan channel %d/13\n", espnowScanCurrentCh);
+    } else {
+      // Restore original Hub/Node/Repeater channel, SoftAP and STA connection
+      hubChannel = espnowScanSavedChannel;
+      WiFi.mode(WIFI_AP_STA);
+      esp_wifi_set_channel(hubChannel, WIFI_SECOND_CHAN_NONE);
+      if (espnowScanSavedSoftAp || deviceRole == ROLE_WIFI_HUB) {
+        initAPMode();
+      }
+      if (wifiConfigured && wifiSSID.length() > 0) {
+        startSTAConnection();
+      }
+      meshRadioScanLocked = false;
+      espnowScanActive = false;
+      espnowScanCurrentCh = hubChannel;
+      Serial.printf("[Mesh] Channels 1-13 discovery sweep finished; restored ch=%d\n", hubChannel);
+    }
+  }
+}
+
+#if defined(FW_ROLE_NODE)
 // ─── Node Telemetry Broadcast ─────────────────────────────
 inline void meshBroadcastTelemetry() {
-  if (!meshInitialized || deviceRole != ROLE_BMS_NODE) return;
+  if (!meshInitialized || meshRadioScanLocked) return;
 
   MeshBasicInfoPayload info;
   memset(&info, 0, sizeof(info));
@@ -703,7 +886,6 @@ inline void processPendingNodeCommand() {
         ack.regs[i] = readEEPROMReg(MESH_REG_ADDRS[i], val) ? val : 0;
       }
 
-      // Read 11 error counters from 0xAA
       uint8_t errCmd[7] = {0xDD, 0xA5, REG_ERROR_CNTS, 0x00, 0x00, 0x00, 0x77};
       uint16_t cs = jbdChecksum(&errCmd[2], 2);
       errCmd[4] = (cs >> 8) & 0xFF;
@@ -725,7 +907,6 @@ inline void processPendingNodeCommand() {
       bool ok = true;
       for (int i = 0; i < MESH_EEPROM_REGS; i++) {
         if ((cmd.writeMask >> i) & 1ULL) {
-          // Skip read-only factory registers 0x15 (idx 5) & 0x16 (idx 6)
           if (MESH_REG_ADDRS[i] == REG_MFG_DATE || MESH_REG_ADDRS[i] == REG_SERIAL_NUM) continue;
           delay(40);
           if (!writeEEPROMReg(MESH_REG_ADDRS[i], cmd.regs[i])) {
@@ -748,10 +929,12 @@ inline void processPendingNodeCommand() {
     }
   }
 }
+#endif
 
+#if defined(FW_ROLE_HUB)
 // ─── Hub Synchronous Remote Command Helpers (3 Retries) ───
 inline bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, uint8_t& outStatus) {
-  if (!meshInitialized || deviceRole != ROLE_WIFI_HUB) return false;
+  if (!meshInitialized || meshRadioScanLocked) return false;
   if (targetNode < 1 || targetNode > MESH_MAX_NODES) return false;
 
   for (int attempt = 0; attempt < 3; attempt++) {
@@ -775,12 +958,12 @@ inline bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, uint8_t& out
       return (outStatus == 0);
     }
   }
-  outStatus = 255; // timeout
+  outStatus = 255;
   return false;
 }
 
 inline bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_EEPROM_REGS], uint16_t outErrors[MESH_ERROR_CNTS], uint8_t& outStatus) {
-  if (!meshInitialized || deviceRole != ROLE_WIFI_HUB) return false;
+  if (!meshInitialized || meshRadioScanLocked) return false;
   if (targetNode < 1 || targetNode > MESH_MAX_NODES) return false;
 
   for (int attempt = 0; attempt < 3; attempt++) {
@@ -796,7 +979,6 @@ inline bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_
 
     sendMeshPacket(MSG_CMD_EEPROM, targetNode, MESH_MAX_TTL, &cmd, sizeof(cmd), reqId);
 
-    // EEPROM reading 54 regs over BLE takes ~2.5-4.5 seconds
     unsigned long start = millis();
     while (!hubAckReceived && (millis() - start) < 7500) {
       delay(15);
@@ -818,7 +1000,7 @@ inline bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_
 }
 
 inline bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs[MESH_EEPROM_REGS], uint64_t writeMask, uint8_t& outStatus) {
-  if (!meshInitialized || deviceRole != ROLE_WIFI_HUB) return false;
+  if (!meshInitialized || meshRadioScanLocked) return false;
   if (targetNode < 1 || targetNode > MESH_MAX_NODES) return false;
 
   for (int attempt = 0; attempt < 3; attempt++) {
@@ -850,13 +1032,16 @@ inline bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs
   outStatus = 255;
   return false;
 }
+#endif
 
 // ─── BOOT Button & Auto-Sleep Controller ──────────────────
+// Note: 5s role reset removed since role is compile-time fixed; 1.5s / short press wakes local web AP.
 inline void handleBootButtonAndPower() {
+  if (meshRadioScanLocked) return;
+
   static unsigned long bootPressStart = 0;
   static bool bootWasPressed = false;
   static bool bootWakeTriggered = false;
-  static bool bootResetTriggered = false;
 
   bool pressed = (digitalRead(BOOT_BUTTON_PIN) == LOW);
   unsigned long now = millis();
@@ -866,153 +1051,134 @@ inline void handleBootButtonAndPower() {
       bootWasPressed = true;
       bootPressStart = now;
       bootWakeTriggered = false;
-      bootResetTriggered = false;
-      // Short press wakes sleeping local AP + WebServer on Node or Repeater
-      if ((deviceRole == ROLE_BMS_NODE || deviceRole == ROLE_REPEATER) && !webServerActive) {
+#if defined(FW_ROLE_NODE) || defined(FW_ROLE_REPEATER)
+      if (!webServerActive) {
         startLocalWebAndAP();
         bootWakeTriggered = true;
       }
-    } else {
-      if (!bootWakeTriggered && (now - bootPressStart >= 1500UL)) {
-        bootWakeTriggered = true;
-        if (deviceRole == ROLE_BMS_NODE || deviceRole == ROLE_REPEATER) {
-          startLocalWebAndAP();
-        }
-      }
-      if (!bootResetTriggered && (now - bootPressStart >= 5000UL)) {
-        bootResetTriggered = true;
-        Serial.println("Скидання ролі кнопкою BOOT...");
-        saveMeshConfig(ROLE_BMS_NODE, nodeId, nodeName, hubChannel);
-        Serial.flush();
-        delay(250);
-        ESP.restart();
-      }
+#endif
+    } else if (!bootWakeTriggered && (now - bootPressStart >= 1500UL)) {
+      bootWakeTriggered = true;
+#if defined(FW_ROLE_NODE) || defined(FW_ROLE_REPEATER)
+      startLocalWebAndAP();
+#endif
     }
   } else {
     bootWasPressed = false;
     bootWakeTriggered = false;
-    bootResetTriggered = false;
   }
 
-  if (deviceRole == ROLE_BMS_NODE) {
-    bool hubOnline = (lastHubHeartbeat > 0) && ((now - lastHubHeartbeat) <= NODE_HUB_LOST_MS);
-
-    if (hubOnline) {
-      // Hub link active -> sleep local AP + WebServer after 3 minutes of HTTP inactivity
-      if (webServerActive && (now - lastWebActivity > NODE_WEB_IDLE_SLEEP_MS)) {
-        stopLocalWebAndAP();
-      }
-    } else {
-      // Hub lost > 45s (or never seen yet) -> ensure emergency local AP + WebServer is UP
-      if (!webServerActive) {
-        startLocalWebAndAP();
-      }
+#if defined(FW_ROLE_NODE)
+  bool hubOnline = (lastHubHeartbeat > 0) && ((now - lastHubHeartbeat) <= NODE_HUB_LOST_MS);
+  if (hubOnline) {
+    if (webServerActive && (now - lastWebActivity > NODE_WEB_IDLE_SLEEP_MS)) {
+      stopLocalWebAndAP();
     }
-  } else if (deviceRole == ROLE_REPEATER) {
-    // Repeater 60s Service Window: keep AP + WebServer active while clients are connected;
-    // otherwise auto-disable SoftAP & WebServer after 60s and continue strictly as ESP-NOW repeater.
-    if (softApActive || webServerActive) {
-      if (WiFi.softAPgetStationNum() > 0) {
-        lastWebActivity = now;
-        repeaterWakeTime = now;
-      } else if ((now - repeaterWakeTime >= REPEATER_WEB_IDLE_MS) &&
-                 (now - lastWebActivity >= REPEATER_WEB_IDLE_MS)) {
-        Serial.println("[Repeater] 60 с без підключених клієнтів — вимикаємо AP, режим чистого репітера");
-        stopLocalWebAndAP();
-      }
+  } else {
+    if (!webServerActive) {
+      startLocalWebAndAP();
     }
   }
+#elif defined(FW_ROLE_REPEATER)
+  if (softApActive || webServerActive) {
+    if (WiFi.softAPgetStationNum() > 0) {
+      lastWebActivity = now;
+      repeaterWakeTime = now;
+    } else if ((now - repeaterWakeTime >= REPEATER_WEB_IDLE_MS) &&
+               (now - lastWebActivity >= REPEATER_WEB_IDLE_MS)) {
+      Serial.println("[Repeater] 60s idle window expired - disabling AP, pure repeater mode");
+      stopLocalWebAndAP();
+    }
+  }
+#endif
 }
 
-// ─── Periodic Mesh Loop (Hub Heartbeat/History + Repeater Relay + Node Cmds) ─
+// ─── Periodic Mesh Loop ───────────────────────────────────
 inline void handleMesh() {
   unsigned long now = millis();
 
-  if (deviceRole == ROLE_REPEATER) {
-    while (relayReadIdx != relayWriteIdx) {
-      RelaySlot& slot = relayQueue[relayReadIdx];
-      if (slot.ready) {
-        esp_now_send(MESH_BCAST_MAC, slot.buf, slot.len);
-        slot.ready = false;
-        repeaterRelayedCount++;
-      }
-      relayReadIdx = (relayReadIdx + 1) % RELAY_QUEUE_SIZE;
+  handleEspnowScan();
+
+#if defined(FW_ROLE_REPEATER)
+  if (meshRadioScanLocked) return;
+  while (relayReadIdx != relayWriteIdx) {
+    RelaySlot& slot = relayQueue[relayReadIdx];
+    if (slot.ready) {
+      esp_now_send(MESH_BCAST_MAC, slot.buf, slot.len);
+      slot.ready = false;
+      repeaterRelayedCount++;
     }
-    return;
+    relayReadIdx = (relayReadIdx + 1) % RELAY_QUEUE_SIZE;
+  }
+  return;
+#elif defined(FW_ROLE_NODE)
+  processPendingNodeCommand();
+  return;
+#elif defined(FW_ROLE_HUB)
+  if (meshRadioScanLocked) return;
+
+  if (wifiConnected) {
+    uint8_t staCh = WiFi.channel();
+    if (staCh >= 1 && staCh <= 13 && staCh != hubChannel) {
+      hubChannel = staCh;
+      Serial.printf("[Hub] Channel synced to router AP: ch=%d\n", hubChannel);
+    }
   }
 
-  if (deviceRole == ROLE_BMS_NODE) {
-    processPendingNodeCommand();
-    return;
+  static unsigned long lastHb = 0;
+  if (now - lastHb >= HUB_HEARTBEAT_INTERVAL) {
+    lastHb = now;
+    MeshHeartbeatPayload hb;
+    hb.wifiChannel = hubChannel;
+    hb.hubTimestamp = (uint32_t)(now / 1000UL);
+    sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
   }
 
-  if (deviceRole == ROLE_WIFI_HUB) {
-    // Sync channel with STA router if connected
-    if (wifiConnected) {
-      uint8_t staCh = WiFi.channel();
-      if (staCh >= 1 && staCh <= 13 && staCh != hubChannel) {
-        hubChannel = staCh;
-        Serial.printf("[Hub] Channel synced to router AP: ch=%d\n", hubChannel);
-      }
-    }
-
-    // Broadcast Heartbeat every 5s
-    static unsigned long lastHb = 0;
-    if (now - lastHb >= HUB_HEARTBEAT_INTERVAL) {
-      lastHb = now;
-      MeshHeartbeatPayload hb;
-      hb.wifiChannel = hubChannel;
-      hb.hubTimestamp = (uint32_t)(now / 1000UL);
-      sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
-    }
-
-    // Record 30s history points in PSRAM for every online battery
-    static unsigned long lastHist = 0;
-    if (hubNodes && hubHistory && (now - lastHist >= HUB_HISTORY_INTERVAL)) {
-      lastHist = now;
-      uint32_t ts = (uint32_t)(now / 1000UL);
-      for (int i = 0; i < MESH_MAX_NODES; i++) {
-        if (isHubNodeOnline(i)) {
-          HubNodeHistory& h = hubHistory[i];
-          HistoryPoint& pt = h.points[h.head];
-          pt.tsSec   = ts;
-          pt.voltage = hubNodes[i].totalVoltage;
-          pt.current = hubNodes[i].current;
-          pt.power   = hubNodes[i].totalVoltage * hubNodes[i].current;
-          pt.soc     = hubNodes[i].soc;
-          h.head = (h.head + 1) % HUB_HISTORY_CAP;
-          if (h.count < HUB_HISTORY_CAP) h.count++;
-        }
-      }
-    }
-
-    // Mirror currently selected node into global bmsData for Hub TFT display
-    if (hubNodes != nullptr && selectedHubNode >= 1 && selectedHubNode <= MESH_MAX_NODES) {
-      uint8_t idx = selectedHubNode - 1;
-      HubNodeState& st = hubNodes[idx];
-      st.name[sizeof(st.name) - 1] = '\0';
-      st.prodDate[sizeof(st.prodDate) - 1] = '\0';
-      if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-        bmsConnected = isHubNodeOnline(idx) && st.bmsConnected;
-        BMS_NAME = String(st.name);
-        bmsData.totalVoltage = st.totalVoltage;
-        bmsData.current = st.current;
-        bmsData.capacityRemaining = st.capacityRemaining;
-        bmsData.capacityTotal = st.capacityTotal;
-        bmsData.cycleCount = st.cycleCount;
-        bmsData.soc = st.soc;
-        bmsData.cellCount = st.cellCount;
-        bmsData.fetStatus = st.fetStatus;
-        bmsData.balanceStatus = st.balanceStatus;
-        bmsData.balanceStatusHigh = st.balanceStatusHigh;
-        bmsData.protectionStatus = st.protectionStatus;
-        bmsData.softwareVersion = st.softwareVersion;
-        bmsData.tempSensorCount = st.tempSensorCount;
-        bmsData.productionDate = String(st.prodDate);
-        memcpy(bmsData.cellVoltages, st.cellVoltages, sizeof(bmsData.cellVoltages));
-        memcpy(bmsData.temperatures, st.temperatures, sizeof(bmsData.temperatures));
-        xSemaphoreGive(bmsDataMutex);
+  static unsigned long lastHist = 0;
+  if (hubNodes && hubHistory && (now - lastHist >= HUB_HISTORY_INTERVAL)) {
+    lastHist = now;
+    uint32_t ts = (uint32_t)(now / 1000UL);
+    for (int i = 0; i < MESH_MAX_NODES; i++) {
+      if (isHubNodeOnline(i)) {
+        HubNodeHistory& h = hubHistory[i];
+        HistoryPoint& pt = h.points[h.head];
+        pt.tsSec   = ts;
+        pt.voltage = hubNodes[i].totalVoltage;
+        pt.current = hubNodes[i].current;
+        pt.power   = hubNodes[i].totalVoltage * hubNodes[i].current;
+        pt.soc     = hubNodes[i].soc;
+        h.head = (h.head + 1) % HUB_HISTORY_CAP;
+        if (h.count < HUB_HISTORY_CAP) h.count++;
       }
     }
   }
+
+  if (hubNodes != nullptr && selectedHubNode >= 1 && selectedHubNode <= MESH_MAX_NODES) {
+    uint8_t idx = selectedHubNode - 1;
+    HubNodeState& st = hubNodes[idx];
+    st.name[sizeof(st.name) - 1] = '\0';
+    st.prodDate[sizeof(st.prodDate) - 1] = '\0';
+    if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+      bmsConnected = isHubNodeOnline(idx) && st.bmsConnected;
+      BMS_NAME = String(st.name);
+      bmsData.totalVoltage = st.totalVoltage;
+      bmsData.current = st.current;
+      bmsData.capacityRemaining = st.capacityRemaining;
+      bmsData.capacityTotal = st.capacityTotal;
+      bmsData.cycleCount = st.cycleCount;
+      bmsData.soc = st.soc;
+      bmsData.cellCount = st.cellCount;
+      bmsData.fetStatus = st.fetStatus;
+      bmsData.balanceStatus = st.balanceStatus;
+      bmsData.balanceStatusHigh = st.balanceStatusHigh;
+      bmsData.protectionStatus = st.protectionStatus;
+      bmsData.softwareVersion = st.softwareVersion;
+      bmsData.tempSensorCount = st.tempSensorCount;
+      bmsData.productionDate = String(st.prodDate);
+      memcpy(bmsData.cellVoltages, st.cellVoltages, sizeof(bmsData.cellVoltages));
+      memcpy(bmsData.temperatures, st.temperatures, sizeof(bmsData.temperatures));
+      xSemaphoreGive(bmsDataMutex);
+    }
+  }
+#endif
 }

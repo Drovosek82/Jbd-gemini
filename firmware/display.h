@@ -1,29 +1,181 @@
-// display.h — LovyanGFX Flicker-Free ST7789 240×320 Display Module
-// Board:   ESP32-S3 Super Mini / ESP32-S3 FH4R2 (2MB PSRAM)
-// Screen:  GMT020-02 (COG ST7789V, 240×320, SPI 4-line)
-// Library: LovyanGFX (lgfx_config.h)
-//
-// Palette:
-//   BG   = 0x0A111B (0x0883) — Deep Navy Background
-//   CARD = 0x14202F (0x1106) — Dark Elevated Card
-//   ACC  = 0x7DD3FC (0x7EBF) — Light Cyan Accent
-//
-// Rendering:
-//   80px LGFX_Sprite (240×80) DMA double-buffered slice pipeline for 100% flicker-free UI.
-//   Supports 3 Roles:
-//     1. ROLE_BMS_NODE — Battery Dashboard, Detailed Cells Grid, Node System Status
-//     2. ROLE_WIFI_HUB — Hub Overview (10-Battery Mesh Fleet), Node Detail, Hub System Status
-//     3. ROLE_REPEATER — Compact Repeater Stats (Relayed Packets, Dedup Filter, Activity)
-// ─────────────────────────────────────────────────────────
-
+// display.h — Runtime-Configurable LovyanGFX ST7789 240x320 Display + Safe Mode + Single-Language UI
 #pragma once
 
 #include <WiFi.h>
+#include <Preferences.h>
+#include <driver/gpio.h>
 #include "GLOBAL_STATE.h"
+
+// ─── Always-Compiled Display Config, Validation & Safe Mode ─
+inline bool hwDisplaySupported() {
+#ifdef NO_DISPLAY
+  return false;
+#else
+  return true;
+#endif
+}
+
+inline void loadDisplayConfig() {
+#ifdef BOARD_C3
+  displayConfig = { false, 4, 6, -1, 5, 7, 10, -1, 0, true, 0, false };
+#else
+  displayConfig = { false, 13, 12, -1, 10, 9, 11, -1, 0, true, 0, false };
+#endif
+
+  Preferences p;
+  if (p.begin("disp_cfg", true)) {
+    displayConfig.enabled  = p.getBool("enabled", false);
+    displayConfig.sclk     = p.getChar("sclk", displayConfig.sclk);
+    displayConfig.mosi     = p.getChar("mosi", displayConfig.mosi);
+    displayConfig.miso     = p.getChar("miso", displayConfig.miso);
+    displayConfig.dc       = p.getChar("dc", displayConfig.dc);
+    displayConfig.cs       = p.getChar("cs", displayConfig.cs);
+    displayConfig.rst      = p.getChar("rst", displayConfig.rst);
+    displayConfig.bl       = p.getChar("bl", displayConfig.bl);
+    displayConfig.rot      = p.getUChar("rot", 0) & 0x03;
+    displayConfig.invert   = p.getBool("inv", true);
+    displayConfig.bootFail = p.getUChar("boot_fail", 0);
+    displayConfig.safeWarn = p.getBool("safe_warn", false);
+    p.end();
+  }
+  displaySafeDisabled = displayConfig.safeWarn;
+  Serial.printf("[DisplayCfg] enabled=%d safeWarn=%d bootFail=%u SCLK=%d MOSI=%d MISO=%d DC=%d CS=%d RST=%d BL=%d\n",
+                displayConfig.enabled ? 1 : 0, displayConfig.safeWarn ? 1 : 0, displayConfig.bootFail,
+                displayConfig.sclk, displayConfig.mosi, displayConfig.miso,
+                displayConfig.dc, displayConfig.cs, displayConfig.rst, displayConfig.bl);
+}
+
+inline bool saveDisplayConfig(const DisplayConfig& cfg) {
+  Preferences p;
+  if (!p.begin("disp_cfg", false)) {
+    Serial.println("[DisplayCfg] Failed to open NVS disp_cfg");
+    return false;
+  }
+  p.putBool("enabled", cfg.enabled);
+  p.putChar("sclk", cfg.sclk);
+  p.putChar("mosi", cfg.mosi);
+  p.putChar("miso", cfg.miso);
+  p.putChar("dc", cfg.dc);
+  p.putChar("cs", cfg.cs);
+  p.putChar("rst", cfg.rst);
+  p.putChar("bl", cfg.bl);
+  p.putUChar("rot", cfg.rot & 0x03);
+  p.putBool("inv", cfg.invert);
+  p.putUChar("boot_fail", 0);
+  p.putBool("safe_warn", false);
+  p.end();
+
+  displayConfig = cfg;
+  displayConfig.rot = cfg.rot & 0x03;
+  displayConfig.bootFail = 0;
+  displayConfig.safeWarn = false;
+  displaySafeDisabled = false;
+  return true;
+}
+
+inline void markDisplayBootStable() {
+  static bool stabilityMarked = false;
+  if (stabilityMarked) return;
+  if (millis() < 20000UL) return;
+  stabilityMarked = true;
+  if (displayConfig.bootFail != 0) {
+    Preferences p;
+    if (p.begin("disp_cfg", false)) {
+      p.putUChar("boot_fail", 0);
+      p.end();
+    }
+    displayConfig.bootFail = 0;
+    Serial.println("[DisplayCfg] System stable >=20s: cleared boot_fail counter");
+  }
+}
+
+inline bool _isForbiddenDisplayPin(int8_t pin, const char* label, bool allowInputOnly, String& outError) {
+  char buf[160];
+  if (pin == -1) return false;
+  if (pin < 0 || !GPIO_IS_VALID_GPIO((gpio_num_t)pin) ||
+      (!allowInputOnly && !GPIO_IS_VALID_OUTPUT_GPIO((gpio_num_t)pin))) {
+    snprintf(buf, sizeof(buf), STR_ERR_PIN_INVALID_FMT, (int)pin, label);
+    outError = String(buf);
+    return true;
+  }
+#ifdef BOARD_C3
+  if (pin == 18 || pin == 19) {
+    snprintf(buf, sizeof(buf), STR_ERR_PIN_USB_FMT, (int)pin, label);
+    outError = String(buf);
+    return true;
+  }
+  if (pin >= 11 && pin <= 17) {
+    snprintf(buf, sizeof(buf), STR_ERR_PIN_FLASH_FMT, (int)pin, label);
+    outError = String(buf);
+    return true;
+  }
+  if (pin == 2 || pin == 8 || pin == 9) {
+    snprintf(buf, sizeof(buf), STR_ERR_PIN_STRAP_FMT, (int)pin, label);
+    outError = String(buf);
+    return true;
+  }
+#else
+  if (pin == 19 || pin == 20) {
+    snprintf(buf, sizeof(buf), STR_ERR_PIN_USB_FMT, (int)pin, label);
+    outError = String(buf);
+    return true;
+  }
+  if (pin >= 26 && pin <= 37) {
+    snprintf(buf, sizeof(buf), STR_ERR_PIN_FLASH_FMT, (int)pin, label);
+    outError = String(buf);
+    return true;
+  }
+  if (pin == 0 || pin == 3 || pin == 45 || pin == 46) {
+    snprintf(buf, sizeof(buf), STR_ERR_PIN_STRAP_FMT, (int)pin, label);
+    outError = String(buf);
+    return true;
+  }
+  if (pin == 48) {
+    snprintf(buf, sizeof(buf), STR_ERR_PIN_OCCUPIED_FMT, (int)pin, label);
+    outError = String(buf);
+    return true;
+  }
+#endif
+  return false;
+}
+
+inline bool validateDisplayPins(const DisplayConfig& cfg, String& outError) {
+  outError = "";
+  const char* names[7] = { "SCLK", "MOSI", "MISO", "DC", "CS", "RST", "BL" };
+  int8_t pins[7] = { cfg.sclk, cfg.mosi, cfg.miso, cfg.dc, cfg.cs, cfg.rst, cfg.bl };
+  bool required[7] = { true, true, false, true, true, false, false };
+  bool inputOnlyAllowed[7] = { false, false, true, false, false, false, false };
+
+  char buf[160];
+  for (int i = 0; i < 7; i++) {
+    if (cfg.enabled && required[i] && pins[i] < 0) {
+      snprintf(buf, sizeof(buf), STR_ERR_PIN_REQUIRED_FMT, names[i]);
+      outError = String(buf);
+      return false;
+    }
+    if (_isForbiddenDisplayPin(pins[i], names[i], inputOnlyAllowed[i], outError)) {
+      return false;
+    }
+  }
+
+  for (int i = 0; i < 7; i++) {
+    if (pins[i] < 0) continue;
+    for (int j = i + 1; j < 7; j++) {
+      if (pins[j] < 0) continue;
+      if (pins[i] == pins[j]) {
+        snprintf(buf, sizeof(buf), STR_ERR_PIN_DUP_FMT, (int)pins[i], names[i], names[j]);
+        outError = String(buf);
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
 
 #ifdef NO_DISPLAY
 
-// ─── NO_DISPLAY Stubs (ESP32-S3 headless / ESP32-C3) ────
+// ─── NO_DISPLAY Stubs ─────────────────────────────────────
 inline bool initDisplay() {
   displayDetected = false;
   displayActive = false;
@@ -31,7 +183,6 @@ inline bool initDisplay() {
 }
 
 inline void handleDisplay() {}
-
 inline void nextDisplayPage() {}
 
 inline void nextHubNode() {
@@ -39,19 +190,12 @@ inline void nextHubNode() {
 }
 
 inline void selectHubNode(uint8_t id) {
-  if (id >= 1 && id <= MESH_MAX_NODES) {
-    selectedHubNode = id;
-  }
+  if (id >= 1 && id <= MESH_MAX_NODES) selectedHubNode = id;
 }
 
 inline void setDisplayBrightness(uint8_t) {}
-
-inline void setDisplayPower(bool) {
-  displayActive = false;
-}
-
+inline void setDisplayPower(bool) { displayActive = false; }
 inline void setPageInterval(uint32_t) {}
-
 inline void otaUpdateStart() {}
 inline void otaUpdateProgress(int) {}
 inline void otaUpdateComplete() {}
@@ -60,46 +204,56 @@ inline void otaUpdateComplete() {}
 
 #include "lgfx_config.h"
 #include "espnow_mesh.h"
-#include <utils.h>
-#include <fonts/segoeuiUkr8.h>
-#include <fonts/segoeuibUkr12.h>
+
+#if defined(FW_LANG_EN)
+  #define UI_FONT_SM (&fonts::Font2)
+  #define UI_FONT_MD (&fonts::Font2)
+  typedef const lgfx::IFont* UiFontPtr;
+#else
+  #include <utils.h>
+  #include <fonts/segoeuiUkr8.h>
+  #include <fonts/segoeuibUkr12.h>
+  #define UI_FONT_SM (&segoeuiUkr8)
+  #define UI_FONT_MD (&segoeuibUkr12)
+  typedef const GFXfont* UiFontPtr;
+#endif
 
 // ─── Color Palette (RGB565 matching web dashboard) ────
 static constexpr uint16_t _rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
 
-#define COLOR_BG        _rgb565(5, 11, 26)     // #050b1a глибокий темно-синій фон
-#define COLOR_CARD      _rgb565(13, 24, 48)    // #0d1830 картка
-#define COLOR_CARD_HI   _rgb565(19, 35, 69)    // #132345 активна/виділена картка
-#define COLOR_BORDER    _rgb565(28, 43, 74)    // #1c2b4a рамка карток
-#define COLOR_TEXT      _rgb565(230, 237, 247) // #e6edf7 основний текст
-#define COLOR_MUTED     _rgb565(141, 162, 189) // #8da2bd приглушений текст
-#define COLOR_OFFLINE   _rgb565(71, 85, 105)   // #475569 неактивний / офлайн
-#define COLOR_ACC       _rgb565(34, 211, 238)  // #22d3ee бірюзовий акцент
-#define COLOR_GREEN     _rgb565(52, 211, 153)  // #34d399 зелений (норма / онлайн / заряд)
-#define COLOR_YELLOW    _rgb565(251, 191, 36)  // #fbbf24 жовтий (попередження / нагрів)
-#define COLOR_RED       _rgb565(248, 113, 113) // #f87171 червоний (аварія / захист)
-#define COLOR_VIOLET    _rgb565(167, 139, 250) // #a78bfa фіолетовий (інвертор)
-#define COLOR_BLUE      _rgb565(56, 189, 248)  // #38bdf8 холодний датчик
+#define COLOR_BG        _rgb565(5, 11, 26)
+#define COLOR_CARD      _rgb565(13, 24, 48)
+#define COLOR_CARD_HI   _rgb565(19, 35, 69)
+#define COLOR_BORDER    _rgb565(28, 43, 74)
+#define COLOR_TEXT      _rgb565(230, 237, 247)
+#define COLOR_MUTED     _rgb565(141, 162, 189)
+#define COLOR_OFFLINE   _rgb565(71, 85, 105)
+#define COLOR_ACC       _rgb565(34, 211, 238)
+#define COLOR_GREEN     _rgb565(52, 211, 153)
+#define COLOR_YELLOW    _rgb565(251, 191, 36)
+#define COLOR_RED       _rgb565(248, 113, 113)
+#define COLOR_VIOLET    _rgb565(167, 139, 250)
+#define COLOR_BLUE      _rgb565(56, 189, 248)
 
 // ─── Dimensions & Slices ──────────────────────────────
 #define SCRW            240
 #define SCRH            320
-#define SPRITE_H        80       // 80px DMA спрайт (38.4 KB)
+#define SPRITE_H        80       // 80px DMA sprite (38.4 KB)
 
-// ─── LovyanGFX Instance & 80px Sprite ─────────────────
-static LGFX _tft;
-static LGFX_Sprite _spr(&_tft);
+// ─── Dynamic LovyanGFX Instance & Sprite (nullptr when disabled) ─
+static LGFX*        _tft      = nullptr;
+static LGFX_Sprite* _spr      = nullptr;
 
 // ─── State ────────────────────────────────────────────
 static uint8_t   _pg        = 0;
 static uint8_t   _PG_CNT    = 3;
 static uint32_t  _pgTimer   = 0;
-static uint32_t  _PG_MS     = 7000;   // авто-перемикання сторінок кожні 7 с
+static uint32_t  _PG_MS     = 7000;
 static uint32_t  _drawTimer = 0;
-static uint32_t  _DRAW_MS   = 1000;   // оновлення 1 раз на секунду
-static uint8_t   _brt       = 220;    // PWM яскравість (0-255)
+static uint32_t  _DRAW_MS   = 1000;
+static uint8_t   _brt       = 220;
 static bool      _inited    = false;
 static bool      _sprOk     = false;
 
@@ -145,18 +299,17 @@ static inline uint16_t _cellDevColor(float diffMv) {
 }
 
 static void _beginSlice() {
-  if (!_sprOk) return;
-  _spr.fillRect(0, 0, SCRW, SPRITE_H, COLOR_BG);
+  if (!_sprOk || !_spr) return;
+  _spr->fillRect(0, 0, SCRW, SPRITE_H, COLOR_BG);
 }
 
 static void _pushSlice(uint8_t sliceIdx) {
-  if (!_sprOk) return;
-  _spr.pushSprite(0, sliceIdx * SPRITE_H);
+  if (!_sprOk || !_spr) return;
+  _spr->pushSprite(0, sliceIdx * SPRITE_H);
 }
 
-// ─── Ukrainian Font Wrapper (Ukr_GFX_fonts, zero heap) ─
-// Перекодування UTF-8 -> коди гліфів Ukr_GFX_fonts у стековий буфер
-// з вимкненим внутрішнім UTF-8 декодером LovyanGFX (utf8_switch = false).
+#if !defined(FW_LANG_EN)
+// Ukrainian Font Wrapper (Ukr_GFX_fonts, zero heap)
 static void _encodeUa(const char* src, char* dst, size_t dstSize) {
   if (!dst || dstSize == 0) return;
   if (!src) {
@@ -177,28 +330,28 @@ static void _encodeUa(const char* src, char* dst, size_t dstSize) {
       if (first == 208) {
         uint8_t n = second;
         switch (second) {
-          case 129: n = 192; break; // Ё
-          case 132: n = 194; break; // Є
-          case 134: n = 196; break; // І
-          case 135: n = 198; break; // Ї
+          case 129: n = 192; break;
+          case 132: n = 194; break;
+          case 134: n = 196; break;
+          case 135: n = 198; break;
         }
         dst[out++] = (char)n;
       } else if (first == 209) {
         uint8_t n = second;
         switch (second) {
-          case 145: n = 193; break; // ё
-          case 148: n = 195; break; // є
-          case 150: n = 197; break; // і
-          case 151: n = 199; break; // ї
+          case 145: n = 193; break;
+          case 148: n = 195; break;
+          case 150: n = 197; break;
+          case 151: n = 199; break;
         }
         dst[out++] = (char)n;
       } else if (first == 210) {
-        if (second == 144) dst[out++] = (char)200;      // Ґ
-        else if (second == 145) dst[out++] = (char)201; // ґ
+        if (second == 144) dst[out++] = (char)200;
+        else if (second == 145) dst[out++] = (char)201;
       } else if (first == 194 && second == 176) {
-        dst[out++] = (char)0xCC; // ° (U+00B0)
+        dst[out++] = (char)0xCC;
       } else if (first == 202 && second == 188) {
-        dst[out++] = '\'';       // ʼ (U+02BC)
+        dst[out++] = '\'';
       }
       continue;
     }
@@ -206,11 +359,11 @@ static void _encodeUa(const char* src, char* dst, size_t dstSize) {
       uint8_t b2 = src[i] ? (uint8_t)src[i++] : 0;
       uint8_t b3 = (b2 && src[i]) ? (uint8_t)src[i++] : 0;
       if (first == 0xE2 && b2 == 0x80 && (b3 == 0x98 || b3 == 0x99)) {
-        dst[out++] = '\''; // ’
+        dst[out++] = '\'';
       } else if (first == 0xE2 && b2 == 0x80 && (b3 == 0x93 || b3 == 0x94)) {
-        dst[out++] = '-';  // – / —
+        dst[out++] = '-';
       } else if (first == 0xE2 && b2 == 0x82 && b3 == 0xB4) {
-        dst[out++] = (char)0xCA; // ₴
+        dst[out++] = (char)0xCA;
       }
       continue;
     }
@@ -224,7 +377,7 @@ static void _encodeUa(const char* src, char* dst, size_t dstSize) {
   dst[out] = '\0';
 }
 
-static inline void _drawTextUa(lgfx::LGFXBase& target, const GFXfont* font,
+static inline void _drawTextUi(lgfx::LGFXBase& target, UiFontPtr font,
                                int16_t x, int16_t y, const char* text,
                                uint16_t color, uint8_t datum = TL_DATUM) {
   char enc[128];
@@ -234,26 +387,38 @@ static inline void _drawTextUa(lgfx::LGFXBase& target, const GFXfont* font,
   target.setTextColor(color);
   target.drawString(enc, x, y);
 }
+#else
+static inline void _drawTextUi(lgfx::LGFXBase& target, UiFontPtr font,
+                               int16_t x, int16_t y, const char* text,
+                               uint16_t color, uint8_t datum = TL_DATUM) {
+  target.setFont(font);
+  target.setTextDatum(datum);
+  target.setTextColor(color);
+  target.drawString(text ? text : "", x, y);
+}
+#endif
 
-static inline void _sprTextUa(int16_t yOff, int16_t x, int16_t screenY,
+static inline void _sprTextUi(int16_t yOff, int16_t x, int16_t screenY,
                               const char* text, uint16_t color,
                               uint8_t datum = TL_DATUM,
-                              const GFXfont* font = &segoeuiUkr8) {
+                              UiFontPtr font = UI_FONT_SM) {
+  if (!_spr) return;
   int16_t ly = screenY + yOff;
   if (ly < -36 || ly > SPRITE_H + 36) return;
-  _drawTextUa(_spr, font, x, ly, text, color, datum);
+  _drawTextUi(*_spr, font, x, ly, text, color, datum);
 }
 
 static inline void _sprTextAscii(int16_t yOff, int16_t x, int16_t screenY,
                                  const char* text, uint16_t color,
                                  uint8_t datum = TL_DATUM,
                                  const lgfx::IFont* font = &fonts::Font2) {
+  if (!_spr) return;
   int16_t ly = screenY + yOff;
   if (ly < -36 || ly > SPRITE_H + 36) return;
-  _spr.setFont(font);
-  _spr.setTextDatum(datum);
-  _spr.setTextColor(color);
-  _spr.drawString(text, x, ly);
+  _spr->setFont(font);
+  _spr->setTextDatum(datum);
+  _spr->setTextColor(color);
+  _spr->drawString(text ? text : "", x, ly);
 }
 
 // ─── Formatting Helpers (stack buffers only) ──────────
@@ -277,26 +442,26 @@ static void _formatRuntime(float remAh, float nomAh, float curr, char* buf, size
     float hrs = remAh / fabsf(curr);
     uint32_t mins = (uint32_t)roundf(hrs * 60.0f);
     if (mins >= 6000) {
-      snprintf(buf, len, "~ >99 год");
+      snprintf(buf, len, "%s", STR_FMT_ETA_GT99);
     } else if (mins >= 60) {
-      snprintf(buf, len, "~ %lu год %02lu хв", (unsigned long)(mins / 60), (unsigned long)(mins % 60));
+      snprintf(buf, len, STR_FMT_ETA_HM, (unsigned long)(mins / 60), (unsigned long)(mins % 60));
     } else {
-      snprintf(buf, len, "~ %lu хв", (unsigned long)(mins > 0 ? mins : 1));
+      snprintf(buf, len, STR_FMT_ETA_M, (unsigned long)(mins > 0 ? mins : 1));
     }
   } else if (curr > 0.15f && nomAh > remAh + 0.05f) {
     float hrs = ((nomAh - remAh) / curr) * 1.05f;
     uint32_t mins = (uint32_t)roundf(hrs * 60.0f);
     if (mins >= 6000) {
-      snprintf(buf, len, "Заряд ~ >99 год");
+      snprintf(buf, len, "%s", STR_FMT_ETA_CHG_GT99);
     } else if (mins >= 60) {
-      snprintf(buf, len, "Заряд ~ %lu год %02lu хв", (unsigned long)(mins / 60), (unsigned long)(mins % 60));
+      snprintf(buf, len, STR_FMT_ETA_CHG_HM, (unsigned long)(mins / 60), (unsigned long)(mins % 60));
     } else {
-      snprintf(buf, len, "Заряд ~ %lu хв", (unsigned long)(mins > 0 ? mins : 1));
+      snprintf(buf, len, STR_FMT_ETA_CHG_M, (unsigned long)(mins > 0 ? mins : 1));
     }
   } else if (nomAh > 0.0f) {
     snprintf(buf, len, "%.0f / %.0f Ah", remAh, nomAh);
   } else {
-    snprintf(buf, len, "Очікування даних");
+    snprintf(buf, len, "%s", STR_FMT_WAITING_DATA);
   }
 }
 
@@ -305,27 +470,27 @@ static void _drawCard(int16_t yOff, int16_t x, int16_t y, int16_t w, int16_t h,
                       uint16_t fillCol, uint16_t borderCol, uint8_t r = 6) {
   int16_t ly = y + yOff;
   if (ly + h < 0 || ly >= SPRITE_H) return;
-  _spr.fillRoundRect(x, ly, w, h, r, fillCol);
-  _spr.drawRoundRect(x, ly, w, h, r, borderCol);
+  _spr->fillRoundRect(x, ly, w, h, r, fillCol);
+  _spr->drawRoundRect(x, ly, w, h, r, borderCol);
 }
 
 static void _drawDashedRect(int16_t yOff, int16_t x, int16_t y, int16_t w, int16_t h,
                             uint16_t fillCol, uint16_t borderCol) {
   int16_t ly = y + yOff;
   if (ly + h < 0 || ly >= SPRITE_H) return;
-  _spr.fillRoundRect(x, ly, w, h, 4, fillCol);
+  _spr->fillRoundRect(x, ly, w, h, 4, fillCol);
   for (int16_t px = x + 3; px < x + w - 3; px += 6) {
     int16_t seg = (px + 3 <= x + w - 3) ? 3 : (x + w - 3 - px);
     if (seg > 0) {
-      _spr.drawFastHLine(px, ly, seg, borderCol);
-      _spr.drawFastHLine(px, ly + h - 1, seg, borderCol);
+      _spr->drawFastHLine(px, ly, seg, borderCol);
+      _spr->drawFastHLine(px, ly + h - 1, seg, borderCol);
     }
   }
   for (int16_t py = ly + 3; py < ly + h - 3; py += 6) {
     int16_t seg = (py + 3 <= ly + h - 3) ? 3 : (ly + h - 3 - py);
     if (seg > 0) {
-      _spr.drawFastVLine(x, py, seg, borderCol);
-      _spr.drawFastVLine(x + w - 1, py, seg, borderCol);
+      _spr->drawFastVLine(x, py, seg, borderCol);
+      _spr->drawFastVLine(x + w - 1, py, seg, borderCol);
     }
   }
 }
@@ -339,23 +504,23 @@ static void _drawBattery(int16_t yOff, int16_t x, int16_t y, int16_t w, int16_t 
   if (ly + totalH < -4 || ly >= SPRITE_H + 4) return;
 
   if (selected) {
-    _spr.drawRoundRect(x - 2, ly - 2, w + 4, h + 4, 5, COLOR_ACC);
+    _spr->drawRoundRect(x - 2, ly - 2, w + 4, h + 4, 5, COLOR_ACC);
   }
 
   int16_t capH = 3;
   int16_t capW = w / 2;
   if (capW < 10) capW = 10;
   int16_t capX = x + (w - capW) / 2;
-  _spr.fillRect(capX, ly, capW, capH, borderCol);
+  _spr->fillRect(capX, ly, capW, capH, borderCol);
 
   int16_t bodyY = ly + capH;
   int16_t bodyH = h - capH;
-  _spr.fillRoundRect(x, bodyY, w, bodyH, 4, selected ? COLOR_CARD_HI : COLOR_BG);
-  _spr.drawRoundRect(x, bodyY, w, bodyH, 4, borderCol);
+  _spr->fillRoundRect(x, bodyY, w, bodyH, 4, selected ? COLOR_CARD_HI : COLOR_BG);
+  _spr->drawRoundRect(x, bodyY, w, bodyH, 4, borderCol);
 
   if (offline) {
-    _spr.drawLine(x + 6, bodyY + 6, x + w - 7, bodyY + bodyH - 7, COLOR_OFFLINE);
-    _spr.drawLine(x + w - 7, bodyY + 6, x + 6, bodyY + bodyH - 7, COLOR_OFFLINE);
+    _spr->drawLine(x + 6, bodyY + 6, x + w - 7, bodyY + bodyH - 7, COLOR_OFFLINE);
+    _spr->drawLine(x + w - 7, bodyY + 6, x + 6, bodyY + bodyH - 7, COLOR_OFFLINE);
   } else {
     int16_t inX = x + 3;
     int16_t inW = w - 6;
@@ -364,34 +529,34 @@ static void _drawBattery(int16_t yOff, int16_t x, int16_t y, int16_t w, int16_t 
     if (soc > 0 && fillH < 3) fillH = 3;
     if (fillH > 0) {
       int16_t fy = bodyY + 3 + (maxFillH - fillH);
-      _spr.fillRoundRect(inX, fy, inW, fillH, 2, fillCol);
+      _spr->fillRoundRect(inX, fy, inW, fillH, 2, fillCol);
     }
 
     char pctBuf[8];
     snprintf(pctBuf, sizeof(pctBuf), "%d%%", soc);
     const lgfx::IFont* pf = bigPct ? (const lgfx::IFont*)&fonts::Font2 : (const lgfx::IFont*)&fonts::Font0;
     int16_t cy = bodyY + bodyH / 2;
-    _spr.setFont(pf);
-    _spr.setTextDatum(MC_DATUM);
-    _spr.setTextColor(COLOR_BG);
-    _spr.drawString(pctBuf, x + w / 2 + 1, cy + 1);
-    _spr.setTextColor(COLOR_TEXT);
-    _spr.drawString(pctBuf, x + w / 2, cy);
+    _spr->setFont(pf);
+    _spr->setTextDatum(MC_DATUM);
+    _spr->setTextColor(COLOR_BG);
+    _spr->drawString(pctBuf, x + w / 2 + 1, cy + 1);
+    _spr->setTextColor(COLOR_TEXT);
+    _spr->drawString(pctBuf, x + w / 2, cy);
 
     if (fault) {
-      _spr.fillCircle(x + w - 6, bodyY + 6, 4, COLOR_RED);
-      _spr.setFont(&fonts::Font0);
-      _spr.setTextDatum(MC_DATUM);
-      _spr.setTextColor(COLOR_BG);
-      _spr.drawString("!", x + w - 6, bodyY + 6);
+      _spr->fillCircle(x + w - 6, bodyY + 6, 4, COLOR_RED);
+      _spr->setFont(&fonts::Font0);
+      _spr->setTextDatum(MC_DATUM);
+      _spr->setTextColor(COLOR_BG);
+      _spr->drawString("!", x + w - 6, bodyY + 6);
     }
   }
 
   if (bottomLabel) {
-    _spr.setFont(&fonts::Font0);
-    _spr.setTextDatum(TC_DATUM);
-    _spr.setTextColor(selected ? COLOR_ACC : (offline ? COLOR_MUTED : COLOR_TEXT));
-    _spr.drawString(bottomLabel, x + w / 2, ly + h + 2);
+    _spr->setFont(&fonts::Font0);
+    _spr->setTextDatum(TC_DATUM);
+    _spr->setTextColor(selected ? COLOR_ACC : (offline ? COLOR_MUTED : COLOR_TEXT));
+    _spr->drawString(bottomLabel, x + w / 2, ly + h + 2);
   }
 }
 
@@ -400,16 +565,16 @@ static void _drawArrow(int16_t yOff, int16_t x1, int16_t x2, int16_t y, int8_t d
   if (ly < -8 || ly >= SPRITE_H + 8) return;
   if (dir == 0) {
     for (int16_t px = x1; px <= x2 - 3; px += 5) {
-      _spr.drawFastHLine(px, ly, 2, COLOR_OFFLINE);
+      _spr->drawFastHLine(px, ly, 2, COLOR_OFFLINE);
     }
     return;
   }
-  _spr.drawFastHLine(x1, ly, x2 - x1 + 1, color);
-  _spr.drawFastHLine(x1, ly + 1, x2 - x1 + 1, color);
+  _spr->drawFastHLine(x1, ly, x2 - x1 + 1, color);
+  _spr->drawFastHLine(x1, ly + 1, x2 - x1 + 1, color);
   if (dir > 0) {
-    _spr.fillTriangle(x2, ly, x2 - 5, ly - 4, x2 - 5, ly + 5, color);
+    _spr->fillTriangle(x2, ly, x2 - 5, ly - 4, x2 - 5, ly + 5, color);
   } else {
-    _spr.fillTriangle(x1, ly, x1 + 5, ly - 4, x1 + 5, ly + 5, color);
+    _spr->fillTriangle(x1, ly, x1 + 5, ly - 4, x1 + 5, ly + 5, color);
   }
 }
 
@@ -419,53 +584,53 @@ static void _drawHouseIcon(int16_t yOff, int16_t x, int16_t y, int16_t w, int16_
   if (ly + h < 0 || ly >= SPRITE_H) return;
   int16_t midX = x + w / 2;
   int16_t roofY = ly + h * 42 / 100;
-  _spr.drawLine(midX, ly + 2, x + 1, roofY, strokeCol);
-  _spr.drawLine(midX, ly + 2, x + w - 2, roofY, strokeCol);
-  _spr.drawLine(midX, ly + 3, x + 2, roofY, strokeCol);
-  _spr.drawLine(midX, ly + 3, x + w - 3, roofY, strokeCol);
+  _spr->drawLine(midX, ly + 2, x + 1, roofY, strokeCol);
+  _spr->drawLine(midX, ly + 2, x + w - 2, roofY, strokeCol);
+  _spr->drawLine(midX, ly + 3, x + 2, roofY, strokeCol);
+  _spr->drawLine(midX, ly + 3, x + w - 3, roofY, strokeCol);
 
   int16_t wallX = x + 5;
   int16_t wallW = w - 10;
   int16_t wallH = ly + h - roofY - 2;
-  _spr.drawRect(wallX, roofY, wallW, wallH, strokeCol);
+  _spr->drawRect(wallX, roofY, wallW, wallH, strokeCol);
 
   int16_t winW = wallW / 3;
   if (winW < 6) winW = 6;
-  _spr.fillRect(midX - winW / 2, roofY + 5, winW, winW, accentCol);
+  _spr->fillRect(midX - winW / 2, roofY + 5, winW, winW, accentCol);
 }
 
 static void _drawThermometerIcon(int16_t yOff, int16_t x, int16_t y, uint16_t color) {
   int16_t ly = y + yOff;
   if (ly + 14 < 0 || ly >= SPRITE_H) return;
-  _spr.drawRoundRect(x + 2, ly, 4, 10, 2, COLOR_MUTED);
-  _spr.fillCircle(x + 4, ly + 11, 3, color);
-  _spr.drawFastVLine(x + 4, ly + 3, 7, color);
+  _spr->drawRoundRect(x + 2, ly, 4, 10, 2, COLOR_MUTED);
+  _spr->fillCircle(x + 4, ly + 11, 3, color);
+  _spr->drawFastVLine(x + 4, ly + 3, 7, color);
 }
 
 static void _drawCheckIcon(int16_t yOff, int16_t x, int16_t y, uint16_t color) {
   int16_t ly = y + yOff;
   if (ly + 10 < 0 || ly >= SPRITE_H) return;
-  _spr.drawLine(x, ly + 5, x + 3, ly + 8, color);
-  _spr.drawLine(x + 3, ly + 8, x + 8, ly + 1, color);
-  _spr.drawLine(x, ly + 6, x + 3, ly + 9, color);
-  _spr.drawLine(x + 3, ly + 9, x + 8, ly + 2, color);
+  _spr->drawLine(x, ly + 5, x + 3, ly + 8, color);
+  _spr->drawLine(x + 3, ly + 8, x + 8, ly + 1, color);
+  _spr->drawLine(x, ly + 6, x + 3, ly + 9, color);
+  _spr->drawLine(x + 3, ly + 9, x + 8, ly + 2, color);
 }
 
 static void _drawCrossIcon(int16_t yOff, int16_t x, int16_t y, uint16_t color) {
   int16_t ly = y + yOff;
   if (ly + 10 < 0 || ly >= SPRITE_H) return;
-  _spr.drawLine(x, ly + 1, x + 7, ly + 8, color);
-  _spr.drawLine(x + 7, ly + 1, x, ly + 8, color);
-  _spr.drawLine(x + 1, ly + 1, x + 8, ly + 8, color);
-  _spr.drawLine(x + 8, ly + 1, x + 1, ly + 8, color);
+  _spr->drawLine(x, ly + 1, x + 7, ly + 8, color);
+  _spr->drawLine(x + 7, ly + 1, x, ly + 8, color);
+  _spr->drawLine(x + 1, ly + 1, x + 8, ly + 8, color);
+  _spr->drawLine(x + 8, ly + 1, x + 1, ly + 8, color);
 }
 
 static void _drawAlertIcon(int16_t yOff, int16_t x, int16_t y, uint16_t color) {
   int16_t ly = y + yOff;
   if (ly + 12 < 0 || ly >= SPRITE_H) return;
-  _spr.fillTriangle(x + 5, ly, x, ly + 10, x + 10, ly + 10, color);
-  _spr.drawFastVLine(x + 5, ly + 3, 4, COLOR_BG);
-  _spr.drawPixel(x + 5, ly + 8, COLOR_BG);
+  _spr->fillTriangle(x + 5, ly, x, ly + 10, x + 10, ly + 10, color);
+  _spr->drawFastVLine(x + 5, ly + 3, 4, COLOR_BG);
+  _spr->drawPixel(x + 5, ly + 8, COLOR_BG);
 }
 
 static void _drawPageDots(int16_t yOff, uint8_t activePage, uint8_t totalPages,
@@ -475,25 +640,25 @@ static void _drawPageDots(int16_t yOff, uint8_t activePage, uint8_t totalPages,
   for (uint8_t i = 0; i < totalPages; i++) {
     int16_t cx = rightX - (int16_t)(totalPages - 1 - i) * 10 - 3;
     if (i == activePage) {
-      _spr.fillCircle(cx, ly, 3, COLOR_ACC);
+      _spr->fillCircle(cx, ly, 3, COLOR_ACC);
     } else {
-      _spr.drawCircle(cx, ly, 3, COLOR_MUTED);
+      _spr->drawCircle(cx, ly, 3, COLOR_MUTED);
     }
   }
 }
 
 static void _drawTopBarBase(int16_t yOff, const char* title) {
   if (yOff > 0 || yOff + 24 < 0) return;
-  _spr.fillRect(0, yOff, SCRW, 24, COLOR_CARD);
-  _spr.drawFastHLine(0, 23 + yOff, SCRW, COLOR_BORDER);
-  _sprTextUa(yOff, 6, 12, title, COLOR_ACC, ML_DATUM, &segoeuibUkr12);
+  _spr->fillRect(0, yOff, SCRW, 24, COLOR_CARD);
+  _spr->drawFastHLine(0, 23 + yOff, SCRW, COLOR_BORDER);
+  _sprTextUi(yOff, 6, 12, title, COLOR_ACC, ML_DATUM, UI_FONT_MD);
 }
 
+#if defined(FW_ROLE_NODE)
 // ═══════════════════════════════════════════════════════
-//  1. ROLE_BMS_NODE — ВУЗОЛ БІЛЯ БАТАРЕЇ
+//  1. ROLE_BMS_NODE
 // ═══════════════════════════════════════════════════════
 
-// Page 0: Node Dashboard
 static void _renderNodeDashboard() {
   float volt = bmsData.totalVoltage;
   float curr = bmsData.current;
@@ -520,7 +685,7 @@ static void _renderNodeDashboard() {
   float meanV = activeCells > 0 ? ((float)sumMv / activeCells / 1000.0f) : 0.0f;
 
   char hdrBuf[28];
-  snprintf(hdrBuf, sizeof(hdrBuf), "ВУЗОЛ #%d", nodeId);
+  snprintf(hdrBuf, sizeof(hdrBuf), STR_HDR_NODE_FMT, nodeId);
 
   char socVoltBuf[16];
   snprintf(socVoltBuf, sizeof(socVoltBuf), "%.2f V", volt);
@@ -535,7 +700,7 @@ static void _renderNodeDashboard() {
   _formatWatts(pwr, pwrBuf, sizeof(pwrBuf));
 
   char dvBuf[40];
-  snprintf(dvBuf, sizeof(dvBuf), "dV: %dmV | Цикл: %d", deltaMv, bmsData.cycleCount);
+  snprintf(dvBuf, sizeof(dvBuf), STR_FMT_DV_CYCLES, deltaMv, bmsData.cycleCount);
 
   float t1 = bmsData.temperatures[0];
   float t2 = bmsData.temperatures[1];
@@ -545,9 +710,15 @@ static void _renderNodeDashboard() {
   uint16_t ps = bmsData.protectionStatus;
 
   char t1Str[16], t2Str[16], tMosStr[16];
+#if defined(FW_LANG_EN)
+  snprintf(t1Str, sizeof(t1Str), "T1:%.0fC", t1);
+  snprintf(t2Str, sizeof(t2Str), "T2:%.0fC", t2);
+  snprintf(tMosStr, sizeof(tMosStr), "MOS:%.0fC", tMos);
+#else
   snprintf(t1Str, sizeof(t1Str), "T1:%.0f°", t1);
   snprintf(t2Str, sizeof(t2Str), "T2:%.0f°", t2);
   snprintf(tMosStr, sizeof(tMosStr), "MOS:%.0f°", tMos);
+#endif
 
   char chBuf[24];
   snprintf(chBuf, sizeof(chBuf), "ESP-NOW ch%d", hubChannel);
@@ -556,50 +727,45 @@ static void _renderNodeDashboard() {
     int16_t yOff = -(int16_t)(s * SPRITE_H);
     _beginSlice();
 
-    // Header (0..24)
     if (s == 0) {
       _drawTopBarBase(yOff, hdrBuf);
-      _spr.fillCircle(SCRW - 36, 12, 3, wifiConnected ? COLOR_GREEN : COLOR_OFFLINE);
+      _spr->fillCircle(SCRW - 36, 12, 3, wifiConnected ? COLOR_GREEN : COLOR_OFFLINE);
       _sprTextAscii(yOff, SCRW - 26, 12, "W", COLOR_MUTED, ML_DATUM, &fonts::Font0);
-      _spr.fillCircle(SCRW - 14, 12, 3, bmsConnected ? COLOR_GREEN : COLOR_RED);
+      _spr->fillCircle(SCRW - 14, 12, 3, bmsConnected ? COLOR_GREEN : COLOR_RED);
       _sprTextAscii(yOff, SCRW - 6, 12, "B", COLOR_MUTED, ML_DATUM, &fonts::Font0);
     }
 
-    // Card 1: SoC Battery + Voltage (y = 28..106)
     _drawCard(yOff, 6, 28, SCRW - 12, 78, COLOR_CARD, COLOR_BORDER, 8);
     uint16_t socCol = bmsConnected ? _socColor(soc) : COLOR_OFFLINE;
     _drawBattery(yOff, 14, 36, 40, 62, soc, socCol, socCol, false, !bmsConnected, ps != 0, false);
 
-    _sprTextUa(yOff, 64, 38,
-               isChg ? "ЗАРЯД" : isDsg ? "РОЗРЯД" : "СПОКІЙ",
+    _sprTextUi(yOff, 64, 38,
+               isChg ? STR_STATE_CHARGE : isDsg ? STR_STATE_DISCHARGE : STR_STATE_IDLE,
                isChg ? COLOR_GREEN : isDsg ? COLOR_YELLOW : COLOR_MUTED,
-               TL_DATUM, &segoeuiUkr8);
+               TL_DATUM, UI_FONT_SM);
 
     const char* nPtr = nodeName.length() > 0 ? safeCStr(nodeName.c_str(), "Node") : "Node";
-    _sprTextUa(yOff, SCRW - 14, 38, nPtr, COLOR_MUTED, TR_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, SCRW - 14, 38, nPtr, COLOR_MUTED, TR_DATUM, UI_FONT_SM);
 
     _sprTextAscii(yOff, 64, 58, socVoltBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
     _sprTextAscii(yOff, 64, 88, ahBuf, COLOR_MUTED, TL_DATUM, &fonts::Font2);
 
-    // Card 2: Current & Power (y = 112..182)
     _drawCard(yOff, 6, 112, SCRW - 12, 70, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 118, "СТРУМ", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, SCRW - 14, 118, "ПОТУЖНІСТЬ", COLOR_MUTED, TR_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 118, STR_LBL_CURRENT, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, SCRW - 14, 118, STR_LBL_POWER, COLOR_MUTED, TR_DATUM, UI_FONT_SM);
 
     _sprTextAscii(yOff, 14, 134, currBuf,
                   isChg ? COLOR_GREEN : isDsg ? COLOR_YELLOW : COLOR_TEXT,
                   TL_DATUM, &fonts::Font4);
     _sprTextAscii(yOff, SCRW - 14, 138, pwrBuf, COLOR_ACC, TR_DATUM, &fonts::Font2);
-    _sprTextUa(yOff, 14, 165, dvBuf, COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 165, dvBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
-    // Card 3: Temps, MOSFET & Protection (y = 188..252)
     _drawCard(yOff, 6, 188, SCRW - 12, 64, COLOR_CARD, COLOR_BORDER, 8);
     _drawThermometerIcon(yOff, 13, 193, _tempColor(_getMaxTemp(bmsData.temperatures, 3)));
-    _sprTextUa(yOff, 26, 194, t1Str, _tempColor(t1), TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 84, 194, t2Str, _tempColor(t2), TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 144, 194, tMosStr, _tempColor(tMos), TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 26, 194, t1Str, _tempColor(t1), TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 84, 194, t2Str, _tempColor(t2), TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 144, 194, tMosStr, _tempColor(tMos), TL_DATUM, UI_FONT_SM);
 
-    // MOSFET badges
     _drawCard(yOff, 14, 212, 54, 18, chgOn ? COLOR_CARD_HI : COLOR_BG, chgOn ? COLOR_GREEN : COLOR_BORDER, 4);
     _sprTextAscii(yOff, 41, 221, "CHG", chgOn ? COLOR_GREEN : COLOR_OFFLINE, MC_DATUM, &fonts::Font0);
 
@@ -608,15 +774,14 @@ static void _renderNodeDashboard() {
 
     if (ps == 0) {
       _drawCheckIcon(yOff, 14, 236, COLOR_GREEN);
-      _sprTextUa(yOff, 28, 234, "Захист: НОРМА", COLOR_GREEN, TL_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 28, 234, STR_PROT_OK, COLOR_GREEN, TL_DATUM, UI_FONT_SM);
     } else {
       _drawAlertIcon(yOff, 14, 235, COLOR_RED);
       char psBuf[32];
-      snprintf(psBuf, sizeof(psBuf), "ЗАХИСТ: 0x%04X", ps);
-      _sprTextUa(yOff, 28, 234, psBuf, COLOR_RED, TL_DATUM, &segoeuiUkr8);
+      snprintf(psBuf, sizeof(psBuf), STR_PROT_ACTIVE_FMT, ps);
+      _sprTextUi(yOff, 28, 234, psBuf, COLOR_RED, TL_DATUM, UI_FONT_SM);
     }
 
-    // Card 4: Mini cell bars (y = 256..298)
     _drawCard(yOff, 6, 256, SCRW - 12, 42, COLOR_CARD, COLOR_BORDER, 8);
     int16_t numBars = cellCount > 16 ? 16 : cellCount;
     int16_t barW = 10;
@@ -634,12 +799,11 @@ static void _renderNodeDashboard() {
         float pct = _clampVal((cv - (mnV - 0.02f)) / (rng + 0.04f), 0.12f, 1.0f);
         int16_t bh = (int16_t)(22 * pct);
         uint16_t bCol = isBal ? COLOR_YELLOW : _cellDevColor(fabsf(cv - meanV) * 1000.0f);
-        _spr.fillRect(bx, 262 + yOff + (22 - bh), barW, bh, bCol);
+        _spr->fillRect(bx, 262 + yOff + (22 - bh), barW, bh, bCol);
       }
     }
-    _sprTextUa(yOff, 14, 285, "Комірки (відхилення)", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 285, STR_LBL_CELLS_DEV, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
-    // Footer (302..320)
     _sprTextAscii(yOff, 10, 310, chBuf, COLOR_MUTED, ML_DATUM, &fonts::Font0);
     _drawPageDots(yOff, 0, 3, SCRW - 10, 310);
 
@@ -647,7 +811,6 @@ static void _renderNodeDashboard() {
   }
 }
 
-// Page 1: Detailed Cell Voltages Bars (4x4 grid colored by deviation from mean)
 static void _renderNodeCells() {
   uint8_t n = bmsData.cellCount > 0 ? bmsData.cellCount : 16;
   if (n > 24) n = 24;
@@ -667,12 +830,10 @@ static void _renderNodeCells() {
   float deltaMv = (activeCnt > 0 && mxV >= mnV) ? ((mxV - mnV) * 1000.0f) : 0.0f;
   float span = (mxV - mnV) > 0.01f ? (mxV - mnV) : 0.04f;
 
-  char hBuf[24];
-  snprintf(hBuf, sizeof(hBuf), "КОМІРКИ");
   char dBuf[28];
   snprintf(dBuf, sizeof(dBuf), "%dS | dV: %.0f mV", n, deltaMv);
   char avgBuf[24];
-  snprintf(avgBuf, sizeof(avgBuf), "Сер: %.3f V", meanV);
+  snprintf(avgBuf, sizeof(avgBuf), STR_FMT_AVG_V, meanV);
 
   uint8_t shownCells = n > 16 ? 16 : n;
 
@@ -681,7 +842,7 @@ static void _renderNodeCells() {
     _beginSlice();
 
     if (s == 0) {
-      _drawTopBarBase(yOff, hBuf);
+      _drawTopBarBase(yOff, STR_HDR_CELLS);
       _sprTextAscii(yOff, SCRW - 8, 12, dBuf,
                     deltaMv > 50.0f ? COLOR_YELLOW : COLOR_MUTED,
                     MR_DATUM, &fonts::Font2);
@@ -716,16 +877,15 @@ static void _renderNodeCells() {
         _sprTextAscii(yOff, cellX + cellW - 4, cellY + 4, "B", COLOR_YELLOW, TR_DATUM, &fonts::Font0);
       }
 
-      // Deviation bar inside cell card
       int16_t barX = cellX + 5;
       int16_t barY = cellY + 18 + yOff;
       int16_t barW = cellW - 10;
-      _spr.fillRoundRect(barX, barY, barW, 12, 3, COLOR_BG);
+      _spr->fillRoundRect(barX, barY, barW, 12, 3, COLOR_BG);
       if (cv > 0.0f) {
         float pct = _clampVal((cv - (mnV - 0.005f)) / (span + 0.01f), 0.2f, 1.0f);
         int16_t fillW = (int16_t)(barW * pct);
         if (fillW < 4) fillW = 4;
-        _spr.fillRoundRect(barX, barY, fillW, 12, 3, barCol);
+        _spr->fillRoundRect(barX, barY, fillW, 12, 3, barCol);
       }
 
       char vStr[8];
@@ -734,7 +894,7 @@ static void _renderNodeCells() {
     }
 
     if (s == 3) {
-      _sprTextUa(yOff, 10, 310, avgBuf, COLOR_MUTED, ML_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 10, 310, avgBuf, COLOR_MUTED, ML_DATUM, UI_FONT_SM);
       _drawPageDots(yOff, 1, 3, SCRW - 10, 310);
     }
 
@@ -742,14 +902,13 @@ static void _renderNodeCells() {
   }
 }
 
-// Page 2: System Status & Network Node Info
 static void _renderNodeStatus() {
   char wfBuf[48];
   if (wifiConnected) {
     String staIpStr = WiFi.localIP().toString();
     snprintf(wfBuf, sizeof(wfBuf), "STA: %s", safeCStr(staIpStr.c_str(), "0.0.0.0"));
   } else {
-    snprintf(wfBuf, sizeof(wfBuf), "STA: Відключено");
+    snprintf(wfBuf, sizeof(wfBuf), "%s", STR_STA_DISCONNECTED);
   }
 
   String apIpStr = WiFi.softAPIP().toString();
@@ -760,70 +919,70 @@ static void _renderNodeStatus() {
   snprintf(macBuf, sizeof(macBuf), "MAC: %s", BMS_MAC.length() > 0 ? safeCStr(BMS_MAC.c_str(), "--") : "--");
 
   char infBuf[40];
-  snprintf(infBuf, sizeof(infBuf), "Дата: %s", bmsData.productionDate.length() > 0 ? safeCStr(bmsData.productionDate.c_str(), "--") : "--");
+  snprintf(infBuf, sizeof(infBuf), STR_FMT_DATE, bmsData.productionDate.length() > 0 ? safeCStr(bmsData.productionDate.c_str(), "--") : "--");
 
   char rBuf[48];
-  snprintf(rBuf, sizeof(rBuf), "Роль: Вузол #%d (NODE)", nodeId);
+  snprintf(rBuf, sizeof(rBuf), STR_FMT_ROLE_NODE_STATUS, nodeId);
 
   char chBuf[40];
-  snprintf(chBuf, sizeof(chBuf), "Канал: ch%d | TTL: 3", hubChannel);
+  snprintf(chBuf, sizeof(chBuf), STR_FMT_CH_TTL, hubChannel);
 
-  bool hubOk = (lastHubHeartbeat > 0) && (millis() - lastHubHeartbeat <= 45000);
+  bool hubOk = (lastHubHeartbeat > 0) && (millis() - lastHubHeartbeat <= NODE_HUB_LOST_MS);
 
-  char hwBuf[36];
-  snprintf(hwBuf, sizeof(hwBuf), "Heap: %d KB", (int)(ESP.getFreeHeap() / 1024));
+  char hwBuf[44];
+  snprintf(hwBuf, sizeof(hwBuf), "v%s | Heap: %d KB", FW_VERSION, (int)(ESP.getFreeHeap() / 1024));
+
+  char pgBuf[20];
+  snprintf(pgBuf, sizeof(pgBuf), STR_FMT_PAGE_OF_3, 3);
 
   for (uint8_t s = 0; s < 4; s++) {
     int16_t yOff = -(int16_t)(s * SPRITE_H);
     _beginSlice();
 
-    if (s == 0) _drawTopBarBase(yOff, "СТАТУС ВУЗЛА");
+    if (s == 0) _drawTopBarBase(yOff, STR_HDR_NODE_STATUS);
 
-    // Card 1: WiFi (28..92)
     _drawCard(yOff, 6, 28, SCRW - 12, 64, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 34, "WI-FI ЗВ'ЯЗОК", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 52, wfBuf, wifiConnected ? COLOR_GREEN : COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 70, apBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 34, STR_LBL_WIFI_LINK, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 52, wfBuf, wifiConnected ? COLOR_GREEN : COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 70, apBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
-    // Card 2: BLE BMS (98..172)
     _drawCard(yOff, 6, 98, SCRW - 12, 74, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 104, "BLUETOOTH BMS (JBD)", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 104, STR_LBL_BLE_BMS, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
     if (bmsConnected) {
       _drawCheckIcon(yOff, 14, 123, COLOR_GREEN);
-      _sprTextUa(yOff, 28, 121, "ПІДКЛЮЧЕНО", COLOR_GREEN, TL_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 28, 121, STR_STATUS_CONNECTED, COLOR_GREEN, TL_DATUM, UI_FONT_SM);
     } else {
       _drawCrossIcon(yOff, 14, 123, COLOR_RED);
-      _sprTextUa(yOff, 28, 121, "ВІДКЛЮЧЕНО (ПОШУК)", COLOR_RED, TL_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 28, 121, STR_STATUS_DISC_SCAN, COLOR_RED, TL_DATUM, UI_FONT_SM);
     }
-    _sprTextUa(yOff, 14, 139, macBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 155, infBuf, COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 139, macBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 155, infBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
-    // Card 3: Mesh (178..250)
     _drawCard(yOff, 6, 178, SCRW - 12, 72, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 184, "МЕРЕЖА ESP-NOW", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 202, rBuf, COLOR_ACC, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 218, chBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 234,
-               hubOk ? "Хаб: НА ЗВ'ЯЗКУ" : "Хаб: ОЧІКУВАННЯ...",
-               hubOk ? COLOR_GREEN : COLOR_YELLOW, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 184, STR_LBL_ESPNOW_NET, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 202, rBuf, COLOR_ACC, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 218, chBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 234,
+               hubOk ? STR_HUB_ONLINE : STR_HUB_WAITING,
+               hubOk ? COLOR_GREEN : COLOR_YELLOW, TL_DATUM, UI_FONT_SM);
 
-    // Card 4: Hardware (256..298)
     _drawCard(yOff, 6, 256, SCRW - 12, 42, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 261, "ПАМ'ЯТЬ ESP32", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 278, hwBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 261, STR_LBL_ESP_MEM, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 278, hwBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
-    _sprTextUa(yOff, 10, 310, "Сторінка 3/3", COLOR_MUTED, ML_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 10, 310, pgBuf, COLOR_MUTED, ML_DATUM, UI_FONT_SM);
     _drawPageDots(yOff, 2, 3, SCRW - 10, 310);
 
     _pushSlice(s);
   }
 }
+#endif // FW_ROLE_NODE
 
+#if defined(FW_ROLE_HUB)
 // ═══════════════════════════════════════════════════════
-//  2. ROLE_WIFI_HUB — ЦЕНТРАЛЬНИЙ ХАБ МЕРЕЖІ
+//  2. ROLE_WIFI_HUB
 // ═══════════════════════════════════════════════════════
 
-// Page 0: Hub Overview (Zones 0..24, 28..140, 144..270, 274..320)
 static void _renderHubOverview() {
   float totPwr = 0.0f;
   float totCurr = 0.0f;
@@ -849,18 +1008,10 @@ static void _renderHubOverview() {
         totNomAh += (hubNodes[i].capacityTotal > 0 ? hubNodes[i].capacityTotal : 100.0f);
         socSum += hubNodes[i].soc;
 
-        if (hubNodes[i].protectionStatus != 0 && faultId == 0) {
-          faultId = i + 1;
-        }
+        if (hubNodes[i].protectionStatus != 0 && faultId == 0) faultId = i + 1;
         float mt = _getMaxTemp(hubNodes[i].temperatures, hubNodes[i].tempSensorCount);
-        if (mt > 40.0f && mt > hotVal) {
-          hotVal = mt;
-          hotId = i + 1;
-        }
-        if (hubNodes[i].soc <= 20 && hubNodes[i].soc < lowSocVal) {
-          lowSocVal = hubNodes[i].soc;
-          lowSocId = i + 1;
-        }
+        if (mt > 40.0f && mt > hotVal) { hotVal = mt; hotId = i + 1; }
+        if (hubNodes[i].soc <= 20 && hubNodes[i].soc < lowSocVal) { lowSocVal = hubNodes[i].soc; lowSocId = i + 1; }
       } else if (hubNodes[i].hasData) {
         seenOfflineCnt++;
         if (firstOfflineId == 0) firstOfflineId = i + 1;
@@ -876,8 +1027,8 @@ static void _renderHubOverview() {
   }
 
   int8_t flowDir = 0;
-  if (totCurr < -0.15f) flowDir = 1;       // Розряд: АКБ -> Інвертор -> Дім
-  else if (totCurr > 0.15f) flowDir = -1; // Заряд: Дім/Мережа -> Інвертор -> АКБ
+  if (totCurr < -0.15f) flowDir = 1;
+  else if (totCurr > 0.15f) flowDir = -1;
 
   char cntBuf[10];
   snprintf(cntBuf, sizeof(cntBuf), "%d/%d", onlineCnt, MESH_MAX_NODES);
@@ -888,42 +1039,41 @@ static void _renderHubOverview() {
   char etaBuf[36];
   _formatRuntime(totRemAh, totNomAh, totCurr, etaBuf, sizeof(etaBuf));
 
-  // Highest-priority alert banner
   uint16_t warnCol = COLOR_GREEN;
   uint16_t warnBorder = COLOR_BORDER;
-  uint8_t warnType = 0; // 0=ok, 1=alert, 2=offline/warn
-  char warnBuf[44];
+  uint8_t warnType = 0;
+  char warnBuf[48];
   if (faultId > 0) {
     warnCol = COLOR_RED;
     warnBorder = COLOR_RED;
     warnType = 1;
-    snprintf(warnBuf, sizeof(warnBuf), "Аварія захисту на #%d", faultId);
+    snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_FAULT, faultId);
   } else if (onlineCnt == 0) {
     warnCol = COLOR_YELLOW;
     warnBorder = COLOR_BORDER;
     warnType = 2;
-    snprintf(warnBuf, sizeof(warnBuf), "Очікування батарей (0/%d)", MESH_MAX_NODES);
+    snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_WAIT, MESH_MAX_NODES);
   } else if (seenOfflineCnt > 0) {
     warnCol = COLOR_YELLOW;
     warnBorder = COLOR_YELLOW;
     warnType = 2;
     if (seenOfflineCnt == 1) {
-      snprintf(warnBuf, sizeof(warnBuf), "Втрачено зв'язок: #%d", firstOfflineId);
+      snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_LOST_ONE, firstOfflineId);
     } else {
-      snprintf(warnBuf, sizeof(warnBuf), "Офлайн батарей: %d", seenOfflineCnt);
+      snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_OFFLINE_MANY, seenOfflineCnt);
     }
   } else if (hotId > 0) {
     warnCol = COLOR_YELLOW;
     warnBorder = COLOR_YELLOW;
     warnType = 2;
-    snprintf(warnBuf, sizeof(warnBuf), "Нагрів #%d: %.0f°C", hotId, hotVal);
+    snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_HOT, hotId, hotVal);
   } else if (lowSocId > 0) {
     warnCol = COLOR_YELLOW;
     warnBorder = COLOR_YELLOW;
     warnType = 2;
-    snprintf(warnBuf, sizeof(warnBuf), "Низький заряд #%d: %d%%", lowSocId, lowSocVal);
+    snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_LOW_SOC, lowSocId, lowSocVal);
   } else {
-    snprintf(warnBuf, sizeof(warnBuf), "Усе гаразд");
+    snprintf(warnBuf, sizeof(warnBuf), "%s", STR_WARN_ALL_OK);
   }
 
   char chBuf[20];
@@ -933,51 +1083,34 @@ static void _renderHubOverview() {
     int16_t yOff = -(int16_t)(s * SPRITE_H);
     _beginSlice();
 
-    // ─── Zone 1 (0..24 px): Top Bar ───────────────────
     if (s == 0) {
       _drawTopBarBase(yOff, "JBD BMS");
-      // Wi-Fi dot + W
-      _spr.fillCircle(122, 12, 3, wifiConnected ? COLOR_GREEN : COLOR_OFFLINE);
+      _spr->fillCircle(122, 12, 3, wifiConnected ? COLOR_GREEN : COLOR_OFFLINE);
       _sprTextAscii(yOff, 127, 12, "W", wifiConnected ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
-      // MQTT dot + M
       uint16_t mqCol = mqttConnected ? COLOR_GREEN : mqttEnabled ? COLOR_YELLOW : COLOR_OFFLINE;
-      _spr.fillCircle(144, 12, 3, mqCol);
+      _spr->fillCircle(144, 12, 3, mqCol);
       _sprTextAscii(yOff, 149, 12, "M", mqttConnected ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
-      // ESP-NOW dot + E
-      _spr.fillCircle(166, 12, 3, meshInitialized ? COLOR_GREEN : COLOR_OFFLINE);
+      _spr->fillCircle(166, 12, 3, meshInitialized ? COLOR_GREEN : COLOR_OFFLINE);
       _sprTextAscii(yOff, 171, 12, "E", meshInitialized ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
-      // Online nodes counter "9/10"
       _sprTextAscii(yOff, SCRW - 6, 12, cntBuf,
                     onlineCnt > 0 ? COLOR_GREEN : COLOR_MUTED, MR_DATUM, &fonts::Font2);
     }
 
-    // ─── Zone 2 (28..140 px): Energy Flow + Power + ETA ─
     _drawCard(yOff, 6, 28, SCRW - 12, 112, COLOR_CARD, COLOR_BORDER, 8);
-
-    // Left: Fleet Battery
     uint16_t fBatCol = (onlineCnt == 0) ? COLOR_OFFLINE : (faultId > 0 ? COLOR_RED : _socColor(fleetSoc));
     _drawBattery(yOff, 14, 38, 34, 46, fleetSoc, fBatCol, fBatCol, false, onlineCnt == 0, faultId > 0, false);
 
-    // Arrow 1: Battery <-> Inverter
     _drawArrow(yOff, 52, 79, 61, flowDir, flowDir != 0 ? COLOR_ACC : COLOR_OFFLINE);
-
-    // Center: Inverter (dashed violet border)
     _drawDashedRect(yOff, 82, 40, 76, 42, COLOR_BG, COLOR_VIOLET);
     _sprTextAscii(yOff, 120, 54, "Anenji 6.2", COLOR_TEXT, MC_DATUM, &fonts::Font0);
-    _sprTextUa(yOff, 120, 69, "Інвертор", COLOR_VIOLET, MC_DATUM, &segoeuiUkr8);
-
-    // Arrow 2: Inverter <-> House
+    _sprTextUi(yOff, 120, 69, STR_LBL_INVERTER, COLOR_VIOLET, MC_DATUM, UI_FONT_SM);
     _drawArrow(yOff, 161, 187, 61, flowDir, flowDir != 0 ? COLOR_ACC : COLOR_OFFLINE);
-
-    // Right: House Icon
     _drawHouseIcon(yOff, 190, 41, 34, 40, COLOR_TEXT, flowDir != 0 ? COLOR_ACC : COLOR_OFFLINE);
 
-    // Big Power in Font4 + Runtime ETA
     uint16_t pwrCol = (flowDir > 0) ? COLOR_ACC : (flowDir < 0) ? COLOR_GREEN : COLOR_MUTED;
     _sprTextAscii(yOff, SCRW / 2, 102, pwrBuf, pwrCol, MC_DATUM, &fonts::Font4);
-    _sprTextUa(yOff, SCRW / 2, 127, etaBuf, COLOR_MUTED, MC_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, SCRW / 2, 127, etaBuf, COLOR_MUTED, MC_DATUM, UI_FONT_SM);
 
-    // ─── Zone 3 (144..270 px): 5x2 Battery Bank ────────
     for (uint8_t i = 0; i < MESH_MAX_NODES; i++) {
       uint8_t row = i / 5;
       uint8_t col = i % 5;
@@ -1005,18 +1138,12 @@ static void _renderHubOverview() {
                    sel, !onl, flt, false, idTag);
     }
 
-    // ─── Zone 4 (274..320 px): Warning Strip & Page Dots
     _drawCard(yOff, 6, 274, SCRW - 12, 26, COLOR_CARD, warnBorder, 6);
-    if (warnType == 0) {
-      _drawCheckIcon(yOff, 14, 282, COLOR_GREEN);
-    } else if (warnType == 1) {
-      _drawAlertIcon(yOff, 14, 281, COLOR_RED);
-    } else {
-      _drawAlertIcon(yOff, 14, 281, COLOR_YELLOW);
-    }
-    _sprTextUa(yOff, 29, 287, warnBuf, warnCol, ML_DATUM, &segoeuiUkr8);
+    if (warnType == 0) _drawCheckIcon(yOff, 14, 282, COLOR_GREEN);
+    else if (warnType == 1) _drawAlertIcon(yOff, 14, 281, COLOR_RED);
+    else _drawAlertIcon(yOff, 14, 281, COLOR_YELLOW);
+    _sprTextUi(yOff, 29, 287, warnBuf, warnCol, ML_DATUM, UI_FONT_SM);
 
-    // Bottom footer with drawn page dots
     _sprTextAscii(yOff, 10, 310, chBuf, COLOR_MUTED, ML_DATUM, &fonts::Font0);
     _drawPageDots(yOff, 0, 3, SCRW - 10, 310);
 
@@ -1024,7 +1151,6 @@ static void _renderHubOverview() {
   }
 }
 
-// Page 1: Hub Selected Node Detail
 static void _renderHubNodeDetail() {
   if (selectedHubNode < 1 || selectedHubNode > MESH_MAX_NODES) selectedHubNode = 1;
   uint8_t nIdx = selectedHubNode - 1;
@@ -1032,7 +1158,7 @@ static void _renderHubNodeDetail() {
   bool onl = (st != nullptr) && isHubNodeOnline(nIdx);
 
   char hdrBuf[28];
-  snprintf(hdrBuf, sizeof(hdrBuf), "БАТАРЕЯ #%d", selectedHubNode);
+  snprintf(hdrBuf, sizeof(hdrBuf), STR_HDR_BATTERY_FMT, selectedHubNode);
 
   uint8_t soc = (onl && st) ? st->soc : 0;
   float volt = (onl && st) ? st->totalVoltage : 0.0f;
@@ -1060,12 +1186,19 @@ static void _renderHubNodeDetail() {
   char vBuf[14], iBuf[14], tBuf[14], cBuf[28], pBuf[24], ahBuf[32];
   snprintf(vBuf, sizeof(vBuf), "%.2f V", volt);
   snprintf(iBuf, sizeof(iBuf), "%+.1f A", curr);
+#if defined(FW_LANG_EN)
+  snprintf(tBuf, sizeof(tBuf), "%.0f C", maxT);
+#else
   snprintf(tBuf, sizeof(tBuf), "%.0f°C", maxT);
+#endif
   snprintf(cBuf, sizeof(cBuf), "%.2f - %.2f V", mnC, mxC);
   _formatWatts(pwr, pBuf, sizeof(pBuf));
   snprintf(ahBuf, sizeof(ahBuf), "%.1f / %.0f Ah",
            (onl && st) ? st->capacityRemaining : 0.0f,
            (onl && st) ? st->capacityTotal : 0.0f);
+
+  char pgBuf[20];
+  snprintf(pgBuf, sizeof(pgBuf), STR_FMT_PAGE_OF_3, 2);
 
   for (uint8_t s = 0; s < 4; s++) {
     int16_t yOff = -(int16_t)(s * SPRITE_H);
@@ -1073,87 +1206,81 @@ static void _renderHubNodeDetail() {
 
     if (s == 0) {
       _drawTopBarBase(yOff, hdrBuf);
-      _spr.fillCircle(SCRW - 64, 12, 3, onl ? COLOR_GREEN : COLOR_RED);
-      _sprTextUa(yOff, SCRW - 8, 12, onl ? "ОНЛАЙН" : "ОФЛАЙН",
-                 onl ? COLOR_GREEN : COLOR_RED, MR_DATUM, &segoeuiUkr8);
+      _spr->fillCircle(SCRW - 64, 12, 3, onl ? COLOR_GREEN : COLOR_RED);
+      _sprTextUi(yOff, SCRW - 8, 12, onl ? STR_STATUS_ONLINE : STR_STATUS_OFFLINE,
+                 onl ? COLOR_GREEN : COLOR_RED, MR_DATUM, UI_FONT_SM);
     }
 
-    // Card 1: Big Battery on left + V, A, Max Temp, Min/Max cells on right (y = 28..146)
     _drawCard(yOff, 6, 28, SCRW - 12, 118, COLOR_CARD, COLOR_BORDER, 8);
-
     uint16_t batCol = !onl ? COLOR_OFFLINE : (ps != 0 ? COLOR_RED : _socColor(soc));
     _drawBattery(yOff, 16, 40, 52, 94, soc, batCol, batCol, false, !onl, ps != 0, true);
 
     if (onl && st) {
       const char* nLabel = (st->name[0] != '\0') ? st->name : "Node";
-      _sprTextUa(yOff, 80, 36, nLabel, COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 80, 36, nLabel, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
       _sprTextAscii(yOff, 80, 54, vBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
       _sprTextAscii(yOff, 80, 82, iBuf,
                     curr > 0.15f ? COLOR_GREEN : curr < -0.15f ? COLOR_YELLOW : COLOR_TEXT,
                     TL_DATUM, &fonts::Font4);
 
       _drawThermometerIcon(yOff, 80, 110, _tempColor(maxT));
-      _sprTextUa(yOff, 94, 110, tBuf, _tempColor(maxT), TL_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 94, 110, tBuf, _tempColor(maxT), TL_DATUM, UI_FONT_SM);
       _sprTextAscii(yOff, 142, 111, pBuf, COLOR_ACC, TL_DATUM, &fonts::Font2);
       _sprTextAscii(yOff, 80, 129, cBuf, COLOR_MUTED, TL_DATUM, &fonts::Font2);
     } else {
-      _sprTextUa(yOff, 152, 78, "Немає даних", COLOR_MUTED, MC_DATUM, &segoeuiUkr8);
-      _sprTextUa(yOff, 152, 98, "Вузол офлайн", COLOR_OFFLINE, MC_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 152, 78, STR_NO_DATA, COLOR_MUTED, MC_DATUM, UI_FONT_SM);
+      _sprTextUi(yOff, 152, 98, STR_NODE_OFFLINE, COLOR_OFFLINE, MC_DATUM, UI_FONT_SM);
     }
 
-    // Card 2: Capacity & Charge/Discharge MOSFETs (y = 152..234)
     _drawCard(yOff, 6, 152, SCRW - 12, 82, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 158, "ЄМНІСТЬ ТА КЛЮЧІ MOSFET", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 158, STR_LBL_CAP_MOSFET, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
     _sprTextAscii(yOff, 14, 176, ahBuf, COLOR_TEXT, TL_DATUM, &fonts::Font2);
     if (onl && st) {
       char cycBuf[24];
-      snprintf(cycBuf, sizeof(cycBuf), "Цикли: %d", st->cycleCount);
-      _sprTextUa(yOff, SCRW - 14, 176, cycBuf, COLOR_MUTED, TR_DATUM, &segoeuiUkr8);
+      snprintf(cycBuf, sizeof(cycBuf), STR_FMT_CYCLES, st->cycleCount);
+      _sprTextUi(yOff, SCRW - 14, 176, cycBuf, COLOR_MUTED, TR_DATUM, UI_FONT_SM);
     }
 
-    // MOSFET CHG & DSG colored tiles
     _drawCard(yOff, 14, 198, 102, 28, chgOn ? COLOR_CARD_HI : COLOR_BG, chgOn ? COLOR_GREEN : COLOR_BORDER, 6);
     if (chgOn) _drawCheckIcon(yOff, 21, 207, COLOR_GREEN);
     else _drawCrossIcon(yOff, 21, 207, COLOR_OFFLINE);
-    _sprTextUa(yOff, 35, 212, chgOn ? "CHG ВКЛ" : "CHG ВИМК",
-               chgOn ? COLOR_GREEN : COLOR_MUTED, ML_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 35, 212, chgOn ? STR_CHG_ON : STR_CHG_OFF,
+               chgOn ? COLOR_GREEN : COLOR_MUTED, ML_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 124, 198, 102, 28, dsgOn ? COLOR_CARD_HI : COLOR_BG, dsgOn ? COLOR_GREEN : COLOR_BORDER, 6);
     if (dsgOn) _drawCheckIcon(yOff, 131, 207, COLOR_GREEN);
     else _drawCrossIcon(yOff, 131, 207, COLOR_OFFLINE);
-    _sprTextUa(yOff, 145, 212, dsgOn ? "DSG ВКЛ" : "DSG ВИМК",
-               dsgOn ? COLOR_GREEN : COLOR_MUTED, ML_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 145, 212, dsgOn ? STR_DSG_ON : STR_DSG_OFF,
+               dsgOn ? COLOR_GREEN : COLOR_MUTED, ML_DATUM, UI_FONT_SM);
 
-    // Card 3: Protection & Hint (y = 240..298)
     _drawCard(yOff, 6, 240, SCRW - 12, 58, COLOR_CARD, ps != 0 ? COLOR_RED : COLOR_BORDER, 8);
     if (!onl) {
-      _sprTextUa(yOff, 14, 250, "Очікування телеметрії", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 14, 250, STR_WAIT_TELEMETRY, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
     } else if (ps == 0) {
       _drawCheckIcon(yOff, 14, 250, COLOR_GREEN);
-      _sprTextUa(yOff, 28, 248, "Стан захисту: НОРМА", COLOR_GREEN, TL_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 28, 248, STR_PROT_STATUS_OK, COLOR_GREEN, TL_DATUM, UI_FONT_SM);
     } else {
       _drawAlertIcon(yOff, 14, 249, COLOR_RED);
       char psBuf[32];
-      snprintf(psBuf, sizeof(psBuf), "ЗАХИСТ: 0x%04X", ps);
-      _sprTextUa(yOff, 28, 248, psBuf, COLOR_RED, TL_DATUM, &segoeuiUkr8);
+      snprintf(psBuf, sizeof(psBuf), STR_PROT_ACTIVE_FMT, ps);
+      _sprTextUi(yOff, 28, 248, psBuf, COLOR_RED, TL_DATUM, UI_FONT_SM);
     }
-    _sprTextUa(yOff, 14, 274, "BOOT: наступна батарея", COLOR_ACC, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 274, STR_HINT_BOOT_NEXT, COLOR_ACC, TL_DATUM, UI_FONT_SM);
 
-    _sprTextUa(yOff, 10, 310, "Сторінка 2/3", COLOR_MUTED, ML_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 10, 310, pgBuf, COLOR_MUTED, ML_DATUM, UI_FONT_SM);
     _drawPageDots(yOff, 1, 3, SCRW - 10, 310);
 
     _pushSlice(s);
   }
 }
 
-// Page 2: Hub System Status & MQTT Cloud
 static void _renderHubStatus() {
   char wBuf[48];
   if (wifiConnected) {
     String staIpStr = WiFi.localIP().toString();
     snprintf(wBuf, sizeof(wBuf), "IP: %s (%d dBm)", safeCStr(staIpStr.c_str(), "0.0.0.0"), WiFi.RSSI());
   } else {
-    snprintf(wBuf, sizeof(wBuf), "IP: Немає підключення");
+    snprintf(wBuf, sizeof(wBuf), "%s", STR_IP_NOT_CONNECTED);
   }
 
   String apIpStr = WiFi.softAPIP().toString();
@@ -1161,85 +1288,86 @@ static void _renderHubStatus() {
   snprintf(apBuf, sizeof(apBuf), "AP: %s (ch%d)", safeCStr(apIpStr.c_str(), "192.168.4.1"), hubChannel);
 
   char srvBuf[44];
-  String srv = mqttHost.length() > 0 ? mqttHost : String("(не вказано)");
+  String srv = mqttHost.length() > 0 ? mqttHost : String(STR_NOT_SET);
   if (srv.length() > 21) srv = srv.substring(0, 18) + "...";
-  snprintf(srvBuf, sizeof(srvBuf), "Host: %s", safeCStr(srv.c_str(), "(не вказано)"));
+  snprintf(srvBuf, sizeof(srvBuf), "Host: %s", safeCStr(srv.c_str(), STR_NOT_SET));
 
   char devBuf[44];
   String pref = mqttPrefix.length() > 0 ? mqttPrefix : String("(auto)");
   if (pref.length() > 18) pref = pref.substring(0, 15) + "...";
-  snprintf(devBuf, sizeof(devBuf), "Префікс: %s", safeCStr(pref.c_str(), "(auto)"));
+  snprintf(devBuf, sizeof(devBuf), STR_FMT_PREFIX, safeCStr(pref.c_str(), "(auto)"));
 
   uint8_t onl = 0;
   if (hubNodes != nullptr) {
     for (uint8_t i = 0; i < MESH_MAX_NODES; i++) if (isHubNodeOnline(i)) onl++;
   }
   char mBuf[40];
-  snprintf(mBuf, sizeof(mBuf), "Батарей онлайн: %d з %d", onl, MESH_MAX_NODES);
+  snprintf(mBuf, sizeof(mBuf), STR_FMT_BATS_ONLINE, onl, MESH_MAX_NODES);
 
   char psBuf[40];
-  snprintf(psBuf, sizeof(psBuf), "PSRAM вільна: %d KB", (int)(ESP.getFreePsram() / 1024));
+  snprintf(psBuf, sizeof(psBuf), STR_FMT_PSRAM_FREE, (int)(ESP.getFreePsram() / 1024));
 
   char hstBuf[44];
-  snprintf(hstBuf, sizeof(hstBuf), "Історія: %d точок (6 год)", HUB_HISTORY_CAP);
+  snprintf(hstBuf, sizeof(hstBuf), STR_FMT_HISTORY_PTS, HUB_HISTORY_CAP);
 
-  char hpBuf[36];
-  snprintf(hpBuf, sizeof(hpBuf), "ESP32-S3 | Heap: %d KB", (int)(ESP.getFreeHeap() / 1024));
+  char hpBuf[44];
+  snprintf(hpBuf, sizeof(hpBuf), "S3 v%s | Heap: %dK", FW_VERSION, (int)(ESP.getFreeHeap() / 1024));
+
+  char pgBuf[20];
+  snprintf(pgBuf, sizeof(pgBuf), STR_FMT_PAGE_OF_3, 3);
 
   for (uint8_t s = 0; s < 4; s++) {
     int16_t yOff = -(int16_t)(s * SPRITE_H);
     _beginSlice();
 
-    if (s == 0) _drawTopBarBase(yOff, "СТАН ХАБА");
+    if (s == 0) _drawTopBarBase(yOff, STR_HDR_HUB_STATUS);
 
-    // Card 1: WiFi (28..94)
     _drawCard(yOff, 6, 28, SCRW - 12, 66, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 34, "WI-FI ПІДКЛЮЧЕННЯ", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 52, wBuf, wifiConnected ? COLOR_GREEN : COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 70, apBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 34, STR_LBL_WIFI_CONN, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 52, wBuf, wifiConnected ? COLOR_GREEN : COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 70, apBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
-    // Card 2: MQTT (100..174)
     _drawCard(yOff, 6, 100, SCRW - 12, 74, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 106, "ХМАРА MQTT (TLS 8883)", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 106, STR_LBL_MQTT_CLOUD, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
     if (mqttConnected) {
       _drawCheckIcon(yOff, 14, 125, COLOR_GREEN);
-      _sprTextUa(yOff, 28, 123, "ПІДКЛЮЧЕНО", COLOR_GREEN, TL_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 28, 123, STR_STATUS_CONNECTED, COLOR_GREEN, TL_DATUM, UI_FONT_SM);
     } else if (mqttEnabled) {
-      _spr.fillCircle(18, 129 + yOff, 3, COLOR_YELLOW);
-      _sprTextUa(yOff, 28, 123, "З'ЄДНАННЯ...", COLOR_YELLOW, TL_DATUM, &segoeuiUkr8);
+      _spr->fillCircle(18, 129 + yOff, 3, COLOR_YELLOW);
+      _sprTextUi(yOff, 28, 123, STR_MQTT_CONNECTING, COLOR_YELLOW, TL_DATUM, UI_FONT_SM);
     } else {
       _drawCrossIcon(yOff, 14, 125, COLOR_OFFLINE);
-      _sprTextUa(yOff, 28, 123, "ВИМКНЕНО", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 28, 123, STR_STATUS_DISABLED, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
     }
-    _sprTextUa(yOff, 14, 141, srvBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 157, devBuf, COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 141, srvBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 157, devBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
-    // Card 3: Mesh & PSRAM (180..252)
     _drawCard(yOff, 6, 180, SCRW - 12, 72, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 186, "ESP-NOW ТА PSRAM", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 204, mBuf, COLOR_ACC, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 220, psBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 236, hstBuf, COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 186, STR_LBL_ESPNOW_PSRAM, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 204, mBuf, COLOR_ACC, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 220, psBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 236, hstBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
-    // Card 4: MCU (258..298)
     _drawCard(yOff, 6, 258, SCRW - 12, 40, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 263, "МІКРОКОНТРОЛЕР", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 279, hpBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 263, STR_LBL_MCU, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 279, hpBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
-    _sprTextUa(yOff, 10, 310, "Сторінка 3/3", COLOR_MUTED, ML_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 10, 310, pgBuf, COLOR_MUTED, ML_DATUM, UI_FONT_SM);
     _drawPageDots(yOff, 2, 3, SCRW - 10, 310);
 
     _pushSlice(s);
   }
 }
+#endif // FW_ROLE_HUB
 
+#if defined(FW_ROLE_REPEATER)
 // ═══════════════════════════════════════════════════════
-//  3. ROLE_REPEATER — РЕТРАНСЛЯТОР ESP-NOW
+//  3. ROLE_REPEATER
 // ═══════════════════════════════════════════════════════
 
 static void _renderRepeaterScreen() {
   char chBuf[32];
-  snprintf(chBuf, sizeof(chBuf), "Канал ESP-NOW: ch%d", hubChannel);
+  snprintf(chBuf, sizeof(chBuf), STR_FMT_ESPNOW_CH, hubChannel);
 
   String apIpStr = WiFi.softAPIP().toString();
   char apBuf[32];
@@ -1249,78 +1377,84 @@ static void _renderRepeaterScreen() {
   snprintf(relBuf, sizeof(relBuf), "%u", repeaterRelayedCount);
 
   char dedupBuf[40];
-  snprintf(dedupBuf, sizeof(dedupBuf), "Фільтр дублів (48): %u", repeaterDedupCount);
+  snprintf(dedupBuf, sizeof(dedupBuf), STR_FMT_DEDUP_FILTER, repeaterDedupCount);
 
-  char hBuf[32];
-  snprintf(hBuf, sizeof(hBuf), "Heap: %d KB", (int)(ESP.getFreeHeap() / 1024));
+  char hBuf[40];
+  snprintf(hBuf, sizeof(hBuf), "v%s | Heap: %d KB", FW_VERSION, (int)(ESP.getFreeHeap() / 1024));
 
   for (uint8_t s = 0; s < 4; s++) {
     int16_t yOff = -(int16_t)(s * SPRITE_H);
     _beginSlice();
 
-    if (s == 0) _drawTopBarBase(yOff, "JBD РЕПІТЕР");
+    if (s == 0) _drawTopBarBase(yOff, STR_HDR_REPEATER);
 
     _drawCard(yOff, 6, 28, SCRW - 12, 64, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 34, "РЕЖИМ РЕТРАНСЛЯТОРА", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 52, chBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 70, apBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 34, STR_LBL_REPEATER_MODE, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 52, chBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 70, apBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 98, SCRW - 12, 74, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 104, "СТАТИСТИКА РЕТРАНСЛЯЦІЇ", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 104, STR_LBL_RELAY_STATS, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
     _sprTextAscii(yOff, 14, 124, relBuf, COLOR_ACC, TL_DATUM, &fonts::Font4);
-    _sprTextUa(yOff, 14, 154, dedupBuf, COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 154, dedupBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 178, SCRW - 12, 72, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 184, "ЕНЕРГОЗБЕРЕЖЕННЯ", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 184, STR_LBL_POWER_SAVE, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
     if (webServerActive) {
       _drawCheckIcon(yOff, 14, 205, COLOR_GREEN);
-      _sprTextUa(yOff, 28, 203, "ВЕБ-СЕРВІС АКТИВНИЙ", COLOR_GREEN, TL_DATUM, &segoeuiUkr8);
+      _sprTextUi(yOff, 28, 203, STR_WEB_ACTIVE, COLOR_GREEN, TL_DATUM, UI_FONT_SM);
     } else {
-      _spr.fillCircle(18, 209 + yOff, 3, COLOR_YELLOW);
-      _sprTextUa(yOff, 28, 203, "СОН (АКТИВНИЙ РЕПІТЕР)", COLOR_YELLOW, TL_DATUM, &segoeuiUkr8);
+      _spr->fillCircle(18, 209 + yOff, 3, COLOR_YELLOW);
+      _sprTextUi(yOff, 28, 203, STR_SLEEP_REPEATER, COLOR_YELLOW, TL_DATUM, UI_FONT_SM);
     }
-    _sprTextUa(yOff, 14, 231, "Кнопка BOOT: розбудити веб", COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 231, STR_HINT_BOOT_WAKE, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 256, SCRW - 12, 42, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUa(yOff, 14, 261, "СИСТЕМА", COLOR_MUTED, TL_DATUM, &segoeuiUkr8);
-    _sprTextUa(yOff, 14, 278, hBuf, COLOR_TEXT, TL_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, 14, 261, STR_LBL_SYSTEM, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 278, hBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
-    _sprTextUa(yOff, SCRW - 10, 310, "Репітер", COLOR_ACC, MR_DATUM, &segoeuiUkr8);
+    _sprTextUi(yOff, SCRW - 10, 310, STR_TAG_REPEATER, COLOR_ACC, MR_DATUM, UI_FONT_SM);
 
     _pushSlice(s);
   }
 }
+#endif // FW_ROLE_REPEATER
 
 // ─── Boot Splash ──────────────────────────────────────
 static void _splash() {
-  _tft.fillScreen(COLOR_BG);
+  if (!_tft) return;
+  _tft->fillScreen(COLOR_BG);
 
-  _tft.setFont(&fonts::Font4);
-  _tft.setTextColor(COLOR_ACC);
-  _tft.setTextDatum(MC_DATUM);
-  _tft.drawString("JBD SMART BMS", SCRW / 2, SCRH / 2 - 48);
+  _tft->setFont(&fonts::Font4);
+  _tft->setTextColor(COLOR_ACC);
+  _tft->setTextDatum(MC_DATUM);
+  _tft->drawString("JBD SMART BMS", SCRW / 2, SCRH / 2 - 48);
 
-  _drawTextUa(_tft, &segoeuiUkr8, SCRW / 2, SCRH / 2 - 16,
-              "ESP-NOW Mesh та Хмара", COLOR_MUTED, MC_DATUM);
+  _drawTextUi(*_tft, UI_FONT_SM, SCRW / 2, SCRH / 2 - 16,
+              STR_SPLASH_SUBTITLE, COLOR_MUTED, MC_DATUM);
 
-  const char* rStr = (deviceRole == ROLE_WIFI_HUB) ? "РОЛЬ: WI-FI ХАБ" :
-                     (deviceRole == ROLE_REPEATER) ? "РОЛЬ: РЕПІТЕР" :
-                                                     "РОЛЬ: ВУЗОЛ";
-  _drawTextUa(_tft, &segoeuibUkr12, SCRW / 2, SCRH / 2 + 14,
+#if defined(FW_ROLE_HUB)
+  const char* rStr = STR_SPLASH_ROLE_HUB;
+#elif defined(FW_ROLE_REPEATER)
+  const char* rStr = STR_SPLASH_ROLE_REPEATER;
+#else
+  const char* rStr = STR_SPLASH_ROLE_NODE;
+#endif
+  _drawTextUi(*_tft, UI_FONT_MD, SCRW / 2, SCRH / 2 + 14,
               rStr, COLOR_TEXT, MC_DATUM);
 
   int16_t bx = 30, by = SCRH / 2 + 40, bw = SCRW - 60;
-  _tft.fillRoundRect(bx, by, bw, 8, 4, COLOR_CARD);
-  _tft.drawRoundRect(bx, by, bw, 8, 4, COLOR_BORDER);
+  _tft->fillRoundRect(bx, by, bw, 8, 4, COLOR_CARD);
+  _tft->drawRoundRect(bx, by, bw, 8, 4, COLOR_BORDER);
   for (uint8_t p = 0; p <= 100; p += 5) {
     int16_t fw = (int16_t)((bw - 2) * (p / 100.0f));
-    if (fw > 0) _tft.fillRoundRect(bx + 1, by + 1, fw, 6, 3, COLOR_ACC);
+    if (fw > 0) _tft->fillRoundRect(bx + 1, by + 1, fw, 6, 3, COLOR_ACC);
     delay(15);
     yield();
   }
 
-  _drawTextUa(_tft, &segoeuiUkr8, SCRW / 2, SCRH / 2 + 68,
-              "Систему ініціалізовано!", COLOR_GREEN, MC_DATUM);
+  _drawTextUi(*_tft, UI_FONT_SM, SCRW / 2, SCRH / 2 + 68,
+              STR_SPLASH_READY, COLOR_GREEN, MC_DATUM);
   delay(350);
 }
 
@@ -1329,30 +1463,85 @@ static void _splash() {
 // ═══════════════════════════════════════════════════════
 
 inline bool initDisplay() {
-  Serial.println("[Display] initDisplay() LovyanGFX + ST7789 240x320");
-
-  _tft.init();
-  _tft.setRotation(0); // Портретна орієнтація, роз'єм USB знизу
-  _tft.setAttribute(lgfx::attribute::utf8_switch, false);
-  _tft.fillScreen(COLOR_BG);
-
-  // Створення 80px DMA спрайту для усунення мерехтіння
-  _spr.setColorDepth(16);
-  if (_spr.createSprite(SCRW, SPRITE_H)) {
-    _sprOk = true;
-    _spr.setAttribute(lgfx::attribute::utf8_switch, false);
-    Serial.println("[Display] 80px LGFX_Sprite allocated successfully (38.4 KB)");
-  } else {
-    _sprOk = false;
-    Serial.println("[Display] Warning: Sprite allocation failed, rendering direct");
+  if (!displayConfig.enabled) {
+    displayDetected = false;
+    displayActive = false;
+    _inited = false;
+    Serial.println("[Display] Disabled in NVS (display_enabled=false) - skipping LovyanGFX & sprite alloc");
+    return false;
   }
 
-  _tft.setBrightness(_brt);
+  // Safe mode protection: increment boot_fail before touching SPI
+  uint8_t nextFail = displayConfig.bootFail + 1;
+  displayConfig.bootFail = nextFail;
+  {
+    Preferences p;
+    if (p.begin("disp_cfg", false)) {
+      p.putUChar("boot_fail", nextFail);
+      p.end();
+    }
+  }
+  if (nextFail >= 3) {
+    Serial.println("[Display] Safe mode: boot_fail >= 3, disabling display and booting headless");
+    displayConfig.enabled = false;
+    displayConfig.bootFail = 0;
+    displayConfig.safeWarn = true;
+    displaySafeDisabled = true;
+    Preferences p;
+    if (p.begin("disp_cfg", false)) {
+      p.putBool("enabled", false);
+      p.putUChar("boot_fail", 0);
+      p.putBool("safe_warn", true);
+      p.end();
+    }
+    displayDetected = false;
+    displayActive = false;
+    return false;
+  }
+
+  String pinErr;
+  if (!validateDisplayPins(displayConfig, pinErr)) {
+    Serial.printf("[Display] Invalid pin config (%s) - aborting init\n", pinErr.c_str());
+    displayDetected = false;
+    displayActive = false;
+    return false;
+  }
+
+  Serial.println("[Display] Allocating LovyanGFX + ST7789 240x320");
+  _tft = new LGFX(displayConfig);
+  if (!_tft) {
+    Serial.println("[Display] ERROR: LGFX allocation failed");
+    return false;
+  }
+  _spr = new LGFX_Sprite(_tft);
+
+  _tft->init();
+  _tft->setRotation(displayConfig.rot & 0x03);
+#if !defined(FW_LANG_EN)
+  _tft->setAttribute(lgfx::attribute::utf8_switch, false);
+#endif
+  _tft->fillScreen(COLOR_BG);
+
+  if (_spr) {
+    _spr->setColorDepth(16);
+    if (_spr->createSprite(SCRW, SPRITE_H)) {
+      _sprOk = true;
+#if !defined(FW_LANG_EN)
+      _spr->setAttribute(lgfx::attribute::utf8_switch, false);
+#endif
+      Serial.println("[Display] 80px LGFX_Sprite allocated (38.4 KB)");
+    } else {
+      _sprOk = false;
+      Serial.println("[Display] Warning: Sprite allocation failed");
+    }
+  }
+
+  _tft->setBrightness(_brt);
   displayDetected = true;
   displayActive   = true;
 
   _splash();
-  _tft.fillScreen(COLOR_BG);
+  _tft->fillScreen(COLOR_BG);
 
   _pgTimer  = millis();
   _drawTimer = 0;
@@ -1363,51 +1552,52 @@ inline bool initDisplay() {
 }
 
 inline void handleDisplay() {
-  if (!_inited || !displayDetected || !displayActive || !_sprOk) return;
+  if (!_inited || !displayDetected || !displayActive || !_sprOk || !_tft || !_spr) return;
 
   uint32_t now = millis();
 
-  // Авто-ротація сторінок
-  if (deviceRole != ROLE_REPEATER && (now - _pgTimer >= _PG_MS)) {
+#if !defined(FW_ROLE_REPEATER)
+  if (now - _pgTimer >= _PG_MS) {
     _pg = (_pg + 1) % _PG_CNT;
     _pgTimer = now;
     _drawTimer = 0;
   }
+#endif
 
-  // Обмеження частоти перемальовування
   if (now - _drawTimer < _DRAW_MS) return;
   _drawTimer = now;
 
-  // Вибір рендеру відповідно до ролі пристрою
-  if (deviceRole == ROLE_WIFI_HUB) {
-    switch (_pg) {
-      case 0: _renderHubOverview();   break;
-      case 1: _renderHubNodeDetail(); break;
-      case 2: _renderHubStatus();     break;
-      default: _renderHubOverview();  break;
-    }
-  } else if (deviceRole == ROLE_REPEATER) {
-    _renderRepeaterScreen();
-  } else {
-    // ROLE_BMS_NODE
-    switch (_pg) {
-      case 0: _renderNodeDashboard(); break;
-      case 1: _renderNodeCells();     break;
-      case 2: _renderNodeStatus();    break;
-      default: _renderNodeDashboard(); break;
-    }
+#if defined(FW_ROLE_HUB)
+  switch (_pg) {
+    case 0: _renderHubOverview();   break;
+    case 1: _renderHubNodeDetail(); break;
+    case 2: _renderHubStatus();     break;
+    default: _renderHubOverview();  break;
   }
+#elif defined(FW_ROLE_REPEATER)
+  _renderRepeaterScreen();
+#else
+  switch (_pg) {
+    case 0: _renderNodeDashboard(); break;
+    case 1: _renderNodeCells();     break;
+    case 2: _renderNodeStatus();    break;
+    default: _renderNodeDashboard(); break;
+  }
+#endif
 
   yield();
 }
 
 inline void nextDisplayPage() {
-  if (deviceRole == ROLE_WIFI_HUB && _pg == 1) {
-    // On Hub Page 1 (Node Detail), cycle through nodes 1..10
+#if defined(FW_ROLE_HUB)
+  if (_pg == 1) {
     selectedHubNode = (selectedHubNode % MESH_MAX_NODES) + 1;
   } else {
     _pg = (_pg + 1) % _PG_CNT;
   }
+#else
+  _pg = (_pg + 1) % _PG_CNT;
+#endif
   _pgTimer = millis();
   _drawTimer = 0;
 }
@@ -1426,15 +1616,15 @@ inline void selectHubNode(uint8_t id) {
 
 inline void setDisplayBrightness(uint8_t brt) {
   _brt = brt;
-  if (!_inited || !displayDetected) return;
-  _tft.setBrightness(brt);
+  if (!_inited || !displayDetected || !_tft) return;
+  _tft->setBrightness(brt);
 }
 
 inline void setDisplayPower(bool on) {
   displayActive = on;
-  if (!_inited || !displayDetected) return;
-  _tft.setBrightness(on ? _brt : 0);
-  if (!on) _tft.fillScreen(COLOR_BG);
+  if (!_inited || !displayDetected || !_tft) return;
+  _tft->setBrightness(on ? _brt : 0);
+  if (!on) _tft->fillScreen(COLOR_BG);
 }
 
 inline void setPageInterval(uint32_t ms) {
@@ -1443,43 +1633,43 @@ inline void setPageInterval(uint32_t ms) {
 
 // ─── OTA Display Feedback ──────────────────────────
 inline void otaUpdateStart() {
-  if (!_inited || !displayActive) return;
-  _tft.fillScreen(COLOR_BG);
-  _tft.fillRoundRect(10, 40, SCRW - 20, 150, 8, COLOR_CARD);
-  _tft.drawRoundRect(10, 40, SCRW - 20, 150, 8, COLOR_BORDER);
+  if (!_inited || !displayActive || !_tft) return;
+  _tft->fillScreen(COLOR_BG);
+  _tft->fillRoundRect(10, 40, SCRW - 20, 150, 8, COLOR_CARD);
+  _tft->drawRoundRect(10, 40, SCRW - 20, 150, 8, COLOR_BORDER);
 
-  _drawTextUa(_tft, &segoeuibUkr12, SCRW / 2, 66,
-              "ОНОВЛЕННЯ OTA", COLOR_ACC, MC_DATUM);
-  _drawTextUa(_tft, &segoeuiUkr8, SCRW / 2, 94,
-              "Завантаження прошивки...", COLOR_TEXT, MC_DATUM);
+  _drawTextUi(*_tft, UI_FONT_MD, SCRW / 2, 66,
+              STR_OTA_TITLE, COLOR_ACC, MC_DATUM);
+  _drawTextUi(*_tft, UI_FONT_SM, SCRW / 2, 94,
+              STR_OTA_DOWNLOADING, COLOR_TEXT, MC_DATUM);
 
-  _tft.fillRoundRect(22, 114, SCRW - 44, 16, 4, COLOR_BG);
-  _tft.drawRoundRect(22, 114, SCRW - 44, 16, 4, COLOR_BORDER);
+  _tft->fillRoundRect(22, 114, SCRW - 44, 16, 4, COLOR_BG);
+  _tft->drawRoundRect(22, 114, SCRW - 44, 16, 4, COLOR_BORDER);
 }
 
 inline void otaUpdateProgress(int percent) {
-  if (!_inited || !displayActive) return;
+  if (!_inited || !displayActive || !_tft) return;
   int p = percent < 0 ? 0 : percent > 100 ? 100 : percent;
   int16_t maxW = SCRW - 48;
   int16_t pw = (maxW * p) / 100;
-  if (pw > 0) _tft.fillRoundRect(24, 116, pw, 12, 3, COLOR_GREEN);
+  if (pw > 0) _tft->fillRoundRect(24, 116, pw, 12, 3, COLOR_GREEN);
 
-  _tft.fillRect(22, 140, SCRW - 44, 24, COLOR_CARD);
+  _tft->fillRect(22, 140, SCRW - 44, 24, COLOR_CARD);
   char pBuf[24];
-  snprintf(pBuf, sizeof(pBuf), "Прогрес: %d%%", p);
-  _drawTextUa(_tft, &segoeuiUkr8, SCRW / 2, 152, pBuf, COLOR_TEXT, MC_DATUM);
+  snprintf(pBuf, sizeof(pBuf), STR_OTA_PROGRESS_FMT, p);
+  _drawTextUi(*_tft, UI_FONT_SM, SCRW / 2, 152, pBuf, COLOR_TEXT, MC_DATUM);
 }
 
 inline void otaUpdateComplete() {
-  if (!_inited || !displayActive) return;
-  _tft.fillScreen(COLOR_BG);
-  _tft.fillRoundRect(10, 70, SCRW - 20, 120, 8, COLOR_CARD);
-  _tft.drawRoundRect(10, 70, SCRW - 20, 120, 8, COLOR_GREEN);
+  if (!_inited || !displayActive || !_tft) return;
+  _tft->fillScreen(COLOR_BG);
+  _tft->fillRoundRect(10, 70, SCRW - 20, 120, 8, COLOR_CARD);
+  _tft->drawRoundRect(10, 70, SCRW - 20, 120, 8, COLOR_GREEN);
 
-  _drawTextUa(_tft, &segoeuibUkr12, SCRW / 2, 110,
-              "УСПІШНО!", COLOR_GREEN, MC_DATUM);
-  _drawTextUa(_tft, &segoeuiUkr8, SCRW / 2, 144,
-              "Перезавантаження...", COLOR_TEXT, MC_DATUM);
+  _drawTextUi(*_tft, UI_FONT_MD, SCRW / 2, 110,
+              STR_OTA_SUCCESS, COLOR_GREEN, MC_DATUM);
+  _drawTextUi(*_tft, UI_FONT_SM, SCRW / 2, 144,
+              STR_OTA_REBOOTING, COLOR_TEXT, MC_DATUM);
   delay(800);
 }
 

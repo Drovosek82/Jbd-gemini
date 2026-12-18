@@ -29,7 +29,7 @@ import {
   ProvisionResult,
 } from '../lib/bleProvisioning';
 import { provisionBoardOverSerial } from '../lib/serialProvisioning';
-import { espWebFlasher, isWebSerialSupported } from '../lib/espWebFlasher';
+import { espWebFlasher, FirmwareRole, isWebSerialSupported } from '../lib/espWebFlasher';
 import { langManager } from '../lib/i18n';
 import { EmqxSetupGuide } from './EmqxSetupGuide';
 
@@ -38,16 +38,24 @@ export type OnboardingMode = 'local' | 'mqtt';
 interface OnboardingWizardProps {
   isDark: boolean;
   flashDone: boolean;
+  selectedRole?: FirmwareRole;
   onSaveBoardIp?: (ip: string) => void;
 }
 
 export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   isDark,
   flashDone,
+  selectedRole = 'hub',
   onSaveBoardIp,
 }) => {
   const [, setTick] = useState(0);
   const [mode, setMode] = useState<OnboardingMode>('local');
+
+  useEffect(() => {
+    if (selectedRole !== 'hub' && mode === 'mqtt') {
+      setMode('local');
+    }
+  }, [selectedRole, mode]);
 
   // Wi-Fi fields (in-memory only during onboarding)
   const [wifiSsid, setWifiSsid] = useState('');
@@ -104,6 +112,26 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     ? 'bg-slate-950 border-slate-700 text-slate-100 placeholder-slate-500 focus:border-cyan-500'
     : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400 focus:border-cyan-600';
 
+  if (selectedRole === 'repeater') {
+    return (
+      <div className={`rounded-2xl border p-5 space-y-2.5 ${cardClass}`}>
+        <div className="flex items-center gap-2">
+          <span className="px-2.5 py-0.5 rounded-lg text-xs font-bold bg-violet-500/15 text-violet-400 border border-violet-500/30">
+            ESP-NOW Repeater
+          </span>
+          <h2 className="text-base font-bold">
+            {uk ? 'Налаштування Репітера після прошивки' : 'Repeater Setup After Flashing'}
+          </h2>
+        </div>
+        <p className="text-xs sm:text-sm opacity-80 leading-relaxed">
+          {uk
+            ? 'Прошивка Репітера не містить BLE і не потребує домашнього Wi-Fi або MQTT. Після ввімкнення живлення плата на 60 секунд піднімає сервісну точку доступу JBD-Repeater-Setup (пароль 12345678) на 192.168.4.1 — там можна задати канал ESP-NOW, перевірити сусідні вузли через ESP-NOW Discovery та за потреби увімкнути дисплей.'
+            : 'Repeater firmware strips BLE and does not require home Wi-Fi or MQTT. At boot it opens the temporary 60-second service AP JBD-Repeater-Setup (password 12345678) at 192.168.4.1 to set the ESP-NOW channel, run ESP-NOW Discovery, and optionally enable display GPIO pins.'}
+        </p>
+      </div>
+    );
+  }
+
   const handleTestWss = async () => {
     const cleanHost = sanitizeMqttHost(mqttHost);
     const cleanPrefix = sanitizeMqttPrefix(mqttPrefix);
@@ -137,8 +165,8 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     cmd: 'provision',
     wifi_ssid: wifiSsid.trim(),
     wifi_pass: wifiPass,
-    mqtt_enable: mode === 'mqtt',
-    ...(mode === 'mqtt'
+    mqtt_enable: selectedRole === 'hub' && mode === 'mqtt',
+    ...(selectedRole === 'hub' && mode === 'mqtt'
       ? {
           mqtt_host: sanitizeMqttHost(mqttHost),
           mqtt_port: Math.min(65535, Math.max(1, Number(mqttTlsPort) || 8883)),
@@ -403,11 +431,16 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
           <button
             type="button"
-            onClick={() => setMode('mqtt')}
-            className={`p-4 rounded-xl border text-left transition-all cursor-pointer space-y-1 ${
-              mode === 'mqtt'
-                ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40'
-                : subtleClass
+            disabled={selectedRole !== 'hub'}
+            onClick={() => {
+              if (selectedRole === 'hub') setMode('mqtt');
+            }}
+            className={`p-4 rounded-xl border text-left transition-all space-y-1 ${
+              selectedRole !== 'hub'
+                ? `${subtleClass} opacity-50 cursor-not-allowed`
+                : mode === 'mqtt'
+                ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40 cursor-pointer'
+                : `${subtleClass} cursor-pointer`
             }`}
           >
             <div className="flex items-center gap-2 font-bold text-sm">
@@ -415,7 +448,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               <span>{uk ? 'MQTT + Локально' : 'MQTT + Local'}</span>
             </div>
             <p className="text-xs opacity-75">
-              {uk
+              {selectedRole !== 'hub'
+                ? uk
+                  ? 'Хмарний MQTT доступний лише для прошивки Wi-Fi Хаб (ESP32-S3).'
+                  : 'Cloud MQTT is only available in Wi-Fi Hub firmware (ESP32-S3).'
+                : uk
                 ? 'Повний режим із віддаленим доступом через EMQX Cloud.'
                 : 'Full mode with remote access via EMQX Cloud.'}
             </p>

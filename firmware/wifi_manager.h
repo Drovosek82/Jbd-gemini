@@ -1,4 +1,4 @@
-// wifi_manager.h - Smart WiFi Manager Module (Role-aware AP + Hub STA, fixed channel)
+// wifi_manager.h - Smart WiFi Manager Module (Role-aware AP + Hub/Node STA, fixed channel)
 #pragma once
 
 #include "GLOBAL_STATE.h"
@@ -6,9 +6,10 @@
 
 inline Preferences preferences;
 
+#if !defined(FW_ROLE_REPEATER)
 // ─── BMS Config Functions (Preferences) ──────────────────
 inline bool saveBMSConfig(const String& mac) {
-  Serial.printf("[Config] Збереження BMS MAC: %s\n", mac.c_str());
+  Serial.printf("[Config] Saving BMS MAC: %s\n", mac.c_str());
   preferences.begin("bms_app", false);
   bool success = preferences.putString("bms_mac", mac);
   success &= preferences.putBool("has_bms", true);
@@ -30,7 +31,7 @@ inline void loadBMSConfig() {
 
   if (has_bms && mac.length() > 0) {
     BMS_MAC = mac;
-    Serial.printf("[Config] Знайдено збережену BMS: %s\n", BMS_MAC.c_str());
+    Serial.printf("[Config] Found saved BMS MAC: %s\n", BMS_MAC.c_str());
   }
 }
 
@@ -41,9 +42,15 @@ inline void resetBMSConfig() {
   preferences.end();
   BMS_MAC = "";
 }
+#endif
 
-// ─── WiFi STA Config (shared across all roles via NVS) ────
+// ─── WiFi STA Config ─────────────────────────────────────
 inline void loadWiFiConfig() {
+#if defined(FW_ROLE_REPEATER)
+  wifiSSID = "";
+  wifiPassword = "";
+  wifiConfigured = false;
+#else
   if (!preferences.begin("bms_app", true)) {
     wifiSSID = "";
     wifiPassword = "";
@@ -57,8 +64,9 @@ inline void loadWiFiConfig() {
   preferences.end();
 
   if (wifiConfigured) {
-    Serial.printf("[Config] Знайдено збережений Wi-Fi STA: %s\n", safeCStr(wifiSSID.c_str(), ""));
+    Serial.printf("[Config] Found saved Wi-Fi STA: %s\n", safeCStr(wifiSSID.c_str(), ""));
   }
+#endif
 }
 
 inline bool saveWiFiConfig(const String& ssid, const String& password) {
@@ -67,7 +75,7 @@ inline bool saveWiFiConfig(const String& ssid, const String& password) {
   if (cleanSsid.length() == 0) return false;
 
   if (!preferences.begin("bms_app", false)) {
-    Serial.println("[Config] Помилка відкриття NVS (bms_app) для запису Wi-Fi");
+    Serial.println("[Config] Failed to open NVS (bms_app) to save Wi-Fi");
     return false;
   }
 
@@ -87,10 +95,10 @@ inline bool saveWiFiConfig(const String& ssid, const String& password) {
     wifiSSID = cleanSsid;
     wifiPassword = password;
     wifiConfigured = true;
-    Serial.printf("[Config] Збережено Wi-Fi STA: %s\n", safeCStr(wifiSSID.c_str(), ""));
+    Serial.printf("[Config] Saved Wi-Fi STA: %s\n", safeCStr(wifiSSID.c_str(), ""));
     return true;
   }
-  Serial.println("[Config] Помилка збереження Wi-Fi в NVS");
+  Serial.println("[Config] Failed saving Wi-Fi to NVS");
   return false;
 }
 
@@ -108,9 +116,13 @@ inline void resetWiFiConfig() {
 
 // ─── Role-specific AP SSID helper ─────────────────────────
 inline String getRoleAPName() {
-  if (deviceRole == ROLE_REPEATER) return "JBD-Repeater-Setup";
-  if (deviceRole == ROLE_WIFI_HUB) return "JBD-Hub";
+#if defined(FW_ROLE_REPEATER)
+  return "JBD-Repeater-Setup";
+#elif defined(FW_ROLE_HUB)
+  return "JBD-Hub";
+#else
   return "JBD-Node-" + String(nodeId);
+#endif
 }
 
 // ─── AP Mode Management (locked to hubChannel) ────────────
@@ -123,10 +135,10 @@ inline bool initAPMode() {
   bool success = WiFi.softAP(apSSID.c_str(), DEFAULT_AP_PASSWORD, ch, 0, 4);
   if (success) {
     softApActive = true;
-    Serial.printf("[WiFi] AP '%s' запущено на каналі %d (IP: %s)\n",
+    Serial.printf("[WiFi] AP '%s' started on ch%d (IP: %s)\n",
                   safeCStr(apSSID.c_str(), "JBD"), ch, WiFi.softAPIP().toString().c_str());
   } else {
-    Serial.println("[WiFi] Помилка запуску AP");
+    Serial.println("[WiFi] Failed to start AP");
   }
   return success;
 }
@@ -134,9 +146,9 @@ inline bool initAPMode() {
 inline void stopAPMode() {
   WiFi.softAPdisconnect(true);
   softApActive = false;
-  if (deviceRole != ROLE_WIFI_HUB) {
-    WiFi.mode(WIFI_STA);
-  }
+#if !defined(FW_ROLE_HUB)
+  WiFi.mode(WIFI_STA);
+#endif
   if (!wifiConnected) {
     esp_wifi_set_channel(hubChannel, WIFI_SECOND_CHAN_NONE);
   }
@@ -144,7 +156,9 @@ inline void stopAPMode() {
 
 // ─── STA Connection (Hub & BMS Node) ─────────────────────
 inline bool startSTAConnection() {
-  if (deviceRole != ROLE_WIFI_HUB && deviceRole != ROLE_BMS_NODE) return false;
+#if defined(FW_ROLE_REPEATER)
+  return false;
+#else
   if (!wifiConfigured || wifiSSID.length() == 0) return false;
 
   if (softApActive || deviceRole == ROLE_WIFI_HUB) {
@@ -155,25 +169,28 @@ inline bool startSTAConnection() {
     WiFi.mode(WIFI_AP_STA);
   }
 
-  Serial.printf("[WiFi] Підключення до STA: %s...\n", safeCStr(wifiSSID.c_str(), ""));
+  Serial.printf("[WiFi] Connecting to STA: %s...\n", safeCStr(wifiSSID.c_str(), ""));
   WiFi.disconnect(false);
   delay(50);
   WiFi.begin(wifiSSID.c_str(), wifiPassword.c_str());
   wifiConnectStartTime = millis();
   return true;
+#endif
 }
 
 inline bool checkSTAConnection() {
-  if (deviceRole != ROLE_WIFI_HUB && deviceRole != ROLE_BMS_NODE) return false;
+#if defined(FW_ROLE_REPEATER)
+  return false;
+#else
   wl_status_t status = WiFi.status();
   if (status == WL_CONNECTED) {
     uint8_t ch = WiFi.channel();
     bool channelChanged = (ch >= 1 && ch <= 13 && ch != hubChannel);
     if (channelChanged) {
       hubChannel = ch;
-      Serial.printf("[WiFi] Оновлено канал під роутер STA: ch=%d\n", hubChannel);
+      Serial.printf("[WiFi] Updated channel from STA router: ch=%d\n", hubChannel);
       if (softApActive) {
-        Serial.printf("[WiFi] Перезапуск SoftAP на каналі %d...\n", hubChannel);
+        Serial.printf("[WiFi] Restarting SoftAP on ch=%d...\n", hubChannel);
         WiFi.softAPdisconnect(false);
         delay(20);
         initAPMode();
@@ -184,21 +201,25 @@ inline bool checkSTAConnection() {
       wifiConnected = true;
       localIP = WiFi.localIP();
       if (ch >= 1 && ch <= 13) hubChannel = ch;
-      Serial.printf("[WiFi] STA підключено! IP: %s (ch=%d)\n", localIP.toString().c_str(), hubChannel);
+      Serial.printf("[WiFi] STA connected! IP: %s (ch=%d)\n", localIP.toString().c_str(), hubChannel);
     }
     return true;
   } else {
     if (wifiConnected) {
       wifiConnected = false;
-      Serial.printf("[WiFi] Втрачено STA, статус: %d\n", status);
+      Serial.printf("[WiFi] STA lost, status=%d\n", status);
     }
     return false;
   }
+#endif
 }
 
 // ─── Periodic WiFi Manager (Hub & BMS Node STA reconnect) ─
 inline void handleWiFiManager() {
-  if (deviceRole != ROLE_WIFI_HUB && deviceRole != ROLE_BMS_NODE) return;
+#if defined(FW_ROLE_REPEATER)
+  return;
+#else
+  if (meshRadioScanLocked) return;
 
   static unsigned long lastCheck = 0;
   static unsigned long lastSTAAttempt = 0;
@@ -226,27 +247,29 @@ inline void handleWiFiManager() {
       }
     }
   }
+#endif
 }
 
 // ─── Init WiFi Manager ────────────────────────────────────
 inline void initWiFiManager() {
-  Serial.println("[WiFi] Ініціалізація WiFi Manager...");
+  Serial.println("[WiFi] Initializing WiFi Manager...");
   WiFi.mode(WIFI_AP_STA);
   initAPMode();
 
-  if (wifiConfigured && wifiSSID.length() > 0 &&
-      (deviceRole == ROLE_WIFI_HUB || deviceRole == ROLE_BMS_NODE)) {
+#if !defined(FW_ROLE_REPEATER)
+  if (wifiConfigured && wifiSSID.length() > 0) {
     startSTAConnection();
   }
+#endif
 }
 
 // ─── Scan WiFi Networks ───────────────────────────────────
 inline void scanWiFiNetworks(String networks[], int& count, int maxNetworks = 20) {
   count = 0;
-  if (deviceRole == ROLE_BMS_NODE) {
-    BLEDevice::getScan()->stop();
-    delay(80);
-  }
+#if defined(FW_ROLE_NODE)
+  BLEDevice::getScan()->stop();
+  delay(80);
+#endif
   if (WiFi.getMode() == WIFI_OFF) WiFi.mode(WIFI_AP_STA);
   WiFi.setSleep(false);
 
