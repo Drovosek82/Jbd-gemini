@@ -61,7 +61,7 @@ const viteEnv: Record<string, string | undefined> =
   ((import.meta as unknown as { env?: Record<string, string | undefined> }).env) || {};
 
 export const DEFAULT_MQTT_HOST =
-  viteEnv.VITE_MQTT_HOST?.trim() || 'u0964e0a.aka.eu-central-1.emqxsl.com';
+  viteEnv.VITE_MQTT_HOST?.trim() || '';
 export const DEFAULT_MQTT_WS_PORT =
   Number(viteEnv.VITE_MQTT_WS_PORT) || 8084;
 export const DEFAULT_MQTT_READONLY_USER =

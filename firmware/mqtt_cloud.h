@@ -6,9 +6,9 @@
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
 
 // ─── Default EMQX Cloud Settings (used when NVS is empty) ──
-static const char* DEFAULT_MQTT_HOST   = "u0964e0a.aka.eu-central-1.emqxsl.com";
+static const char* DEFAULT_MQTT_HOST   = "";
 static const uint16_t DEFAULT_MQTT_PORT = 8883;
-static const char* DEFAULT_MQTT_USER   = "BMS-HUB";
+static const char* DEFAULT_MQTT_USER   = "";
 static const char* DEFAULT_MQTT_PREFIX = "jbd/hub1";
 static const char* FIRMWARE_MANIFEST_URL = "https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/firmware-bin/manifest.json";
 
