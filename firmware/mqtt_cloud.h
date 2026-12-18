@@ -51,6 +51,10 @@ inline void loadMqttConfig() {
   mqttAllowEeprom = p.getBool("allow_eep", false);
   p.end();
 
+  mqttHost.trim();
+  mqttUser.trim();
+  mqttPrefix.trim();
+  while (mqttPrefix.endsWith("/")) mqttPrefix.remove(mqttPrefix.length() - 1);
   if (mqttHost.length() == 0) mqttHost = DEFAULT_MQTT_HOST;
   if (mqttUser.length() == 0) mqttUser = DEFAULT_MQTT_USER;
   if (mqttPrefix.length() == 0) mqttPrefix = defaultMqttPrefix();
@@ -197,6 +201,7 @@ inline PubSubClient mqttClient(mqttTlsClient);
 inline bool mqttClientConfigured = false;
 inline unsigned long lastMqttReconnectAttempt = 0;
 inline unsigned long lastMqttPublishMs = 0;
+inline unsigned long lastMqttHeartbeatMs = 0;
 
 inline String mqttTopic(const char* suffix) {
   return mqttPrefix + "/" + suffix;
@@ -220,7 +225,7 @@ inline void mqttPublishOtaStatus(const char* state, const String& msg) {
 inline void mqttPublishState() {
   if (!mqttClient.connected()) return;
 
-  DynamicJsonDocument doc(4096);
+  DynamicJsonDocument doc(12288);
   doc["role"] = deviceRole;
   doc["channel"] = hubChannel;
   doc["fwVersion"] = FW_VERSION;
@@ -232,6 +237,11 @@ inline void mqttPublishState() {
   doc["otaMessage"] = mqttOtaMessage;
   doc["wifiConnected"] = wifiConnected;
   doc["wifiInfo"] = wifiConnected ? localIP.toString() : "";
+  doc["uptimeSec"] = (unsigned long)(millis() / 1000UL);
+  time_t nowSec = time(nullptr);
+  if (nowSec > 1700000000) {
+    doc["ts"] = (uint32_t)nowSec;
+  }
 
   float totalPower = 0.0f;
   float totalCap = 0.0f;
@@ -287,9 +297,15 @@ inline void mqttPublishState() {
   doc["remainingCapacityAh"] = remCap;
   doc["onlineCount"] = onlineCnt;
 
+  if (doc.overflowed()) {
+    Serial.println("[MQTT] Warning: state JSON document overflowed");
+  }
   String out;
   serializeJson(doc, out);
-  mqttClient.publish(mqttTopic("state").c_str(), out.c_str(), true);
+  if (!mqttClient.publish(mqttTopic("state").c_str(), out.c_str(), true)) {
+    Serial.printf("[MQTT] State publish failed: len=%u, buf=%u\n",
+                  (unsigned)out.length(), (unsigned)mqttClient.getBufferSize());
+  }
 }
 
 inline void performRemoteHubOta() {
@@ -1136,7 +1152,7 @@ inline void mqttReconnectNonBlocking() {
     mqttTlsClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
     mqttClient.setServer(mqttHost.c_str(), mqttPort);
     mqttClient.setCallback(onMqttMessage);
-    mqttClient.setBufferSize(4096);
+    mqttClient.setBufferSize(8192);
     mqttClient.setSocketTimeout(5);
     mqttClientConfigured = true;
   }
@@ -1167,6 +1183,7 @@ inline void mqttReconnectNonBlocking() {
     mqttPublishOtaStatus(mqttOtaState.c_str(), mqttOtaMessage.length() > 0 ? mqttOtaMessage : "Ready");
     mqttPublishState();
     lastMqttPublishMs = millis();
+    lastMqttHeartbeatMs = millis();
   } else {
     mqttConnected = false;
     int st = mqttClient.state();
@@ -1263,7 +1280,13 @@ inline void handleMqttCloud() {
   handleHubNodeOtaLoop();
 
   unsigned long now = millis();
-  if (now - lastMqttPublishMs >= 5000) {
+  if (now - lastMqttHeartbeatMs >= 10000UL) {
+    lastMqttHeartbeatMs = now;
+    if (!mqttClient.publish(mqttTopic("status").c_str(), "online", true)) {
+      Serial.println("[MQTT] Heartbeat publish failed (/status)");
+    }
+  }
+  if (now - lastMqttPublishMs >= 5000UL) {
     lastMqttPublishMs = now;
     mqttPublishState();
   }

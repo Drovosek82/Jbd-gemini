@@ -18,9 +18,11 @@ import {
   DEFAULT_MQTT_PREFIX,
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
+  buildMqttWssUrl,
   mqttCloudService,
   sanitizeMqttHost,
   sanitizeMqttPrefix,
+  validateMqttWsPort,
 } from '../lib/mqttCloudService';
 import {
   isWebBluetoothSupported,
@@ -135,7 +137,15 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   const handleTestWss = async () => {
     const cleanHost = sanitizeMqttHost(mqttHost);
     const cleanPrefix = sanitizeMqttPrefix(mqttPrefix);
-    const portNum = Math.min(65535, Math.max(1, Number(mqttWsPort) || DEFAULT_MQTT_WS_PORT));
+    const rawPortNum = Number(mqttWsPort);
+    const portToUse = mqttWsPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : rawPortNum;
+    const wsErr = validateMqttWsPort(portToUse, uk);
+    if (wsErr) {
+      setWssTest('fail');
+      setWssTestDetail(wsErr);
+      return;
+    }
+    const portNum = Math.min(65535, Math.max(1, Math.floor(portToUse)));
 
     setWssTest('checking');
     setWssTestDetail('');
@@ -535,6 +545,28 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 />
               </div>
             </div>
+            {(() => {
+              const portToUse = mqttWsPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : Number(mqttWsPort);
+              const wsErr = validateMqttWsPort(portToUse, uk);
+              const cleanHost = sanitizeMqttHost(mqttHost);
+              if (wsErr) {
+                return (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 p-2.5 text-xs flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{wsErr}</span>
+                  </div>
+                );
+              }
+              if (cleanHost) {
+                return (
+                  <p className="text-[11px] font-mono opacity-75">
+                    {uk ? 'Браузер (WSS): ' : 'Browser (WSS): '}
+                    <span className="text-cyan-400">{buildMqttWssUrl(cleanHost, portToUse)}</span>
+                  </p>
+                );
+              }
+              return null;
+            })()}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>

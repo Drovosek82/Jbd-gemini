@@ -7,7 +7,10 @@ import {
   DEFAULT_MQTT_PREFIX,
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
+  buildMqttWssUrl,
   mqttCloudService,
+  sanitizeMqttHost,
+  validateMqttWsPort,
 } from '../lib/mqttCloudService';
 import {
   Bluetooth,
@@ -97,8 +100,16 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
   };
 
   const handleConnectMqtt = async () => {
-    if (!mqttHost.trim() || !mqttPrefix.trim()) {
+    const uk = langManager.lang === 'uk';
+    const rawPortNum = Number(mqttPort);
+    const portToUse = mqttPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : rawPortNum;
+    if (!sanitizeMqttHost(mqttHost) || !mqttPrefix.trim()) {
       setErrorMsg(t.cloudValidationError);
+      return;
+    }
+    const wsPortErr = validateMqttWsPort(portToUse, uk);
+    if (wsPortErr) {
+      setErrorMsg(wsPortErr);
       return;
     }
     setIsConnecting(true);
@@ -106,7 +117,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
     try {
       mqttCloudService.connect({
         host: mqttHost.trim(),
-        wsPort: Number(mqttPort) || DEFAULT_MQTT_WS_PORT,
+        wsPort: Math.floor(portToUse),
         username: mqttUser.trim(),
         password: mqttPass,
         prefix: mqttPrefix.trim(),
@@ -377,6 +388,29 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                   />
                 </div>
               </div>
+              {(() => {
+                const uk = langManager.lang === 'uk';
+                const portToUse = mqttPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : Number(mqttPort);
+                const wsErr = validateMqttWsPort(portToUse, uk);
+                const cleanHost = sanitizeMqttHost(mqttHost);
+                if (wsErr) {
+                  return (
+                    <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-start space-x-2 text-amber-300 text-[11px]">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{wsErr}</span>
+                    </div>
+                  );
+                }
+                if (cleanHost) {
+                  return (
+                    <p className="text-[10px] font-mono text-slate-400">
+                      {uk ? 'URL: ' : 'URL: '}
+                      <span className="text-cyan-400">{buildMqttWssUrl(cleanHost, portToUse)}</span>
+                    </p>
+                  );
+                }
+                return null;
+              })()}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudUserLabel}</label>

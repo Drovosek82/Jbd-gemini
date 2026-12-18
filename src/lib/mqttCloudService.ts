@@ -66,6 +66,25 @@ export function sanitizeMqttPrefix(raw: string): string {
   return s;
 }
 
+export function isTcpMqttPort(port: number): boolean {
+  const p = Math.floor(port);
+  return p === 1883 || p === 8883;
+}
+
+export function validateMqttWsPort(port: number, uk: boolean = langManager.lang === 'uk'): string | null {
+  if (!Number.isFinite(port) || port < 1 || port > 65535) {
+    return uk
+      ? 'Вкажіть коректний порт WebSocket (1–65535), наприклад 8084, 8884 або 9001.'
+      : 'Enter a valid WebSocket port (1–65535), e.g. 8084, 8884, or 9001.';
+  }
+  if (isTcpMqttPort(port)) {
+    return uk
+      ? `Порт ${Math.floor(port)} — це TCP MQTT, він не працює в браузері. Використовуйте WebSocket-порт (wss://): 8084, 8884 або 9001.`
+      : `Port ${Math.floor(port)} is TCP MQTT and cannot be used in the browser. Use a WebSocket (wss://) port: 8084, 8884, or 9001.`;
+  }
+  return null;
+}
+
 const viteEnv: Record<string, string | undefined> =
   ((import.meta as unknown as { env?: Record<string, string | undefined> }).env) || {};
 
@@ -201,9 +220,21 @@ class MqttCloudService {
     this.disconnect();
 
     const cfg = this.config;
-    if (!cfg.host || !cfg.prefix) {
+    const prefix = sanitizeMqttPrefix(cfg.prefix);
+    const host = sanitizeMqttHost(cfg.host);
+    if (!host || !prefix) {
       this.connectionState = 'error';
-      this.lastError = 'Host and topic prefix are required';
+      this.lastError = langManager.lang === 'uk'
+        ? 'Потрібно вказати host брокера і префікс топіка.'
+        : 'Host and topic prefix are required';
+      this.notify();
+      return;
+    }
+
+    const wsPortErr = validateMqttWsPort(cfg.wsPort || DEFAULT_MQTT_WS_PORT);
+    if (wsPortErr) {
+      this.connectionState = 'error';
+      this.lastError = wsPortErr;
       this.notify();
       return;
     }
@@ -213,7 +244,7 @@ class MqttCloudService {
     this.hubStatus = 'unknown';
     this.notify();
 
-    const url = this.buildUrl(cfg);
+    const url = this.buildUrl({ ...cfg, host, prefix });
     const client = mqtt.connect(url, {
       username: cfg.username || undefined,
       password: cfg.password || undefined,
@@ -227,7 +258,7 @@ class MqttCloudService {
     client.on('connect', () => {
       this.connectionState = 'connected';
       this.lastError = null;
-      client.subscribe(`${cfg.prefix}/#`, { qos: 0 }, (err) => {
+      client.subscribe(`${prefix}/#`, { qos: 0 }, (err) => {
         if (err) {
           this.lastError = err.message;
         }
@@ -270,7 +301,7 @@ class MqttCloudService {
   }
 
   private handleMessage(topic: string, text: string) {
-    const prefix = this.config.prefix;
+    const prefix = sanitizeMqttPrefix(this.config.prefix);
 
     if (topic === `${prefix}/status`) {
       const norm = text.trim().toLowerCase();
@@ -425,7 +456,17 @@ class MqttCloudService {
     const prefix = sanitizeMqttPrefix(this.config.prefix);
     if (!host || !prefix || !username.trim()) {
       this.ctrlState = 'error';
-      this.ctrlError = 'Host, prefix, and control username are required';
+      this.ctrlError = langManager.lang === 'uk'
+        ? 'Потрібно вказати host, префікс і логін керування.'
+        : 'Host, prefix, and control username are required';
+      this.notify();
+      return;
+    }
+
+    const wsPortErr = validateMqttWsPort(this.config.wsPort || DEFAULT_MQTT_WS_PORT);
+    if (wsPortErr) {
+      this.ctrlState = 'error';
+      this.ctrlError = wsPortErr;
       this.notify();
       return;
     }
@@ -491,10 +532,21 @@ class MqttCloudService {
     return new Promise((resolve) => {
       const publisher = this.ctrlClient?.connected ? this.ctrlClient : null;
       const id = String(payload.id || this.nextCmdId('cmd'));
+      const cmdLabel = String(
+        payload.eeprom
+          ? `eeprom_${payload.eeprom}`
+          : payload.mosfet
+          ? 'mosfet'
+          : payload.ota === 'node'
+          ? 'ota_node'
+          : payload.ota
+          ? 'ota'
+          : 'cmd'
+      );
       if (!publisher) {
         resolve({
           id,
-          cmd: String(payload.eeprom ? `eeprom_${payload.eeprom}` : payload.mosfet ? 'mosfet' : 'cmd'),
+          cmd: cmdLabel,
           node: Number(payload.node || 0),
           ok: false,
           verified: false,
@@ -507,7 +559,7 @@ class MqttCloudService {
         this.pendingWaiters.delete(id);
         resolve({
           id,
-          cmd: String(payload.eeprom ? `eeprom_${payload.eeprom}` : payload.mosfet ? 'mosfet' : 'cmd'),
+          cmd: cmdLabel,
           node: Number(payload.node || 0),
           ok: false,
           verified: false,
@@ -520,18 +572,19 @@ class MqttCloudService {
         resolve(res);
       });
 
+      const prefix = sanitizeMqttPrefix(this.config.prefix);
       const body = JSON.stringify({
         ...payload,
         id,
         ts: Math.floor(Date.now() / 1000),
       });
-      publisher.publish(`${this.config.prefix}/cmd`, body, { qos: 1 }, (err) => {
+      publisher.publish(`${prefix}/cmd`, body, { qos: 1 }, (err) => {
         if (err) {
           clearTimeout(timer);
           this.pendingWaiters.delete(id);
           resolve({
             id,
-            cmd: String(payload.eeprom ? `eeprom_${payload.eeprom}` : payload.mosfet ? 'mosfet' : 'cmd'),
+            cmd: cmdLabel,
             node: Number(payload.node || 0),
             ok: false,
             verified: false,
@@ -579,8 +632,9 @@ class MqttCloudService {
     const pub = this.ctrlClient?.connected ? this.ctrlClient : (this.client?.connected ? this.client : null);
     if (!pub || !this.allowMosfet) return false;
     if (node < 1 || node > 10 || mask < 0 || mask > 3) return false;
+    const prefix = sanitizeMqttPrefix(this.config.prefix);
     pub.publish(
-      `${this.config.prefix}/cmd`,
+      `${prefix}/cmd`,
       JSON.stringify({ id: this.nextCmdId('mos'), ts: Math.floor(Date.now() / 1000), node, mosfet: { mask } })
     );
     return true;
@@ -589,8 +643,9 @@ class MqttCloudService {
   public publishOtaUpdate(): boolean {
     const pub = this.ctrlClient?.connected ? this.ctrlClient : (this.client?.connected ? this.client : null);
     if (!pub || !this.allowOta) return false;
+    const prefix = sanitizeMqttPrefix(this.config.prefix);
     pub.publish(
-      `${this.config.prefix}/cmd`,
+      `${prefix}/cmd`,
       JSON.stringify({ id: this.nextCmdId('ota'), ts: Math.floor(Date.now() / 1000), ota: 'update' })
     );
     return true;
@@ -602,6 +657,12 @@ class MqttCloudService {
       const prefix = sanitizeMqttPrefix(cfg.prefix);
       if (!host || !prefix) {
         resolve({ ok: false, status: 'invalid', error: 'Host or prefix is empty' });
+        return;
+      }
+
+      const wsPortErr = validateMqttWsPort(cfg.wsPort || DEFAULT_MQTT_WS_PORT);
+      if (wsPortErr) {
+        resolve({ ok: false, status: 'invalid_port', error: wsPortErr });
         return;
       }
 

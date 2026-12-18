@@ -25,7 +25,7 @@ export interface SystemWarnings {
   hasAny: boolean;
 }
 
-const DEFAULT_MQTT_INTERVAL_SEC = 5; // Matches firmware/mqtt_cloud.h publish interval (5000ms)
+const DEFAULT_MQTT_INTERVAL_SEC = 10; // Matches firmware/mqtt_cloud.h Hub heartbeat interval (10000ms)
 
 export function useEnergySource() {
   const [, setTick] = useState(0);
@@ -86,8 +86,8 @@ export function useEnergySource() {
   const isWifiConnected = esp32WifiService.isConnected() && !isDemo;
   const isBleConnected = bleManager.connectionState === 'connected' && !isDemo;
 
-  // MQTT staleness threshold: offline if data is older than 2.5 * intervalSec
-  const staleThresholdMs = 2.5 * DEFAULT_MQTT_INTERVAL_SEC * 1000;
+  // MQTT staleness threshold: offline if data is older than 3 * intervalSec (30s, matches mqttCloudService.isStale)
+  const staleThresholdMs = 3 * DEFAULT_MQTT_INTERVAL_SEC * 1000;
   const mqttAgeMs =
     mqttCloudService.lastUpdateMs > 0 ? Math.max(0, nowMs - mqttCloudService.lastUpdateMs) : Infinity;
   const isMqttLive =

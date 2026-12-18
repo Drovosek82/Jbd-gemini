@@ -16,9 +16,11 @@ import {
   DEFAULT_MQTT_PREFIX,
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
+  buildMqttWssUrl,
   mqttCloudService,
   sanitizeMqttHost,
   sanitizeMqttPrefix,
+  validateMqttWsPort,
 } from '../lib/mqttCloudService';
 import { langManager } from '../lib/i18n';
 import { MqttCloudControlPanel } from './MqttCloudControlPanel';
@@ -81,7 +83,12 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
 
   const cleanHost = sanitizeMqttHost(host);
   const cleanPrefix = sanitizeMqttPrefix(prefix);
-  const portNum = Math.min(65535, Math.max(1, Number(wsPort) || DEFAULT_MQTT_WS_PORT));
+  const rawPortNum = Number(wsPort);
+  const portNum = Number.isFinite(rawPortNum) && rawPortNum >= 1 && rawPortNum <= 65535
+    ? Math.floor(rawPortNum)
+    : DEFAULT_MQTT_WS_PORT;
+  const wsPortError = validateMqttWsPort(wsPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : rawPortNum, uk);
+  const wssPreviewUrl = cleanHost && !wsPortError ? buildMqttWssUrl(cleanHost, portNum) : '';
 
   const persistCurrent = () => {
     mqttCloudService.saveConfig({
@@ -94,6 +101,11 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   };
 
   const handleSaveAndConnect = () => {
+    if (wsPortError) {
+      setTestState('fail');
+      setTestDetail(wsPortError);
+      return;
+    }
     persistCurrent();
     mqttCloudService.connect({
       host: cleanHost,
@@ -105,6 +117,11 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   };
 
   const handleTest = async () => {
+    if (wsPortError) {
+      setTestState('fail');
+      setTestDetail(wsPortError);
+      return;
+    }
     persistCurrent();
     setTestState('checking');
     setTestDetail('');
@@ -173,6 +190,9 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
               <> · FW: {mqttCloudService.fwVersion}</>
             )}
           </p>
+          {mqttCloudService.connectionState === 'error' && mqttCloudService.lastError && (
+            <p className="text-xs text-rose-400 font-medium">{mqttCloudService.lastError}</p>
+          )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {isConn ? (
@@ -226,6 +246,19 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             />
           </div>
         </div>
+
+        {wsPortError && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 p-2.5 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{wsPortError}</span>
+          </div>
+        )}
+        {!wsPortError && wssPreviewUrl && (
+          <p className="text-[11px] font-mono opacity-70">
+            {uk ? 'URL підключення: ' : 'Connection URL: '}
+            <span className="text-cyan-400">{wssPreviewUrl}</span>
+          </p>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -340,8 +373,14 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 p-3 text-xs flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>
-              {uk ? 'Помилка перевірки або немає відповіді за 8 с.' : 'Connection failed or timed out after 8s.'}{' '}
-              {testDetail && <code className="opacity-80">({testDetail})</code>}
+              {testDetail && wsPortError && testDetail === wsPortError
+                ? testDetail
+                : (
+                  <>
+                    {uk ? 'Помилка перевірки або немає відповіді за 12 с.' : 'Connection failed or timed out after 12s.'}{' '}
+                    {testDetail && <code className="opacity-80">({testDetail})</code>}
+                  </>
+                )}
             </span>
           </div>
         )}
@@ -399,7 +438,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
         <ul className="list-disc pl-5 space-y-1.5 text-xs sm:text-sm opacity-90">
           <li><b>{uk ? 'Не підключається до брокера:' : 'Cannot connect to broker:'}</b> {uk ? 'перевірте host без https://, логін/пароль і права (ACL) для плати.' : 'verify host without https://, credentials, and ACL permissions for the board.'}</li>
           <li><b>{uk ? 'Годинник / сертифікат TLS:' : 'Clock / TLS certificate:'}</b> {uk ? 'ESP32 перевіряє дійсність сертифіката по NTP — потрібен доступ Wi-Fi роутера в інтернет (UDP 123).' : 'ESP32 validates TLS certs via NTP — router must allow internet time sync (UDP 123).'}</li>
-          <li><b>{uk ? 'Помилка порту WebSocket:' : 'WebSocket port error:'}</b> {uk ? 'додаток працює в браузері по wss:// (для EMQX Cloud це порт 8084, а не 8883).' : 'the browser app uses wss:// (8084 on EMQX Cloud, not TCP 8883).'}</li>
+          <li><b>{uk ? 'Помилка порту WebSocket:' : 'WebSocket port error:'}</b> {uk ? 'додаток працює в браузері по wss://<host>:<port>/mqtt (типово 8084, 8884 або 9001, а не TCP 1883 / 8883).' : 'the browser app uses wss://<host>:<port>/mqtt (typically 8084, 8884, or 9001, not TCP 1883 / 8883).'}</li>
           <li><b>{uk ? 'Плата офлайн:' : 'Board offline:'}</b> {uk ? 'якщо Last Will = offline або дані старші 30 с — перевірте живлення хаба, домашній Wi-Fi та статус на екрані ST7789.' : 'if Last Will is offline or data is older than 30s, check hub power, home Wi-Fi, and ST7789 status.'}</li>
         </ul>
       </div>
