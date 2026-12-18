@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { esp32WifiService, MeshNodeInfo } from '../lib/esp32WifiService';
 import { bleManager } from '../lib/bleManager';
+import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
 import { useEnergySource } from '../lib/useEnergySource';
 import { SourceBadge } from './SourceBadge';
@@ -16,18 +17,27 @@ import {
   Power,
   RefreshCw,
   ShieldAlert,
+  ArrowUpCircle,
 } from 'lucide-react';
 
 interface FleetDashboardProps {
   onSelectBms: (deviceName: string) => void;
   onOpenConnectModal?: () => void;
+  onOpenFirmwareUpdates?: () => void;
 }
 
 export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   onSelectBms,
   onOpenConnectModal,
+  onOpenFirmwareUpdates,
 }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [, setFwTick] = useState(0);
+
+  useEffect(() => {
+    return firmwareUpdates.subscribe(() => setFwTick((v) => v + 1));
+  }, []);
+
   const lang = langManager.lang;
   const t = translations[lang].fleetHome;
 
@@ -264,6 +274,68 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
               </div>
             </div>
           </div>
+
+          {/* 3.5 FIRMWARE UPDATE BANNER (hidden when up to date or dismissed for current version) */}
+          {(() => {
+            const visibleUpdates = firmwareUpdates.getVisibleBannerUpdates();
+            const n = visibleUpdates.length;
+            if (n === 0) return null;
+            const unitWord =
+              lang === 'uk'
+                ? n % 10 === 1 && n % 100 !== 11
+                  ? t.fwUpdate.deviceOne
+                  : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)
+                  ? t.fwUpdate.deviceFew
+                  : t.fwUpdate.deviceMany
+                : n === 1
+                ? t.fwUpdate.deviceOne
+                : t.fwUpdate.deviceMany;
+
+            return (
+              <div
+                className="rounded-2xl p-3.5 sm:p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                style={{
+                  backgroundColor: 'rgba(34, 211, 238, 0.10)',
+                  borderColor: 'rgba(34, 211, 238, 0.45)',
+                }}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ArrowUpCircle
+                    className="w-5 h-5 shrink-0"
+                    style={{ color: 'var(--accent-cyan)' }}
+                  />
+                  <span
+                    className="text-xs sm:text-sm font-bold leading-snug"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {t.fwUpdate.bannerPrefix} {n} {unitWord}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {onOpenFirmwareUpdates && (
+                    <button
+                      type="button"
+                      onClick={onOpenFirmwareUpdates}
+                      className="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {t.fwUpdate.viewBtn}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => firmwareUpdates.dismissCurrentUpdates()}
+                    className="px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer hover:opacity-80"
+                    style={{
+                      borderColor: 'var(--border-card)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    {t.fwUpdate.laterBtn}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* 4. YELLOW WARNING BANNER (hidden when no warnings) */}
           {warnings.hasAny && (

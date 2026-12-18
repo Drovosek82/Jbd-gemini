@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpCircle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Cpu,
   Download,
   ExternalLink,
@@ -38,6 +40,8 @@ import {
   GITHUB_RELEASES_URL,
   GITHUB_REPO_URL,
 } from '../lib/espWebFlasher';
+import { firmwareUpdates, DeviceFirmwareStatus } from '../lib/firmwareUpdates';
+import { mqttCloudService } from '../lib/mqttCloudService';
 import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
@@ -54,6 +58,7 @@ const STORAGE_KEY_BOARD_ADDRESS = 'jbd_flasher_board_address';
 
 interface Esp32FlashingConsoleProps {
   onChangeTab?: (tab: string) => void;
+  requestedSubTab?: { tab: FlasherTab; seq: number } | null;
 }
 
 function loadSavedRole(): FirmwareRole {
@@ -156,8 +161,10 @@ function formatErrorMessage(rawError: string | null, lang: 'uk' | 'en'): Formatt
 
 type AvailabilityStatus = 'checking' | 'ready' | 'unavailable';
 
-export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
-  const [activeTab, setActiveTab] = useState<FlasherTab>('usb');
+export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
+  requestedSubTab,
+}) => {
+  const [activeTab, setActiveTab] = useState<FlasherTab>(requestedSubTab?.tab || 'usb');
   const [isDark, setIsDark] = useState(themeManager.theme === 'dark');
 
   // Target selection (Role x Board x Firmware Language = 10 images)
@@ -177,7 +184,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   );
 
   // Manifest & availability state
-  const [manifest, setManifest] = useState<FirmwareManifest | null>(null);
+  const [manifest, setManifest] = useState<FirmwareManifest | null>(() => firmwareUpdates.manifest);
   const [availability, setAvailability] = useState<AvailabilityStatus>('checking');
   const [availableSizeBytes, setAvailableSizeBytes] = useState<number | null>(null);
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
@@ -204,9 +211,14 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
 
   // WiFi OTA tab state
   const [boardIp, setBoardIp] = useState<string>(() => loadSavedBoardAddress());
+  const [expandedNotesIds, setExpandedNotesIds] = useState<Record<string, boolean>>({});
+  const [showTargetNotes, setShowTargetNotes] = useState(false);
+  const [confirmHubOta, setConfirmHubOta] = useState(false);
+  const [hubOtaNotice, setHubOtaNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const logContainerRef = useRef<HTMLDivElement>(null);
+  const wifiStep1Ref = useRef<HTMLDivElement>(null);
   const autoScrollLogsRef = useRef<boolean>(true);
 
   const lang = langManager.lang;
@@ -218,7 +230,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
     setAvailableSizeBytes(null);
     setAvailableVersion(null);
     setGithubBinUrl(null);
-    const mf = currentManifest !== undefined ? currentManifest : await espWebFlasher.fetchFirmwareManifest();
+    const mf = currentManifest !== undefined ? currentManifest : await firmwareUpdates.checkForUpdates();
     if (mf) setManifest(mf);
     const res = await espWebFlasher.checkGitHubRawAvailability(mergedFile, mf);
     if (res.available && res.url) {
@@ -236,6 +248,12 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
   const [, setLangTick] = useState(0);
 
   useEffect(() => {
+    if (requestedSubTab?.tab) {
+      setActiveTab(requestedSubTab.tab);
+    }
+  }, [requestedSubTab]);
+
+  useEffect(() => {
     const unsubLang = langManager.subscribe(() => {
       setLangTick((tick) => tick + 1);
     });
@@ -246,17 +264,28 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
       setFlashState({ ...espWebFlasher.state });
       setLogs([...espWebFlasher.logs]);
     });
+    const unsubUpdates = firmwareUpdates.subscribe(() => {
+      setLangTick((tick) => tick + 1);
+      if (firmwareUpdates.manifest) {
+        setManifest(firmwareUpdates.manifest);
+      }
+    });
+    const unsubMqtt = mqttCloudService.subscribe(() => {
+      setLangTick((tick) => tick + 1);
+    });
     return () => {
       unsubLang();
       unsubTheme();
       unsubFlasher();
+      unsubUpdates();
+      unsubMqtt();
     };
   }, []);
 
-  // Load manifest once on mount
+  // Trigger fresh manifest check whenever opening the Flasher tab (mount)
   useEffect(() => {
     let cancelled = false;
-    espWebFlasher.fetchFirmwareManifest().then((mf) => {
+    firmwareUpdates.checkForUpdates().then((mf) => {
       if (!cancelled && mf) setManifest(mf);
     });
     return () => {
@@ -427,6 +456,14 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
         expectedChip: target.expectedChip,
       });
       port = null;
+
+      if (!customFile) {
+        firmwareUpdates.recordLocalDevice({
+          imageKey: target.key,
+          version: availableVersion || '',
+          chip: target.chipLabel,
+        });
+      }
     } catch (err: any) {
       if (port && port.readable) {
         try {
@@ -498,9 +535,9 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
 
   return (
     <div className="max-w-3xl mx-auto pb-10 space-y-5 animate-fadeIn">
-      {/* Mode switcher: First Install (USB) / WiFi Update / Cloud (MQTT) */}
+      {/* Mode switcher: First Install (USB) / WiFi Update / Nodes (OTA) / Cloud (MQTT) */}
       <div
-        className={`grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl border ${
+        className={`grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 rounded-2xl border ${
           isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-100 border-slate-200'
         }`}
       >
@@ -753,6 +790,32 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
                   <ExternalLink className="w-3 h-3" />
                 </a>
               </div>
+            )}
+          </div>
+        )}
+
+        {/* Collapsible release notes ("Що нового") for selected target when present in manifest */}
+        {manifest?.images?.[target.key]?.notes && (
+          <div className={`rounded-xl border px-3.5 py-2 text-xs ${subtleCardClass}`}>
+            <button
+              type="button"
+              onClick={() => setShowTargetNotes((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 font-semibold cursor-pointer hover:text-cyan-400 transition-colors"
+            >
+              {showTargetNotes ? (
+                <ChevronDown className="w-3.5 h-3.5 text-cyan-500" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-cyan-500" />
+              )}
+              <span>{t.whatsNewToggle}</span>
+              {manifest.images[target.key].version && (
+                <span className="font-mono opacity-75">v{manifest.images[target.key].version}</span>
+              )}
+            </button>
+            {showTargetNotes && (
+              <p className="mt-1.5 pl-5 opacity-85 leading-relaxed">
+                {manifest.images[target.key].notes}
+              </p>
             )}
           </div>
         )}
@@ -1151,10 +1214,260 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
       )}
 
       {/* TAB 2: WIFI UPDATE (OTA) */}
-      {activeTab === 'wifi' && (
+      {activeTab === 'wifi' && (() => {
+        const trackedDevices = firmwareUpdates.getDevices();
+        const lastCheckText = firmwareUpdates.lastCheckedAt
+          ? new Date(firmwareUpdates.lastCheckedAt).toLocaleString(
+              lang === 'uk' ? 'uk-UA' : 'en-GB',
+              { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }
+            )
+          : t.neverChecked;
+
+        const selectTargetFromImageKey = (imageKey: string) => {
+          const m = /^jbd_(hub|node|repeater)_(s3|c3)_(uk|en)$/.exec(imageKey);
+          if (m) {
+            setRole(m[1] as FirmwareRole);
+            setBoard(m[2] as FirmwareBoard);
+            setFwLang(m[3] as FirmwareLang);
+          }
+        };
+
+        const handleDeviceUpdateClick = (device: DeviceFirmwareStatus) => {
+          if (device.imageKey) {
+            selectTargetFromImageKey(device.imageKey);
+          }
+          setHubOtaNotice(null);
+
+          if (device.nodeId !== undefined) {
+            setActiveTab('nodes');
+            return;
+          }
+
+          if (
+            device.role === 'hub' &&
+            mqttCloudService.connectionState === 'connected' &&
+            mqttCloudService.allowOta
+          ) {
+            setConfirmHubOta(true);
+            return;
+          }
+
+          wifiStep1Ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        };
+
+        const handleStartHubMqttOta = () => {
+          const sent = mqttCloudService.publishOtaUpdate();
+          setConfirmHubOta(false);
+          if (sent) {
+            setHubOtaNotice(
+              lang === 'uk'
+                ? 'Команду віддаленого OTA надіслано на Хаб по MQTT.'
+                : 'Remote OTA command sent to Hub via MQTT.'
+            );
+          } else {
+            setHubOtaNotice(
+              lang === 'uk'
+                ? 'Не вдалося надіслати команду OTA (перевірте дозвіл allowOta та права керування).'
+                : 'Could not send OTA command (check allowOta and control permissions).'
+            );
+          }
+        };
+
+        return (
         <div className="space-y-4">
+          {/* 0. Device Firmware Versions & Update Check */}
+          <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="text-base font-bold flex items-center gap-2">
+                  <ArrowUpCircle className="w-4 h-4 text-cyan-500 shrink-0" />
+                  <span>{t.updatesSectionTitle}</span>
+                </h2>
+                <div className="flex flex-wrap items-center gap-2 text-xs opacity-75">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {t.lastCheckLabel} {lastCheckText}
+                  </span>
+                  {firmwareUpdates.lastCheckFailed && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 text-[11px] font-semibold">
+                      {t.checkFailedBadge}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={firmwareUpdates.isChecking}
+                onClick={() => firmwareUpdates.checkForUpdates()}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                  firmwareUpdates.isChecking
+                    ? 'opacity-60 cursor-not-allowed'
+                    : isDark
+                    ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                    : 'border-slate-300 hover:bg-slate-50 text-slate-700'
+                }`}
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${firmwareUpdates.isChecking ? 'animate-spin' : ''}`}
+                />
+                <span>{firmwareUpdates.isChecking ? t.checkingNowBtn : t.checkNowBtn}</span>
+              </button>
+            </div>
+
+            {confirmHubOta && (
+              <div
+                className={`rounded-xl border p-3.5 space-y-2.5 text-xs ${
+                  isDark
+                    ? 'bg-cyan-950/30 border-cyan-700/50 text-cyan-100'
+                    : 'bg-cyan-50 border-cyan-200 text-cyan-950'
+                }`}
+              >
+                <p className="font-semibold">
+                  {lang === 'uk'
+                    ? 'Надіслати команду віддаленого оновлення (OTA) на Wi-Fi Хаб по MQTT?'
+                    : 'Send remote OTA update command to the Wi-Fi Hub via MQTT?'}
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleStartHubMqttOta}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold cursor-pointer"
+                  >
+                    {t.nodeOtaConfirmBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmHubOta(false)}
+                    className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer ${
+                      isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 hover:bg-white'
+                    }`}
+                  >
+                    {t.nodeOtaCancelBtn}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {hubOtaNotice && (
+              <div className={`rounded-xl border p-3 text-xs font-semibold ${subtleCardClass}`}>
+                {hubOtaNotice}
+              </div>
+            )}
+
+            {trackedDevices.length === 0 ? (
+              <p className="text-xs sm:text-sm opacity-75">{t.updatesEmpty}</p>
+            ) : (
+              <div className="space-y-2.5">
+                {trackedDevices.map((dev) => {
+                  const notesOpen = Boolean(expandedNotesIds[dev.id]);
+                  return (
+                    <div
+                      key={dev.id}
+                      className={`rounded-xl border p-3.5 space-y-2 ${subtleCardClass}`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                dev.online ? 'bg-emerald-400' : 'bg-slate-500'
+                              }`}
+                            />
+                            <span className="font-bold text-sm">{dev.name}</span>
+                            {dev.imageKey && (
+                              <span className="font-mono text-[11px] opacity-70">{dev.imageKey}</span>
+                            )}
+                            {dev.status === 'update' ? (
+                              <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 font-bold">
+                                {t.statusUpdate}
+                              </span>
+                            ) : dev.status === 'uptodate' ? (
+                              <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold">
+                                {t.statusUpToDate}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-500/20 text-slate-400 border border-slate-500/30 font-semibold">
+                                {t.statusUnknown}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs opacity-80">
+                            <span>
+                              {t.currentVerShort}{' '}
+                              <span className="font-mono font-semibold">
+                                {dev.currentVersion !== 'unknown' ? `v${dev.currentVersion}` : 'unknown'}
+                              </span>
+                            </span>
+                            <span>
+                              {t.latestVerShort}{' '}
+                              <span className="font-mono font-semibold">
+                                {dev.latestVersion !== '—' ? `v${dev.latestVersion}` : '—'}
+                              </span>
+                            </span>
+                            {dev.buildDate && (
+                              <span>
+                                {t.buildDateLabel}{' '}
+                                <span className="font-mono">{dev.buildDate}</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleDeviceUpdateClick(dev)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                              dev.status === 'update'
+                                ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
+                                : isDark
+                                ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                                : 'bg-slate-200 hover:bg-slate-300 text-slate-800'
+                            }`}
+                          >
+                            <ArrowUpCircle className="w-3.5 h-3.5" />
+                            <span>{t.nodeUpdateBtn}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {dev.notes && (
+                        <div className="pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedNotesIds((prev) => ({
+                                ...prev,
+                                [dev.id]: !prev[dev.id],
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-500 hover:text-cyan-400 cursor-pointer"
+                          >
+                            {notesOpen ? (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            )}
+                            <span>{t.whatsNewToggle}</span>
+                          </button>
+                          {notesOpen && (
+                            <p className="mt-1 pl-4 text-xs opacity-85 leading-relaxed">
+                              {dev.notes}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* 1. Download app.bin */}
-          <div className={`rounded-2xl border p-5 space-y-3 ${cardClass}`}>
+          <div ref={wifiStep1Ref} className={`rounded-2xl border p-5 space-y-3 ${cardClass}`}>
             <div className="space-y-1">
               <h2 className="text-base font-bold flex items-center gap-2">
                 <Upload className="w-4 h-4 text-cyan-500" />
@@ -1241,7 +1554,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = () => {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* TAB 3: MESH NODES (OTA) */}
       {activeTab === 'nodes' && (

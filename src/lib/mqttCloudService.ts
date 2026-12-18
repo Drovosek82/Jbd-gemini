@@ -94,6 +94,7 @@ class MqttCloudService {
   public lastError: string | null = null;
   public lastUpdateMs: number = 0;
   public fwVersion: string = '';
+  public hubImageKey: string = '';
   public otaState: string = 'idle';
   public otaMessage: string = '';
   public allowMosfet: boolean = false;
@@ -349,6 +350,7 @@ class MqttCloudService {
         this.lastUpdateMs = Date.now();
         this.hubStatus = 'online';
         if (typeof d.fwVersion === 'string') this.fwVersion = d.fwVersion;
+        if (typeof d.imageKey === 'string') this.hubImageKey = d.imageKey;
         if (typeof d.allowMosfet === 'boolean') this.allowMosfet = d.allowMosfet;
         if (typeof d.allowOta === 'boolean') this.allowOta = d.allowOta;
         if (typeof d.allowEeprom === 'boolean') this.allowEeprom = d.allowEeprom;

@@ -224,6 +224,7 @@ inline void mqttPublishState() {
   doc["role"] = deviceRole;
   doc["channel"] = hubChannel;
   doc["fwVersion"] = FW_VERSION;
+  doc["imageKey"] = FW_IMAGE_KEY;
   doc["allowMosfet"] = mqttAllowMosfet;
   doc["allowOta"] = mqttAllowOta;
   doc["allowEeprom"] = mqttAllowEeprom;

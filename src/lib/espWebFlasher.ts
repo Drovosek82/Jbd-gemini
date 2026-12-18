@@ -40,6 +40,9 @@ export interface ManifestImageEntry {
   sizeApp: number;
   sha256Merged?: string;
   sha256App?: string;
+  appMd5?: string;
+  mergedMd5?: string;
+  notes?: string;
 }
 
 export interface FirmwareManifest {

@@ -580,7 +580,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   uint8_t roleGuess = 0;
   if (hdr.ttl < MESH_MAX_TTL) {
     roleGuess = ROLE_REPEATER;
-  } else if (hdr.msgType == MSG_HEARTBEAT || hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM) {
+  } else if (hdr.msgType == MSG_HEARTBEAT || hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM || hdr.msgType == MSG_OTA_REQUEST) {
     roleGuess = ROLE_WIFI_HUB;
   } else if (hdr.msgType == MSG_BASIC_INFO || hdr.msgType == MSG_CELLS_1_16 || hdr.msgType == MSG_CELLS_17_24 || hdr.msgType == MSG_ACK_RESP) {
     roleGuess = ROLE_BMS_NODE;
@@ -595,7 +595,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     repeaterDedupCount++;
     return;
   }
-  if (hdr.ttl > 0) {
+  if (hdr.ttl > 0 && hdr.msgType != MSG_OTA_REQUEST) {
     uint8_t nextIdx = (relayWriteIdx + 1) % RELAY_QUEUE_SIZE;
     if (nextIdx != relayReadIdx) {
       RelaySlot& slot = relayQueue[relayWriteIdx];
@@ -616,7 +616,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     MeshHeartbeatPayload hb;
     memcpy(&hb, payload, sizeof(hb));
     lastHubHeartbeat = millis();
-    if (srcMac) {
+    if (srcMac && hdr.ttl == MESH_MAX_TTL) {
       memcpy(knownHubMac, srcMac, 6);
       hasKnownHubMac = true;
     }
@@ -626,13 +626,14 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     return;
   }
   if (hdr.msgType == MSG_OTA_REQUEST && hdr.nodeId == nodeId && payloadLen >= sizeof(MeshOtaRequestPayload)) {
-    lastHubHeartbeat = millis();
     MeshOtaRequestPayload req;
     memcpy(&req, payload, sizeof(req));
-    if (hasKnownHubMac && srcMac && memcmp(srcMac, knownHubMac, 6) != 0 && hdr.ttl == MESH_MAX_TTL) {
-      Serial.println("[Node-OTA] Rejected: MAC does not match known Hub");
+    if (!hasKnownHubMac || srcMac == nullptr || memcmp(srcMac, knownHubMac, 6) != 0 || hdr.ttl != MESH_MAX_TTL) {
+      Serial.printf("[Node-OTA] Rejected: untrusted or relayed OTA_REQUEST (hasKnownHubMac=%d, ttl=%d)\n",
+                    hasKnownHubMac ? 1 : 0, hdr.ttl);
       return;
     }
+    lastHubHeartbeat = millis();
     if (strncmp(req.imageKey, FW_IMAGE_KEY, sizeof(req.imageKey)) != 0) {
       Serial.printf("[Node-OTA] Rejected: imageKey mismatch (got '%s', mine '%s')\n", req.imageKey, FW_IMAGE_KEY);
       MeshOtaStatusPayload st;

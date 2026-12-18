@@ -208,12 +208,18 @@ jobs:
           fi
 
           python3 - << 'PY'
-          import datetime, glob, hashlib, json, os, re
+          import datetime, glob, hashlib, json, os, re, subprocess
 
           ver = os.environ["FW_VER"]
           repo = os.environ["REPO"]
           raw_base = f"https://raw.githubusercontent.com/{repo}/firmware-bin"
           now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          try:
+              commit_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
+              commit_notes = commit_msg.splitlines()[0].strip()[:120] if commit_msg else ""
+          except Exception:
+              commit_notes = ""
 
           def sha256_file(path):
               h = hashlib.sha256()
@@ -221,6 +227,13 @@ jobs:
                   for chunk in iter(lambda: f.read(65536), b""):
                       h.update(chunk)
               return h.hexdigest()
+
+          def md5_file(path):
+              h = hashlib.md5()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest().lower()
 
           manifest = {
               "version": ver,
@@ -241,8 +254,10 @@ jobs:
 
               size_merged = os.path.getsize(merged_path)
               sha_merged = sha256_file(merged_path)
+              md5_merged = md5_file(merged_path)
               size_app = os.path.getsize(app_path) if os.path.exists(app_path) else 0
               sha_app = sha256_file(app_path) if os.path.exists(app_path) else ""
+              md5_app = md5_file(app_path) if os.path.exists(app_path) else ""
 
               entry = {
                   "version": ver,
@@ -259,6 +274,9 @@ jobs:
                   "sizeApp": size_app,
                   "sha256Merged": sha_merged,
                   "sha256App": sha_app,
+                  "appMd5": md5_app,
+                  "mergedMd5": md5_merged,
+                  "notes": commit_notes,
               }
               manifest[key] = {
                   "role": role,

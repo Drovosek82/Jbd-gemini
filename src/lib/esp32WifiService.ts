@@ -61,6 +61,8 @@ class Esp32WifiService {
   public selectedNodeId: number = 1;
   public hubRole: number = 3; // 1=Node, 2=Repeater, 3=Hub
   public hubChannel: number = 1;
+  public hubVersion: string = '';
+  public hubImageKey: string = '';
   public totalPower: number = 0;
   public totalCapacityAh: number = 0;
   public remainingCapacityAh: number = 0;
@@ -461,6 +463,8 @@ class Esp32WifiService {
         if (data) {
           if (data.role !== undefined) this.hubRole = Number(data.role);
           if (data.channel !== undefined) this.hubChannel = Number(data.channel);
+          if (typeof data.fwVersion === 'string') this.hubVersion = data.fwVersion;
+          if (typeof data.imageKey === 'string') this.hubImageKey = data.imageKey;
           if (data.totalPower !== undefined) this.totalPower = Number(data.totalPower);
           if (data.totalCapacityAh !== undefined) this.totalCapacityAh = Number(data.totalCapacityAh);
           if (data.remainingCapacityAh !== undefined) this.remainingCapacityAh = Number(data.remainingCapacityAh);
@@ -571,6 +575,9 @@ class Esp32WifiService {
         this.notify();
         return false;
       }
+
+      if (typeof payload.fwVersion === 'string') this.hubVersion = payload.fwVersion;
+      if (typeof payload.imageKey === 'string') this.hubImageKey = payload.imageKey;
 
       const isBmsOnline = payload.is_online !== false && payload.bms_connected !== false;
       const deviceName = payload.device_name || (uk ? `Батарея #${this.selectedNodeId}` : `Battery #${this.selectedNodeId}`);

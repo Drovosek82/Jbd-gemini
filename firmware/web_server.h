@@ -323,6 +323,7 @@ inline void handleApiNodes() {
   doc["selectedNode"] = (deviceRole == ROLE_WIFI_HUB) ? selectedHubNode : nodeId;
   doc["mqttConnected"] = mqttConnected;
   doc["fwVersion"] = FW_VERSION;
+  doc["imageKey"] = FW_IMAGE_KEY;
 
 #if defined(FW_ROLE_REPEATER)
   doc["relayedCount"] = repeaterRelayedCount;
@@ -399,6 +400,9 @@ inline void handleApiNodes() {
   o["power"] = bmsConnected ? (bmsData.totalVoltage * bmsData.current) : 0.0f;
   o["capacityRemaining"] = bmsConnected ? bmsData.capacityRemaining : 0.0f;
   o["capacityTotal"] = bmsConnected ? bmsData.capacityTotal : 0.0f;
+  o["imageKey"] = FW_IMAGE_KEY;
+  o["version"] = FW_VERSION;
+  o["chip"] = FW_BOARD_CODE;
 
   doc["totalPower"] = bmsConnected ? (bmsData.totalVoltage * bmsData.current) : 0.0f;
   doc["totalCapacityAh"] = bmsConnected ? bmsData.capacityTotal : 0.0f;
@@ -423,6 +427,7 @@ inline void handleData() {
   doc["mqttConnected"] = mqttConnected;
   doc["mqttEnabled"] = mqttEnabled;
   doc["fwVersion"] = FW_VERSION;
+  doc["imageKey"] = FW_IMAGE_KEY;
   doc["wifiConnected"] = wifiConnected;
   doc["wifiInfo"] = wifiConnected ? localIP.toString() : "";
   doc["hwDisplaySupported"] = hwDisplaySupported();

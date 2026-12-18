@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService } from '../lib/esp32WifiService';
+import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import {
@@ -31,11 +32,13 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
     const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
     const unsubTheme = themeManager.subscribe(() => setTick((t) => t + 1));
+    const unsubFw = firmwareUpdates.subscribe(() => setTick((t) => t + 1));
     return () => {
       unsubBle();
       unsubWifi();
       unsubLang();
       unsubTheme();
+      unsubFw();
     };
   }, []);
 
@@ -51,6 +54,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
 
   // Unread notifications count
   const unreadAlerts = bleManager.notifications.filter((n) => !n.isRead).length;
+  const fwUpdateCount = firmwareUpdates.getUpdateCount();
 
   const tabItems = [
     { id: 'fleet', label: t.tabs.fleet },
@@ -59,7 +63,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
     { id: 'charts', label: t.tabs.charts },
     { id: 'notifications', label: t.tabs.notifications, badge: unreadAlerts },
     { id: 'parameters', label: t.tabs.parameters },
-    { id: 'flasher', label: t.tabs.flasher },
+    { id: 'flasher', label: t.tabs.flasher, badge: fwUpdateCount },
     { id: 'logs', label: t.tabs.logs },
     { id: 'about', label: t.tabs.about },
   ];

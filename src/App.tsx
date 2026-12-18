@@ -13,6 +13,7 @@ import { BleConnectModal } from './components/BleConnectModal';
 import { AlertToast } from './components/AlertToast';
 import { bleManager } from './lib/bleManager';
 import { esp32WifiService } from './lib/esp32WifiService';
+import { firmwareUpdates } from './lib/firmwareUpdates';
 import { langManager, translations } from './lib/i18n';
 import { themeManager } from './lib/themeManager';
 import {
@@ -27,6 +28,7 @@ import {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('fleet');
+  const [flasherSubTabReq, setFlasherSubTabReq] = useState<{ tab: 'usb' | 'wifi' | 'nodes' | 'cloud'; seq: number } | null>(null);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [, setTick] = useState(0);
 
@@ -38,12 +40,16 @@ export default function App() {
     const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
     const unsubTheme = themeManager.subscribe(() => setTick((t) => t + 1));
+    const unsubFw = firmwareUpdates.subscribe(() => setTick((t) => t + 1));
     return () => {
       unsubBle();
       unsubLang();
       unsubTheme();
+      unsubFw();
     };
   }, []);
+
+  const fwUpdateCount = firmwareUpdates.getUpdateCount();
 
   const bms = bleManager.bmsData;
   const isSim = bleManager.isSimulationMode;
@@ -107,6 +113,10 @@ export default function App() {
               setActiveTab('dashboard');
             }}
             onOpenConnectModal={() => setIsConnectModalOpen(true)}
+            onOpenFirmwareUpdates={() => {
+              setFlasherSubTabReq((prev) => ({ tab: 'wifi', seq: (prev?.seq || 0) + 1 }));
+              setActiveTab('flasher');
+            }}
           />
         )}
         {activeTab === 'dashboard' && <Dashboard />}
@@ -114,7 +124,12 @@ export default function App() {
         {activeTab === 'charts' && <LiveCharts />}
         {activeTab === 'notifications' && <NotificationSettings />}
         {activeTab === 'parameters' && <ParameterSettings />}
-        {activeTab === 'flasher' && <Esp32FlashingConsole onChangeTab={setActiveTab} />}
+        {activeTab === 'flasher' && (
+          <Esp32FlashingConsole
+            onChangeTab={setActiveTab}
+            requestedSubTab={flasherSubTabReq}
+          />
+        )}
         {activeTab === 'logs' && <BmsInfoConsole />}
         {activeTab === 'about' && <AboutAppPage />}
       </main>
@@ -180,7 +195,7 @@ export default function App() {
             { id: 'fleet', label: tMobile.fleet, icon: Home },
             { id: 'dashboard', label: tMobile.dashboard, icon: Cpu },
             { id: 'cells', label: tMobile.cells, icon: Grid3X3 },
-            { id: 'flasher', label: tMobile.flasher, icon: Zap },
+            { id: 'flasher', label: tMobile.flasher, icon: Zap, badge: fwUpdateCount },
           ].map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -194,7 +209,14 @@ export default function App() {
                   color: active ? 'var(--accent-cyan)' : 'var(--text-muted)',
                 }}
               >
-                <Icon className="w-4 h-4" />
+                <span className="relative inline-flex">
+                  <Icon className="w-4 h-4" />
+                  {item.badge ? (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center leading-none shadow-sm">
+                      {item.badge}
+                    </span>
+                  ) : null}
+                </span>
                 <span className="truncate max-w-full px-1">{item.label}</span>
               </button>
             );

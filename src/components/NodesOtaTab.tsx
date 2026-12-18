@@ -4,18 +4,18 @@ import {
   RefreshCw,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   XCircle,
   ArrowUpCircle,
-  Wifi,
-  Cloud,
-  Layers,
   Radio,
   Clock,
   Loader2,
   ShieldAlert,
 } from 'lucide-react';
 import { mqttCloudService, MqttNodeOtaStatus } from '../lib/mqttCloudService';
-import { esp32WifiService, MeshNodeInfo } from '../lib/esp32WifiService';
+import { esp32WifiService } from '../lib/esp32WifiService';
+import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
 import { FirmwareManifest } from '../lib/espWebFlasher';
 
@@ -34,8 +34,11 @@ interface NodeDisplayItem {
   version: string;
   chip: string;
   latestVer: string;
+  buildDate: string;
+  notes: string;
   hasUpdate: boolean;
   isUpToDate: boolean;
+  isUnknownVersion: boolean;
 }
 
 export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
@@ -43,13 +46,14 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   manifest,
   onNavigateToMqtt,
 }) => {
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
   const [selectedNodeForOta, setSelectedNodeForOta] = useState<NodeDisplayItem | null>(null);
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
   const [queueNodeIds, setQueueNodeIds] = useState<number[]>([]);
   const [confirmUpdateAllOpen, setConfirmUpdateAllOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [expandedNotesIds, setExpandedNotesIds] = useState<Record<number, boolean>>({});
 
   const updatingAllRef = useRef(isUpdatingAll);
   updatingAllRef.current = isUpdatingAll;
@@ -58,10 +62,12 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
     const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
+    const unsubUpdates = firmwareUpdates.subscribe(() => setTick((t) => t + 1));
     return () => {
       unsubMqtt();
       unsubWifi();
       unsubLang();
+      unsubUpdates();
     };
   }, []);
 
@@ -85,29 +91,11 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
       const version = mn?.version || wn?.version || 'unknown';
       const chip = mn?.chip || wn?.chip || (imageKey.includes('c3') ? 'ESP32-C3' : imageKey.includes('s3') ? 'ESP32-S3' : '');
 
-      let latestVer = '—';
-      if (imageKey && manifest) {
-        const mEntry = manifest.images?.[imageKey];
-        if (mEntry?.version) {
-          latestVer = mEntry.version;
-        } else if (manifest.version) {
-          latestVer = manifest.version;
-        }
-      }
-
-      const hasUpdate =
-        online &&
-        Boolean(imageKey) &&
-        latestVer !== '—' &&
-        version !== 'unknown' &&
-        version !== latestVer;
-
-      const isUpToDate =
-        online &&
-        Boolean(imageKey) &&
-        latestVer !== '—' &&
-        version !== 'unknown' &&
-        version === latestVer;
+      const ev = firmwareUpdates.evaluateVersion(imageKey, version);
+      const latestVer = ev.latestVersion;
+      const hasUpdate = online && ev.status === 'update';
+      const isUpToDate = online && ev.status === 'uptodate';
+      const isUnknownVersion = ev.status === 'unknown';
 
       // Only show nodes that have ever been seen or configured
       if (online || Boolean(imageKey) || (mn && mn.lastSeenSec < 999999) || (wn && wn.online)) {
@@ -120,13 +108,16 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
           version,
           chip,
           latestVer,
+          buildDate: ev.buildDate,
+          notes: ev.notes,
           hasUpdate,
           isUpToDate,
+          isUnknownVersion,
         });
       }
     }
     return result;
-  }, [manifest, mqttCloudService.lastState, esp32WifiService.nodesList]);
+  }, [manifest, mqttCloudService.lastState, esp32WifiService.nodesList, tick]);
 
   const otaStatus: MqttNodeOtaStatus | null = mqttCloudService.nodeOtaStatus;
   const isOtaInProgress =
@@ -245,6 +236,12 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   };
 
   const updatableCount = nodes.filter((n) => n.hasUpdate).length;
+  const lastCheckText = firmwareUpdates.lastCheckedAt
+    ? new Date(firmwareUpdates.lastCheckedAt).toLocaleString(
+        lang === 'uk' ? 'uk-UA' : 'en-GB',
+        { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }
+      )
+    : t.neverChecked;
 
   return (
     <div className="space-y-5">
@@ -257,9 +254,38 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
               <span>{t.nodesOtaTitle}</span>
             </h2>
             <p className="text-xs sm:text-sm opacity-75 mt-0.5">{t.nodesOtaSubtitle}</p>
+            <div className="flex flex-wrap items-center gap-2 text-xs opacity-75 mt-1.5">
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {t.lastCheckLabel} {lastCheckText}
+              </span>
+              {firmwareUpdates.lastCheckFailed && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 text-[11px] font-semibold">
+                  {t.checkFailedBadge}
+                </span>
+              )}
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={firmwareUpdates.isChecking}
+              onClick={() => firmwareUpdates.checkForUpdates()}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                firmwareUpdates.isChecking
+                  ? 'opacity-60 cursor-not-allowed'
+                  : isDark
+                  ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                  : 'border-slate-300 hover:bg-slate-50 text-slate-700'
+              }`}
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${firmwareUpdates.isChecking ? 'animate-spin' : ''}`}
+              />
+              <span>{firmwareUpdates.isChecking ? t.checkingNowBtn : t.checkNowBtn}</span>
+            </button>
+
             <button
               type="button"
               disabled={updatableCount === 0 || isOtaInProgress || isUpdatingAll}
@@ -500,25 +526,62 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
 
                       {/* Latest (Manifest) & Status Badge */}
                       <td className="px-4 py-3">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs">
-                            {node.latestVer !== '—' ? `v${node.latestVer}` : '—'}
-                          </span>
-                          {!node.online ? (
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-700/50 text-slate-300">
-                              {t.nodeOffline}
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-xs">
+                              {node.latestVer !== '—' ? `v${node.latestVer}` : '—'}
                             </span>
-                          ) : node.isUpToDate ? (
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-semibold">
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>{t.nodeUpToDate}</span>
-                            </span>
-                          ) : node.hasUpdate ? (
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1 font-bold animate-pulse">
-                              <ArrowUpCircle className="w-3 h-3 text-amber-400" />
-                              <span>{t.nodeUpdateAvailable}</span>
-                            </span>
-                          ) : null}
+                            {!node.online ? (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-700/50 text-slate-300">
+                                {t.nodeOffline}
+                              </span>
+                            ) : node.isUpToDate ? (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-semibold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>{t.nodeUpToDate}</span>
+                              </span>
+                            ) : node.hasUpdate ? (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1 font-bold animate-pulse">
+                                <ArrowUpCircle className="w-3 h-3 text-amber-400" />
+                                <span>{t.nodeUpdateAvailable}</span>
+                              </span>
+                            ) : node.isUnknownVersion ? (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-500/20 text-slate-300 border border-slate-500/30 font-semibold">
+                                {t.statusUnknown}
+                              </span>
+                            ) : null}
+                          </div>
+                          {node.buildDate && (
+                            <div className="text-[10px] opacity-65 font-mono">
+                              {t.buildDateLabel} {node.buildDate}
+                            </div>
+                          )}
+                          {node.notes && (
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedNotesIds((prev) => ({
+                                    ...prev,
+                                    [node.id]: !prev[node.id],
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-500 hover:text-cyan-400 cursor-pointer"
+                              >
+                                {expandedNotesIds[node.id] ? (
+                                  <ChevronDown className="w-3 h-3" />
+                                ) : (
+                                  <ChevronRight className="w-3 h-3" />
+                                )}
+                                <span>{t.whatsNewToggle}</span>
+                              </button>
+                              {expandedNotesIds[node.id] && (
+                                <p className="mt-1 text-[11px] opacity-85 max-w-xs leading-snug">
+                                  {node.notes}
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </td>
 
