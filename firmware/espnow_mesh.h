@@ -318,6 +318,8 @@ inline bool hasKnownHubMac = false;
 #else
 inline bool nodeOtaInProgress = false;
 #endif
+
+#if defined(FW_ROLE_REPEATER)
 // ─── Repeater 48-Entry Circular Dedup Cache ───────────────
 #define REPEATER_DEDUP_SIZE 48
 struct SeenPacket {
