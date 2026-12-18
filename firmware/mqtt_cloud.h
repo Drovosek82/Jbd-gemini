@@ -769,10 +769,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   strncpy(req.apPass, hubTempApPassword.c_str(), sizeof(req.apPass) - 1);
   req.channel = hubChannel;
   IPAddress apIp = WiFi.softAPIP();
-  req.hubIp[0] = apIp[0];
-  req.hubIp[1] = apIp[1];
-  req.hubIp[2] = apIp[2];
-  req.hubIp[3] = apIp[3];
+  req.hubIp = (uint32_t)apIp;
   req.port = 80;
   strncpy(req.path, "/ota/node.bin", sizeof(req.path) - 1);
   req.fileSize = (uint32_t)hubNodeOtaBinSize;
