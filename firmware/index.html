@@ -253,6 +253,19 @@ function gNav(id, el) {
     <button type="button" id="warnDispBtn" class="bwn" style="display:none;padding:5px 10px" onclick="jumpToDisplaySettings()">{{Дисплей||Display}}</button>
   </div>
 
+  <!-- Live Hub / Node OTA Progress Banner -->
+  <div id="otaBanner" style="display:none;margin-bottom:14px;padding:10px 14px;border-radius:12px;border:1px solid rgba(34,211,238,.45);background:rgba(34,211,238,.10)" role="status">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+      <div style="font-size:13px;font-weight:700" id="otaBannerTitle">OTA</div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span class="num" style="font-size:11px;color:var(--mut)" id="otaBannerPct">0%</span>
+        <button type="button" id="otaBannerClose" style="display:none;padding:2px 7px;font-size:11px" onclick="dismissOtaBanner()">✕</button>
+      </div>
+    </div>
+    <div style="font-size:12px;color:var(--txt);margin-bottom:6px" id="otaBannerDesc"></div>
+    <div class="bar" id="otaBannerBarWrap" style="height:7px"><div class="bar-f" id="otaBannerBar" style="width:0%;background:var(--ac)"></div></div>
+  </div>
+
   <!-- Repeater Overview Card (visible only when role === 2) -->
   <div class="box" id="repDashBox" style="display:none;margin-bottom:14px">
     <div class="stitle">
@@ -1482,6 +1495,86 @@ function updateNodeWebLink(ip) {
   }
 }
 
+let dismissedOtaSig = '';
+function dismissOtaBanner() {
+  const b = document.getElementById('otaBanner');
+  if (b && b.dataset.sig) dismissedOtaSig = b.dataset.sig;
+  if (b) b.style.display = 'none';
+}
+
+function fmtNodeOtaStage(no) {
+  const st = no.state || 'idle';
+  const p = Number(no.percent || 0);
+  if (st === 'downloading_hub') return '{{Хаб завантажує прошивку з GitHub у PSRAM||Hub downloading firmware from GitHub}} (' + p + '%)';
+  if (st === 'accepted') return '{{Вузол підтвердив готовність до OTA||Node accepted OTA request}}';
+  if (st === 'connecting') return '{{Вузол підключається до Wi-Fi AP хаба||Node connecting to Hub Wi-Fi AP}}...';
+  if (st === 'downloading') return '{{Завантаження прошивки у вузол||Uploading firmware to node}} (' + p + '%)';
+  if (st === 'verifying') return '{{Перевірка MD5 та флеш-пам’яті||Verifying MD5 & flash integrity}}...';
+  if (st === 'rebooting') return '{{Перезавантаження вузла з новою прошивкою||Node rebooting with new firmware}}...';
+  if (st === 'ok') return '{{Оновлення вузла успішно завершено||Node update completed successfully}}';
+  if (st === 'error') return '{{Помилка||Error}}: ' + (no.error || 'unknown_error');
+  return st;
+}
+
+function renderOtaBanner(d) {
+  const box = document.getElementById('otaBanner');
+  const title = document.getElementById('otaBannerTitle');
+  const desc = document.getElementById('otaBannerDesc');
+  const pctEl = document.getElementById('otaBannerPct');
+  const barWrap = document.getElementById('otaBannerBarWrap');
+  const bar = document.getElementById('otaBannerBar');
+  const closeBtn = document.getElementById('otaBannerClose');
+  if (!box || !title || !desc || !pctEl || !barWrap || !bar || !closeBtn) return;
+
+  const no = d.nodeOta;
+  const hubSt = d.otaState || 'idle';
+  let mode = '';
+  let sig = '';
+  let col = 'var(--ac)';
+  let bg = 'rgba(34,211,238,.10)';
+  let brd = 'rgba(34,211,238,.45)';
+  let pct = 0;
+  let finished = false;
+
+  if (no && no.node && no.state && no.state !== 'idle' && (no.active || no.state === 'ok' || no.state === 'error')) {
+    mode = 'node';
+    sig = 'node:' + no.node + ':' + no.state + ':' + (no.error || '') + ':' + (no.version || '');
+    finished = (no.state === 'ok' || no.state === 'error');
+    pct = (no.state === 'verifying' || no.state === 'rebooting' || no.state === 'ok') ? 100 : Math.max(0, Math.min(100, Number(no.percent || 0)));
+    if (no.state === 'error') { col = 'var(--err)'; bg = 'rgba(244,63,94,.12)'; brd = 'rgba(244,63,94,.45)'; }
+    else if (no.state === 'ok') { col = 'var(--ac2)'; bg = 'rgba(52,211,153,.12)'; brd = 'rgba(52,211,153,.45)'; }
+    title.style.color = col;
+    title.textContent = '{{OTA вузла||Node OTA}} #' + no.node + (no.version ? ' · v' + no.version : '') + (no.elapsedSec ? ' · ' + no.elapsedSec + ' {{с||s}}' : '');
+    desc.textContent = fmtNodeOtaStage(no);
+  } else if (hubSt === 'downloading' || hubSt === 'error' || hubSt === 'success') {
+    mode = 'hub';
+    sig = 'hub:' + hubSt + ':' + (d.otaMessage || '');
+    finished = (hubSt === 'error' || hubSt === 'success');
+    pct = hubSt === 'success' ? 100 : Math.max(0, Math.min(100, Number(d.otaPercent || 0)));
+    if (hubSt === 'error') { col = 'var(--err)'; bg = 'rgba(244,63,94,.12)'; brd = 'rgba(244,63,94,.45)'; }
+    else if (hubSt === 'success') { col = 'var(--ac2)'; bg = 'rgba(52,211,153,.12)'; brd = 'rgba(52,211,153,.45)'; }
+    title.style.color = col;
+    title.textContent = '{{OTA самого Хаба||Hub Firmware OTA}}';
+    desc.textContent = d.otaMessage || hubSt;
+  }
+
+  if (!mode || (finished && sig === dismissedOtaSig)) {
+    box.style.display = 'none';
+    return;
+  }
+
+  box.dataset.sig = sig;
+  box.style.borderColor = brd;
+  box.style.background = bg;
+  box.style.display = '';
+  closeBtn.style.display = finished ? '' : 'none';
+  barWrap.style.display = finished ? 'none' : '';
+  const isErr = mode === 'node' ? Boolean(no && no.state === 'error') : hubSt === 'error';
+  pctEl.textContent = finished ? (isErr ? '✕' : '100%') : (pct + '%');
+  bar.style.width = Math.max(4, pct) + '%';
+  bar.style.background = col;
+}
+
 function renderFlowAndWarnings(d) {
   if (currentRole !== 2) {
     const onlineNodes = cachedNodes.filter(n => n.online && n.bmsConnected);
@@ -1577,6 +1670,7 @@ function loadNodes() {
         document.getElementById('hubChLbl').textContent = d.channel ?? 6;
         document.getElementById('hubTotPwr').textContent = (d.totalPower ?? 0).toFixed(0) + ' {{Вт||W}}';
         document.getElementById('hubTotCap').textContent = (d.remainingCapacityAh ?? 0).toFixed(1) + ' / ' + (d.totalCapacityAh ?? 0).toFixed(1) + ' {{Аг||Ah}}';
+        renderOtaBanner(d);
       }
 
       const mc = document.getElementById('mqttChip');

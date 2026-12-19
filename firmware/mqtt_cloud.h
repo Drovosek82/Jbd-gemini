@@ -30,6 +30,7 @@ inline int mqttLastTlsErr = 0;
 inline String mqttLastTlsErrText = "";
 inline String mqttOtaState = "idle";
 inline String mqttOtaMessage = "";
+inline uint8_t mqttOtaPercent = 0;
 inline bool mqttOtaRequested = false;
 inline bool mqttNtpStarted = false;
 
@@ -214,6 +215,7 @@ inline void mqttPublishOtaStatus(const char* state, const String& msg) {
 
   StaticJsonDocument<256> doc;
   doc["state"] = state;
+  doc["percent"] = mqttOtaPercent;
   doc["version"] = FW_VERSION;
   doc["message"] = msg;
   doc["allowOta"] = mqttAllowOta;
@@ -235,6 +237,17 @@ inline void mqttPublishState() {
   doc["allowEeprom"] = mqttAllowEeprom;
   doc["otaState"] = mqttOtaState;
   doc["otaMessage"] = mqttOtaMessage;
+  doc["otaPercent"] = mqttOtaPercent;
+  if (hubNodeOtaTargetNode > 0 && hubNodeOtaStateStr != "idle") {
+    JsonObject no = doc.createNestedObject("nodeOta");
+    no["active"] = hubNodeOtaActive;
+    no["node"] = hubNodeOtaTargetNode;
+    no["state"] = hubNodeOtaStateStr;
+    no["percent"] = hubNodeOtaPercent;
+    no["version"] = hubNodeOtaVersion;
+    no["error"] = hubNodeOtaError;
+    no["elapsedSec"] = hubNodeOtaStartMs > 0 ? (unsigned long)((millis() - hubNodeOtaStartMs) / 1000UL) : 0UL;
+  }
   doc["wifiConnected"] = wifiConnected;
   doc["wifiInfo"] = wifiConnected ? localIP.toString() : "";
   doc["uptimeSec"] = (unsigned long)(millis() / 1000UL);
@@ -316,6 +329,7 @@ inline void performRemoteHubOta() {
   }
 
   Serial.printf("[OTA-HTTPS] Fetching manifest for key '%s' from %s\n", FW_IMAGE_KEY, FIRMWARE_MANIFEST_URL);
+  mqttOtaPercent = 0;
   mqttPublishOtaStatus("downloading", "Fetching release manifest...");
   mqttClient.loop();
 
@@ -378,6 +392,25 @@ inline void performRemoteHubOta() {
   httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   httpUpdate.rebootOnUpdate(false);
 
+  static unsigned long lastHubOtaPubMs = 0;
+  static int lastHubOtaPubPct = -1;
+  lastHubOtaPubMs = millis();
+  lastHubOtaPubPct = -1;
+  String verTag = latestVer.length() > 0 ? ("v" + latestVer) : String("latest");
+  httpUpdate.onProgress([verTag](int cur, int total) {
+    if (total <= 0) return;
+    int pct = (int)(((unsigned long long)cur * 100ULL) / (unsigned int)total);
+    if (pct > 100) pct = 100;
+    unsigned long now = millis();
+    if (pct - lastHubOtaPubPct >= 10 || (now - lastHubOtaPubMs > 1500 && pct != lastHubOtaPubPct) || pct == 100) {
+      lastHubOtaPubPct = pct;
+      lastHubOtaPubMs = now;
+      mqttOtaPercent = (uint8_t)pct;
+      mqttPublishOtaStatus("downloading", "Downloading " + verTag + ": " + String(pct) + "%");
+      mqttClient.loop();
+    }
+  });
+
   t_httpUpdate_return ret = httpUpdate.update(otaClient, otaUrl);
   switch (ret) {
     case HTTP_UPDATE_FAILED: {
@@ -392,6 +425,7 @@ inline void performRemoteHubOta() {
       break;
     case HTTP_UPDATE_OK:
       Serial.println("[OTA-HTTPS] Update OK! Restarting...");
+      mqttOtaPercent = 100;
       mqttPublishOtaStatus("success", "Update installed, restarting...");
       mqttClient.loop();
       delay(400);
@@ -522,11 +556,13 @@ inline void mqttPublishNodeOtaStatus(uint8_t node, const char* state, uint8_t pe
   if (!mqttClient.connected()) return;
 
   DynamicJsonDocument doc(384);
+  doc["active"] = hubNodeOtaActive;
   doc["node"] = node;
   doc["state"] = hubNodeOtaStateStr;
   doc["percent"] = percent;
   doc["version"] = hubNodeOtaVersion;
   doc["error"] = hubNodeOtaError;
+  doc["elapsedSec"] = hubNodeOtaStartMs > 0 ? (unsigned long)((millis() - hubNodeOtaStartMs) / 1000UL) : 0UL;
 
   String out;
   serializeJson(doc, out);
@@ -596,6 +632,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   hubNodeOtaRebootWaitStartMs = 0;
   hubNodeOtaPercent = 0;
   hubNodeOtaError = "";
+  hubNodeOtaVersion = "";
   hubNodeOtaStatusPending = false;
 
   mqttPublishNodeOtaStatus(targetNode, "downloading_hub", 0, "", "");
@@ -727,6 +764,8 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   size_t downloaded = 0;
   unsigned long dlStart = millis();
   unsigned long lastMqttLoop = millis();
+  unsigned long lastDlPubMs = millis();
+  int lastDlPubPct = 0;
 
   while (binHttp.connected() && downloaded < (size_t)len && (millis() - dlStart < 90000UL)) {
     size_t avail = stream->available();
@@ -737,6 +776,13 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
       if (r > 0) {
         downloaded += (size_t)r;
         dlStart = millis();
+        int dlPct = (int)(((unsigned long long)downloaded * 100ULL) / (size_t)len);
+        if (dlPct > 100) dlPct = 100;
+        if (dlPct - lastDlPubPct >= 10 || (millis() - lastDlPubMs > 1500 && dlPct != lastDlPubPct) || dlPct == 100) {
+          lastDlPubPct = dlPct;
+          lastDlPubMs = millis();
+          mqttPublishNodeOtaStatus(targetNode, "downloading_hub", (uint8_t)dlPct, hubNodeOtaVersion.c_str(), "");
+        }
       }
     } else {
       delay(5);
@@ -1308,6 +1354,7 @@ inline bool mqttAllowEeprom = false;
 inline String mqttLastError = "";
 inline String mqttOtaState = "idle";
 inline String mqttOtaMessage = "";
+inline uint8_t mqttOtaPercent = 0;
 
 inline void loadMqttConfig() {}
 inline void resetMqttConnection() {}

@@ -3,6 +3,7 @@ import { bleManager } from '../lib/bleManager';
 import { esp32WifiService, getNodeWebUrl } from '../lib/esp32WifiService';
 import { langManager, translations } from '../lib/i18n';
 import { RuntimeEstimator } from './RuntimeEstimator';
+import { HubOtaStatusBanner } from './HubOtaStatusBanner';
 import {
   Zap,
   Battery,
@@ -374,6 +375,8 @@ export const Dashboard: React.FC = () => {
               <span className="font-medium leading-snug">{tAgg.noBmsBanner}</span>
             </div>
           )}
+
+          <HubOtaStatusBanner filterNodeId={esp32WifiService.selectedNodeId} />
         </div>
       )}
 

@@ -80,6 +80,19 @@ class Esp32WifiService {
   public remainingCapacityAh: number = 0;
   public onlineCount: number = 0;
   public isDemoMode: boolean = false;
+  public hubOtaState: string = 'idle';
+  public hubOtaMessage: string = '';
+  public hubOtaPercent: number = 0;
+  public nodeOtaStatus: {
+    active?: boolean;
+    node: number;
+    state: string;
+    percent: number;
+    version?: string;
+    error?: string;
+    elapsedSec?: number;
+    updatedAt: number;
+  } | null = null;
 
   // 10-battery mesh nodes state (initialized with 10 slots)
   public nodesList: MeshNodeInfo[] = Array.from({ length: 10 }, (_, i) => ({
@@ -481,6 +494,21 @@ class Esp32WifiService {
           if (data.totalCapacityAh !== undefined) this.totalCapacityAh = Number(data.totalCapacityAh);
           if (data.remainingCapacityAh !== undefined) this.remainingCapacityAh = Number(data.remainingCapacityAh);
           if (data.onlineCount !== undefined) this.onlineCount = Number(data.onlineCount);
+          if (typeof data.otaState === 'string') this.hubOtaState = data.otaState;
+          if (typeof data.otaMessage === 'string') this.hubOtaMessage = data.otaMessage;
+          if (typeof data.otaPercent === 'number') this.hubOtaPercent = data.otaPercent;
+          if (data.nodeOta && typeof data.nodeOta === 'object' && data.nodeOta.node && data.nodeOta.state) {
+            this.nodeOtaStatus = {
+              active: typeof data.nodeOta.active === 'boolean' ? data.nodeOta.active : undefined,
+              node: Number(data.nodeOta.node || 0),
+              state: String(data.nodeOta.state || 'idle'),
+              percent: Number(data.nodeOta.percent || 0),
+              version: typeof data.nodeOta.version === 'string' ? data.nodeOta.version : undefined,
+              error: typeof data.nodeOta.error === 'string' ? data.nodeOta.error : undefined,
+              elapsedSec: typeof data.nodeOta.elapsedSec === 'number' ? data.nodeOta.elapsedSec : undefined,
+              updatedAt: Date.now(),
+            };
+          }
 
           if (Array.isArray(data.nodes)) {
             data.nodes.forEach((n: any) => {

@@ -216,10 +216,38 @@ jobs:
           now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
           try:
-              commit_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
-              commit_notes = commit_msg.splitlines()[0].strip()[:120] if commit_msg else ""
+              full_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%B"], text=True).strip()
+              first_line = full_msg.splitlines()[0].strip()[:160] if full_msg else ""
+              commit_notes = first_line
           except Exception:
+              full_msg = ""
               commit_notes = ""
+
+          notes_uk = ""
+          notes_en = ""
+          m_uk = re.search(r"\[uk:\s*([^\]]+)\]", full_msg, re.IGNORECASE)
+          m_en = re.search(r"\[en:\s*([^\]]+)\]", full_msg, re.IGNORECASE)
+          if m_uk:
+              notes_uk = m_uk.group(1).strip()[:200]
+          if m_en:
+              notes_en = m_en.group(1).strip()[:200]
+          if not notes_uk or not notes_en:
+              for raw_line in full_msg.splitlines():
+                  parts = [p.strip() for p in raw_line.split("|")]
+                  for part in parts:
+                      lm_uk = re.match(r"^(?:uk|ua)\s*:\s*(.+)$", part, re.IGNORECASE)
+                      lm_en = re.match(r"^en\s*:\s*(.+)$", part, re.IGNORECASE)
+                      if lm_uk and not notes_uk:
+                          notes_uk = lm_uk.group(1).strip()[:200]
+                      elif lm_en and not notes_en:
+                          notes_en = lm_en.group(1).strip()[:200]
+
+          has_cyr = bool(re.search(r"[а-яА-ЯіІїЇєЄґҐ]", commit_notes))
+          notes_lang = "uk" if has_cyr else "en"
+          if not notes_uk and has_cyr:
+              notes_uk = commit_notes
+          if not notes_en and not has_cyr:
+              notes_en = commit_notes
 
           def sha256_file(path):
               h = hashlib.sha256()
@@ -277,6 +305,9 @@ jobs:
                   "appMd5": md5_app,
                   "mergedMd5": md5_merged,
                   "notes": commit_notes,
+                  "notesUk": notes_uk,
+                  "notesEn": notes_en,
+                  "notesLang": notes_lang,
               }
               manifest[key] = {
                   "role": role,

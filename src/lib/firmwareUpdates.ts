@@ -6,6 +6,7 @@ import {
 } from './espWebFlasher';
 import { esp32WifiService } from './esp32WifiService';
 import { mqttCloudService } from './mqttCloudService';
+import { langManager } from './i18n';
 
 export type DeviceUpdateStatusKind = 'update' | 'uptodate' | 'unknown';
 
@@ -32,6 +33,9 @@ export interface DeviceFirmwareStatus {
   latestVersion: string;
   buildDate: string;
   notes: string;
+  notesUk?: string;
+  notesEn?: string;
+  notesLang?: 'uk' | 'en';
   appUrl?: string;
   appMd5?: string;
   status: DeviceUpdateStatusKind;
@@ -87,6 +91,93 @@ function inferChipFromKey(imageKey: string): string {
   if (imageKey.includes('_c3_')) return 'ESP32-C3';
   if (imageKey.includes('_s3_')) return 'ESP32-S3';
   return '';
+}
+
+const CYRILLIC_RE = /[а-яА-ЯіІїЇєЄґҐ]/;
+
+function localizeCommitPrefix(text: string, lang: 'uk' | 'en'): string {
+  if (lang === 'uk') {
+    return text
+      .replace(/^\s*feat(?:\([^)]*\))?:\s*/i, 'Нове: ')
+      .replace(/^\s*fix(?:\([^)]*\))?:\s*/i, 'Виправлено: ')
+      .replace(/^\s*perf(?:\([^)]*\))?:\s*/i, 'Оптимізація: ')
+      .replace(/^\s*refactor(?:\([^)]*\))?:\s*/i, 'Покращення: ')
+      .replace(/^\s*chore(?:\([^)]*\))?:\s*/i, 'Оновлення: ')
+      .replace(/^\s*docs(?:\([^)]*\))?:\s*/i, 'Документація: ')
+      .replace(/^\s*style(?:\([^)]*\))?:\s*/i, 'Стиль: ');
+  }
+  return text
+    .replace(/^\s*Нове(?:\s+функціонал)?:\s*/i, 'Added: ')
+    .replace(/^\s*Виправлено:\s*/i, 'Fixed: ')
+    .replace(/^\s*Оптимізація:\s*/i, 'Improved: ')
+    .replace(/^\s*Покращення:\s*/i, 'Improved: ')
+    .replace(/^\s*Оновлення:\s*/i, 'Updated: ')
+    .replace(/^\s*Документація:\s*/i, 'Docs: ');
+}
+
+export function resolveLocalizedNotes(
+  entry:
+    | { notes?: string; notesUk?: string; notesEn?: string; notesLang?: 'uk' | 'en' }
+    | undefined,
+  lang: 'uk' | 'en'
+): { text: string; isFallbackLang: boolean; originalLang: 'uk' | 'en' | null } {
+  if (!entry) return { text: '', isFallbackLang: false, originalLang: null };
+
+  const explicitUk = entry.notesUk?.trim() || '';
+  const explicitEn = entry.notesEn?.trim() || '';
+  if (lang === 'uk' && explicitUk) {
+    return { text: explicitUk, isFallbackLang: false, originalLang: 'uk' };
+  }
+  if (lang === 'en' && explicitEn) {
+    return { text: explicitEn, isFallbackLang: false, originalLang: 'en' };
+  }
+
+  const raw = entry.notes?.trim() || '';
+  if (raw) {
+    // Support inline bilingual tags like "[uk: ...] [en: ...]" or "UK: ... | EN: ..."
+    const bracketUk = raw.match(/\[uk:\s*([^\]]+)\]/i)?.[1]?.trim() || '';
+    const bracketEn = raw.match(/\[en:\s*([^\]]+)\]/i)?.[1]?.trim() || '';
+    if (lang === 'uk' && bracketUk) {
+      return { text: bracketUk, isFallbackLang: false, originalLang: 'uk' };
+    }
+    if (lang === 'en' && bracketEn) {
+      return { text: bracketEn, isFallbackLang: false, originalLang: 'en' };
+    }
+
+    let pipeUk = '';
+    let pipeEn = '';
+    for (const part of raw.split('|').map((s) => s.trim())) {
+      const mUk = part.match(/^(?:uk|ua)\s*:\s*(.+)$/i);
+      const mEn = part.match(/^en\s*:\s*(.+)$/i);
+      if (mUk && !pipeUk) pipeUk = mUk[1].trim();
+      if (mEn && !pipeEn) pipeEn = mEn[1].trim();
+    }
+    if (lang === 'uk' && pipeUk) {
+      return { text: pipeUk, isFallbackLang: false, originalLang: 'uk' };
+    }
+    if (lang === 'en' && pipeEn) {
+      return { text: pipeEn, isFallbackLang: false, originalLang: 'en' };
+    }
+
+    const detected: 'uk' | 'en' = entry.notesLang || (CYRILLIC_RE.test(raw) ? 'uk' : 'en');
+    const localized = localizeCommitPrefix(raw, lang);
+    return {
+      text: localized,
+      isFallbackLang: detected !== lang,
+      originalLang: detected,
+    };
+  }
+
+  const fallback = lang === 'uk' ? explicitEn : explicitUk;
+  if (fallback) {
+    return {
+      text: localizeCommitPrefix(fallback, lang),
+      isFallbackLang: true,
+      originalLang: lang === 'uk' ? 'en' : 'uk',
+    };
+  }
+
+  return { text: '', isFallbackLang: false, originalLang: null };
 }
 
 function parseManifestResponse(data: any): FirmwareManifest | null {
@@ -424,6 +515,9 @@ class FirmwareUpdatesService {
     latestVersion: string;
     buildDate: string;
     notes: string;
+    notesUk?: string;
+    notesEn?: string;
+    notesLang?: 'uk' | 'en';
     appUrl?: string;
     appMd5?: string;
   } {
@@ -433,7 +527,14 @@ class FirmwareUpdatesService {
     const entry = key && this.manifest?.images ? this.manifest.images[key] : undefined;
     const latestVer = entry?.version?.trim() || '';
     const buildDate = entry?.date || this.manifest?.generatedAt || '';
-    const notes = entry?.notes?.trim() || '';
+    const resolved = resolveLocalizedNotes(entry, langManager.lang);
+    const notes = resolved.text;
+    const notesMeta = {
+      notes,
+      notesUk: entry?.notesUk,
+      notesEn: entry?.notesEn,
+      notesLang: entry?.notesLang,
+    };
 
     // Unknown if imageKey is missing or current version isn't a valid numeric version
     if (!key || !parseNumericVersion(curVer)) {
@@ -441,7 +542,7 @@ class FirmwareUpdatesService {
         status: 'unknown',
         latestVersion: latestVer || '—',
         buildDate,
-        notes,
+        ...notesMeta,
         appUrl: entry?.appUrl,
         appMd5: entry?.appMd5,
       };
@@ -453,7 +554,7 @@ class FirmwareUpdatesService {
         status: 'unknown',
         latestVersion: latestVer || '—',
         buildDate,
-        notes,
+        ...notesMeta,
         appUrl: entry?.appUrl,
         appMd5: entry?.appMd5,
       };
@@ -465,7 +566,7 @@ class FirmwareUpdatesService {
         status: 'unknown',
         latestVersion: latestVer,
         buildDate,
-        notes,
+        ...notesMeta,
         appUrl: entry.appUrl,
         appMd5: entry.appMd5,
       };
@@ -475,7 +576,7 @@ class FirmwareUpdatesService {
       status: cmp > 0 ? 'update' : 'uptodate',
       latestVersion: latestVer,
       buildDate,
-      notes,
+      ...notesMeta,
       appUrl: entry.appUrl,
       appMd5: entry.appMd5,
     };
@@ -504,6 +605,9 @@ class FirmwareUpdatesService {
         latestVersion: ev.latestVersion,
         buildDate: ev.buildDate,
         notes: ev.notes,
+        notesUk: ev.notesUk,
+        notesEn: ev.notesEn,
+        notesLang: ev.notesLang,
         appUrl: ev.appUrl,
         appMd5: ev.appMd5,
         status: ev.status,
@@ -548,6 +652,9 @@ class FirmwareUpdatesService {
           latestVersion: ev.latestVersion,
           buildDate: ev.buildDate,
           notes: ev.notes,
+          notesUk: ev.notesUk,
+          notesEn: ev.notesEn,
+          notesLang: ev.notesLang,
           appUrl: ev.appUrl,
           appMd5: ev.appMd5,
           status: ev.status,
@@ -576,6 +683,9 @@ class FirmwareUpdatesService {
             latestVersion: ev.latestVersion,
             buildDate: ev.buildDate,
             notes: ev.notes,
+            notesUk: ev.notesUk,
+            notesEn: ev.notesEn,
+            notesLang: ev.notesLang,
             appUrl: ev.appUrl,
             appMd5: ev.appMd5,
             status: ev.status,

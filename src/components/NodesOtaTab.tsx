@@ -12,12 +12,14 @@ import {
   Clock,
   Loader2,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import { mqttCloudService, MqttNodeOtaStatus } from '../lib/mqttCloudService';
 import { esp32WifiService } from '../lib/esp32WifiService';
-import { firmwareUpdates } from '../lib/firmwareUpdates';
+import { firmwareUpdates, resolveLocalizedNotes } from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
 import { FirmwareManifest } from '../lib/espWebFlasher';
+import { formatNodeOtaStage, getNodeOtaStepIndex } from './HubOtaStatusBanner';
 
 interface NodesOtaTabProps {
   isDark: boolean;
@@ -36,6 +38,9 @@ interface NodeDisplayItem {
   latestVer: string;
   buildDate: string;
   notes: string;
+  notesUk?: string;
+  notesEn?: string;
+  notesLang?: 'uk' | 'en';
   hasUpdate: boolean;
   isUpToDate: boolean;
   isUnknownVersion: boolean;
@@ -110,6 +115,9 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
           latestVer,
           buildDate: ev.buildDate,
           notes: ev.notes,
+          notesUk: ev.notesUk,
+          notesEn: ev.notesEn,
+          notesLang: ev.notesLang,
           hasUpdate,
           isUpToDate,
           isUnknownVersion,
@@ -196,44 +204,7 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     ? 'bg-slate-950/60 border-slate-800 text-slate-200'
     : 'bg-slate-50 border-slate-200 text-slate-800';
 
-  const formatStage = (status: MqttNodeOtaStatus) => {
-    switch (status.state) {
-      case 'downloading_hub':
-        return lang === 'uk'
-          ? 'Хаб завантажує прошивку з GitHub у PSRAM...'
-          : 'Hub is downloading firmware binary from GitHub...';
-      case 'accepted':
-        return lang === 'uk'
-          ? 'Вузол підтвердив готовність до OTA'
-          : 'Node accepted OTA request';
-      case 'connecting':
-        return lang === 'uk'
-          ? 'Вузол підключається до точки доступу Хаба...'
-          : 'Node is connecting to Hub temporary Wi-Fi AP...';
-      case 'downloading':
-        return lang === 'uk'
-          ? `Завантаження прошивки у вузол (${status.percent}%)`
-          : `Downloading firmware to Node (${status.percent}%)`;
-      case 'verifying':
-        return lang === 'uk'
-          ? 'Перевірка цілісності MD5 та образу флеш-пам’яті...'
-          : 'Verifying MD5 and flash partition integrity...';
-      case 'rebooting':
-        return lang === 'uk'
-          ? 'Перезавантаження вузла з новою прошивкою...'
-          : 'Node is rebooting with new firmware...';
-      case 'ok':
-        return lang === 'uk'
-          ? 'Оновлення завершено успішно! Вузол активний з новою версією.'
-          : 'Update successful! Node returned online with new version.';
-      case 'error':
-        return lang === 'uk'
-          ? `Помилка: ${status.error || 'unknown_error'}`
-          : `Error: ${status.error || 'unknown_error'}`;
-      default:
-        return status.state;
-    }
-  };
+  const formatStage = (status: MqttNodeOtaStatus) => formatNodeOtaStage(status, lang);
 
   const updatableCount = nodes.filter((n) => n.hasUpdate).length;
   const lastCheckText = firmwareUpdates.lastCheckedAt
@@ -385,26 +356,89 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                   v{otaStatus.version}
                 </span>
               )}
+              {typeof otaStatus.elapsedSec === 'number' && otaStatus.elapsedSec > 0 && (
+                <span className="inline-flex items-center gap-1 text-xs font-mono opacity-75">
+                  <Clock className="w-3.5 h-3.5" />
+                  {otaStatus.elapsedSec}{lang === 'uk' ? ' с' : 's'}
+                </span>
+              )}
             </div>
 
-            {isUpdatingAll && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs opacity-75">
-                  {lang === 'uk' ? 'Черга "Оновити всі":' : 'Queue "Update All":'}{' '}
-                  {queueNodeIds.length} {lang === 'uk' ? 'вузлів залишилось' : 'nodes left'}
+            <div className="flex items-center gap-2">
+              {otaStatus.state !== 'error' && otaStatus.state !== 'ok' && (
+                <span className="text-xs font-mono font-bold text-cyan-400">
+                  {otaStatus.state === 'verifying' || otaStatus.state === 'rebooting'
+                    ? '100%'
+                    : `${Math.max(0, Math.min(100, otaStatus.percent || 0))}%`}
                 </span>
+              )}
+              {isUpdatingAll && (
+                <>
+                  <span className="text-xs opacity-75">
+                    {lang === 'uk' ? 'Черга "Оновити всі":' : 'Queue "Update All":'}{' '}
+                    {queueNodeIds.length} {lang === 'uk' ? 'вузлів залишилось' : 'nodes left'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={cancelUpdateAll}
+                    className="px-2 py-0.5 rounded text-xs bg-rose-600/30 hover:bg-rose-600/50 text-rose-300 font-semibold cursor-pointer"
+                  >
+                    {lang === 'uk' ? 'Зупинити' : 'Stop'}
+                  </button>
+                </>
+              )}
+              {(otaStatus.state === 'ok' || otaStatus.state === 'error') && !isUpdatingAll && (
                 <button
                   type="button"
-                  onClick={cancelUpdateAll}
-                  className="px-2 py-0.5 rounded text-xs bg-rose-600/30 hover:bg-rose-600/50 text-rose-300 font-semibold cursor-pointer"
+                  aria-label={lang === 'uk' ? 'Закрити' : 'Dismiss'}
+                  onClick={() => {
+                    mqttCloudService.dismissedNodeOtaSig = `node:${otaStatus.node}:${otaStatus.state}:${otaStatus.error || ''}:${otaStatus.version || ''}`;
+                    mqttCloudService.nodeOtaStatus = null;
+                    setTick((v) => v + 1);
+                  }}
+                  className="p-1 rounded-lg hover:bg-white/10 opacity-75 hover:opacity-100 cursor-pointer"
                 >
-                  {lang === 'uk' ? 'Зупинити' : 'Stop'}
+                  <X className="w-4 h-4" />
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           <p className="text-xs sm:text-sm font-medium">{formatStage(otaStatus)}</p>
+
+          {/* 4-Step Pipeline Indicator */}
+          {otaStatus.state !== 'error' && (
+            <div className="grid grid-cols-4 gap-2 pt-0.5">
+              {(lang === 'uk'
+                ? ['1. Хаб (GitHub)', '2. Wi-Fi з’єднання', '3. Запис у вузол', '4. Перезапуск']
+                : ['1. Hub (GitHub)', '2. Wi-Fi link', '3. Node flash', '4. Reboot']
+              ).map((label, i) => {
+                const stepIdx = getNodeOtaStepIndex(otaStatus.state);
+                const done = otaStatus.state === 'ok' || i < stepIdx;
+                const current = otaStatus.state !== 'ok' && i === stepIdx;
+                return (
+                  <div key={label} className="space-y-1">
+                    <div
+                      className={`h-1.5 rounded-full transition-all ${
+                        done ? 'bg-emerald-400' : current ? 'bg-cyan-400' : 'bg-slate-600/30'
+                      }`}
+                    />
+                    <div
+                      className={`text-[10px] truncate ${
+                        done
+                          ? 'text-emerald-400'
+                          : current
+                          ? 'text-cyan-400 font-bold'
+                          : 'opacity-60'
+                      }`}
+                    >
+                      {label}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {/* Progress Bar */}
           {otaStatus.state !== 'error' && otaStatus.state !== 'ok' && (
@@ -416,7 +450,7 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                     5,
                     otaStatus.state === 'verifying' || otaStatus.state === 'rebooting'
                       ? 100
-                      : otaStatus.percent || 10
+                      : otaStatus.percent || 5
                   )}%`,
                 }}
               />
@@ -556,32 +590,41 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                               {t.buildDateLabel} {node.buildDate}
                             </div>
                           )}
-                          {node.notes && (
-                            <div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedNotesIds((prev) => ({
-                                    ...prev,
-                                    [node.id]: !prev[node.id],
-                                  }))
-                                }
-                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-500 hover:text-cyan-400 cursor-pointer"
-                              >
-                                {expandedNotesIds[node.id] ? (
-                                  <ChevronDown className="w-3 h-3" />
-                                ) : (
-                                  <ChevronRight className="w-3 h-3" />
+                          {(() => {
+                            const localized = resolveLocalizedNotes(node, lang);
+                            if (!localized.text) return null;
+                            return (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedNotesIds((prev) => ({
+                                      ...prev,
+                                      [node.id]: !prev[node.id],
+                                    }))
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-500 hover:text-cyan-400 cursor-pointer"
+                                >
+                                  {expandedNotesIds[node.id] ? (
+                                    <ChevronDown className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronRight className="w-3 h-3" />
+                                  )}
+                                  <span>{t.whatsNewToggle}</span>
+                                </button>
+                                {expandedNotesIds[node.id] && (
+                                  <p className="mt-1 text-[11px] opacity-85 max-w-xs leading-snug">
+                                    {localized.isFallbackLang && localized.originalLang && (
+                                      <span className="mr-1 px-1 py-0.5 rounded bg-slate-500/20 text-[9px] font-mono uppercase opacity-80">
+                                        {localized.originalLang}
+                                      </span>
+                                    )}
+                                    {localized.text}
+                                  </p>
                                 )}
-                                <span>{t.whatsNewToggle}</span>
-                              </button>
-                              {expandedNotesIds[node.id] && (
-                                <p className="mt-1 text-[11px] opacity-85 max-w-xs leading-snug">
-                                  {node.notes}
-                                </p>
-                              )}
-                            </div>
-                          )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </td>
 

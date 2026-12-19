@@ -8,6 +8,7 @@ import { SourceBadge } from './SourceBadge';
 import { EnergyFlow } from './EnergyFlow';
 import { BatteryIcon } from './BatteryIcon';
 import { PowerChart } from './PowerChart';
+import { HubOtaStatusBanner } from './HubOtaStatusBanner';
 import {
   Zap,
   Activity,
@@ -343,6 +344,9 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
               </div>
             );
           })()}
+
+          {/* Live Hub / Node OTA Status Banner */}
+          <HubOtaStatusBanner />
 
           {/* 4. YELLOW WARNING BANNER (hidden when no warnings) */}
           {warnings.hasAny && (

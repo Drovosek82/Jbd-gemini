@@ -23,6 +23,7 @@ import {
   validateMqttWsPort,
 } from '../lib/mqttCloudService';
 import { langManager } from '../lib/i18n';
+import { HubOtaStatusBanner, formatHubOtaStateLabel } from './HubOtaStatusBanner';
 import { MqttCloudControlPanel } from './MqttCloudControlPanel';
 import { EmqxSetupGuide } from './EmqxSetupGuide';
 
@@ -395,10 +396,20 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           </h3>
           <div className="text-xs space-y-1 opacity-85">
             <div>{uk ? 'Версія прошивки:' : 'Firmware version:'} <b className="font-mono">{mqttCloudService.fwVersion || '—'}</b></div>
-            <div>{uk ? 'Стан OTA:' : 'OTA state:'} <b className="font-mono">{mqttCloudService.otaState}</b> {mqttCloudService.otaMessage && `— ${mqttCloudService.otaMessage}`}</div>
+            <div>
+              {uk ? 'Стан OTA:' : 'OTA state:'}{' '}
+              <b className="font-mono">
+                {formatHubOtaStateLabel(mqttCloudService.otaState, langManager.lang)}
+                {mqttCloudService.otaState === 'downloading' && mqttCloudService.otaPercent > 0
+                  ? ` (${mqttCloudService.otaPercent}%)`
+                  : ''}
+              </b>{' '}
+              {mqttCloudService.otaMessage && `— ${mqttCloudService.otaMessage}`}
+            </div>
             <div>{uk ? 'Дозвіл MOSFET:' : 'MOSFET allowed:'} <b>{mqttCloudService.allowMosfet ? (uk ? 'так' : 'yes') : (uk ? 'ні (вимкнено на платі)' : 'no (disabled on board)')}</b></div>
             <div>{uk ? 'Дозвіл OTA:' : 'OTA allowed:'} <b>{mqttCloudService.allowOta ? (uk ? 'так' : 'yes') : (uk ? 'ні (вимкнено на платі)' : 'no (disabled on board)')}</b></div>
           </div>
+          <HubOtaStatusBanner />
           <button
             type="button"
             disabled={!mqttCloudService.allowOta}

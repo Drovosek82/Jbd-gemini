@@ -32,11 +32,13 @@ export interface MqttAuditEntry {
 }
 
 export interface MqttNodeOtaStatus {
+  active?: boolean;
   node: number;
   state: string; // 'downloading_hub' | 'accepted' | 'connecting' | 'downloading' | 'verifying' | 'rebooting' | 'ok' | 'error' | 'idle'
   percent: number;
   version?: string;
   error?: string;
+  elapsedSec?: number;
   updatedAt: number;
 }
 
@@ -116,12 +118,15 @@ class MqttCloudService {
   public hubImageKey: string = '';
   public otaState: string = 'idle';
   public otaMessage: string = '';
+  public otaPercent: number = 0;
   public allowMosfet: boolean = false;
   public allowOta: boolean = false;
   public allowEeprom: boolean = false;
   public auditLog: MqttAuditEntry[] = [];
   public lastResult: MqttCommandResult | null = null;
   public nodeOtaStatus: MqttNodeOtaStatus | null = null;
+  public dismissedNodeOtaSig: string = '';
+  public dismissedHubOtaSig: string = '';
   public lastState: any = null;
 
   // Separate Control account state (ONLY in page memory — NEVER persisted to localStorage!)
@@ -319,6 +324,7 @@ class MqttCloudService {
         if (typeof d.state === 'string') this.otaState = d.state;
         if (typeof d.version === 'string') this.fwVersion = d.version;
         if (typeof d.message === 'string') this.otaMessage = d.message;
+        if (typeof d.percent === 'number') this.otaPercent = d.percent;
         if (typeof d.allowOta === 'boolean') this.allowOta = d.allowOta;
       } catch {
         // ignore malformed json
@@ -331,11 +337,13 @@ class MqttCloudService {
       try {
         const d = JSON.parse(text);
         this.nodeOtaStatus = {
+          active: typeof d.active === 'boolean' ? d.active : undefined,
           node: Number(d.node || 0),
           state: String(d.state || 'idle'),
           percent: Number(d.percent || 0),
           version: typeof d.version === 'string' ? d.version : undefined,
           error: typeof d.error === 'string' ? d.error : undefined,
+          elapsedSec: typeof d.elapsedSec === 'number' ? d.elapsedSec : undefined,
           updatedAt: Date.now(),
         };
       } catch {
@@ -387,6 +395,27 @@ class MqttCloudService {
         if (typeof d.allowEeprom === 'boolean') this.allowEeprom = d.allowEeprom;
         if (typeof d.otaState === 'string') this.otaState = d.otaState;
         if (typeof d.otaMessage === 'string') this.otaMessage = d.otaMessage;
+        if (typeof d.otaPercent === 'number') this.otaPercent = d.otaPercent;
+        if (d.nodeOta && typeof d.nodeOta === 'object' && d.nodeOta.node && d.nodeOta.state) {
+          const nextState = String(d.nodeOta.state || 'idle');
+          const nextNode = Number(d.nodeOta.node || 0);
+          const nextVer = typeof d.nodeOta.version === 'string' ? d.nodeOta.version : undefined;
+          const nextErr = typeof d.nodeOta.error === 'string' ? d.nodeOta.error : undefined;
+          const nextSig = `node:${nextNode}:${nextState}:${nextErr || ''}:${nextVer || ''}`;
+          const isFinished = nextState === 'ok' || nextState === 'error';
+          if (!(isFinished && nextSig === this.dismissedNodeOtaSig)) {
+            this.nodeOtaStatus = {
+              active: typeof d.nodeOta.active === 'boolean' ? d.nodeOta.active : undefined,
+              node: nextNode,
+              state: nextState,
+              percent: Number(d.nodeOta.percent || 0),
+              version: nextVer,
+              error: nextErr,
+              elapsedSec: typeof d.nodeOta.elapsedSec === 'number' ? d.nodeOta.elapsedSec : undefined,
+              updatedAt: Date.now(),
+            };
+          }
+        }
 
         // Feed into shared esp32WifiService structures so Dashboard/Fleet/RuntimeEstimator work seamlessly
         esp32WifiService.isDemoMode = false;

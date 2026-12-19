@@ -1050,7 +1050,22 @@ static void _renderHubOverview() {
   uint16_t warnBorder = COLOR_BORDER;
   uint8_t warnType = 0;
   char warnBuf[48];
-  if (faultId > 0) {
+  if (hubNodeOtaActive && hubNodeOtaTargetNode > 0) {
+    warnCol = COLOR_ACC;
+    warnBorder = COLOR_ACC;
+    warnType = 2;
+    if (hubNodeOtaStateStr == "downloading_hub") {
+      snprintf(warnBuf, sizeof(warnBuf), STR_FMT_HUB_OTA_DL, hubNodeOtaTargetNode, hubNodeOtaPercent);
+    } else if (hubNodeOtaStateStr == "downloading") {
+      snprintf(warnBuf, sizeof(warnBuf), STR_FMT_HUB_OTA_NODE_DL, hubNodeOtaTargetNode, hubNodeOtaPercent);
+    } else if (hubNodeOtaStateStr == "verifying") {
+      snprintf(warnBuf, sizeof(warnBuf), STR_FMT_HUB_OTA_VERIFY, hubNodeOtaTargetNode);
+    } else if (hubNodeOtaStateStr == "rebooting") {
+      snprintf(warnBuf, sizeof(warnBuf), STR_FMT_HUB_OTA_REBOOT, hubNodeOtaTargetNode);
+    } else {
+      snprintf(warnBuf, sizeof(warnBuf), STR_FMT_HUB_OTA_CONN, hubNodeOtaTargetNode);
+    }
+  } else if (faultId > 0) {
     warnCol = COLOR_RED;
     warnBorder = COLOR_RED;
     warnType = 1;

@@ -40,7 +40,7 @@ import {
   GITHUB_RELEASES_URL,
   GITHUB_REPO_URL,
 } from '../lib/espWebFlasher';
-import { firmwareUpdates, DeviceFirmwareStatus } from '../lib/firmwareUpdates';
+import { firmwareUpdates, DeviceFirmwareStatus, resolveLocalizedNotes } from '../lib/firmwareUpdates';
 import { mqttCloudService } from '../lib/mqttCloudService';
 import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
@@ -795,30 +795,40 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
         )}
 
         {/* Collapsible release notes ("Що нового") for selected target when present in manifest */}
-        {manifest?.images?.[target.key]?.notes && (
-          <div className={`rounded-xl border px-3.5 py-2 text-xs ${subtleCardClass}`}>
-            <button
-              type="button"
-              onClick={() => setShowTargetNotes((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 font-semibold cursor-pointer hover:text-cyan-400 transition-colors"
-            >
-              {showTargetNotes ? (
-                <ChevronDown className="w-3.5 h-3.5 text-cyan-500" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5 text-cyan-500" />
+        {(() => {
+          const entry = manifest?.images?.[target.key];
+          const localized = resolveLocalizedNotes(entry, lang);
+          if (!localized.text) return null;
+          return (
+            <div className={`rounded-xl border px-3.5 py-2 text-xs ${subtleCardClass}`}>
+              <button
+                type="button"
+                onClick={() => setShowTargetNotes((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 font-semibold cursor-pointer hover:text-cyan-400 transition-colors"
+              >
+                {showTargetNotes ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-cyan-500" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-cyan-500" />
+                )}
+                <span>{t.whatsNewToggle}</span>
+                {entry?.version && (
+                  <span className="font-mono opacity-75">v{entry.version}</span>
+                )}
+              </button>
+              {showTargetNotes && (
+                <p className="mt-1.5 pl-5 opacity-85 leading-relaxed">
+                  {localized.isFallbackLang && localized.originalLang && (
+                    <span className="mr-1.5 px-1 py-0.5 rounded bg-slate-500/20 text-[10px] font-mono uppercase opacity-80">
+                      {localized.originalLang}
+                    </span>
+                  )}
+                  {localized.text}
+                </p>
               )}
-              <span>{t.whatsNewToggle}</span>
-              {manifest.images[target.key].version && (
-                <span className="font-mono opacity-75">v{manifest.images[target.key].version}</span>
-              )}
-            </button>
-            {showTargetNotes && (
-              <p className="mt-1.5 pl-5 opacity-85 leading-relaxed">
-                {manifest.images[target.key].notes}
-              </p>
-            )}
-          </div>
-        )}
+            </div>
+          );
+        })()}
       </div>
       )}
 
@@ -1433,32 +1443,41 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                         </div>
                       </div>
 
-                      {dev.notes && (
-                        <div className="pt-0.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedNotesIds((prev) => ({
-                                ...prev,
-                                [dev.id]: !prev[dev.id],
-                              }))
-                            }
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-500 hover:text-cyan-400 cursor-pointer"
-                          >
-                            {notesOpen ? (
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5" />
+                      {(() => {
+                        const localized = resolveLocalizedNotes(dev, lang);
+                        if (!localized.text) return null;
+                        return (
+                          <div className="pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedNotesIds((prev) => ({
+                                  ...prev,
+                                  [dev.id]: !prev[dev.id],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-500 hover:text-cyan-400 cursor-pointer"
+                            >
+                              {notesOpen ? (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              )}
+                              <span>{t.whatsNewToggle}</span>
+                            </button>
+                            {notesOpen && (
+                              <p className="mt-1 pl-4 text-xs opacity-85 leading-relaxed">
+                                {localized.isFallbackLang && localized.originalLang && (
+                                  <span className="mr-1.5 px-1 py-0.5 rounded bg-slate-500/20 text-[10px] font-mono uppercase opacity-80">
+                                    {localized.originalLang}
+                                  </span>
+                                )}
+                                {localized.text}
+                              </p>
                             )}
-                            <span>{t.whatsNewToggle}</span>
-                          </button>
-                          {notesOpen && (
-                            <p className="mt-1 pl-4 text-xs opacity-85 leading-relaxed">
-                              {dev.notes}
-                            </p>
-                          )}
-                        </div>
-                      )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}

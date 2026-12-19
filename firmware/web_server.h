@@ -316,7 +316,7 @@ inline void handleApiNodes() {
   markWebActivity();
   sendCorsHeaders();
 
-  DynamicJsonDocument doc(4096);
+  DynamicJsonDocument doc(4608);
   doc["role"] = deviceRole;
   doc["lang"] = STR_LANG_CODE;
   doc["channel"] = hubChannel;
@@ -324,6 +324,9 @@ inline void handleApiNodes() {
   doc["mqttConnected"] = mqttConnected;
   doc["fwVersion"] = FW_VERSION;
   doc["imageKey"] = FW_IMAGE_KEY;
+  doc["otaState"] = mqttOtaState;
+  doc["otaMessage"] = mqttOtaMessage;
+  doc["otaPercent"] = mqttOtaPercent;
 
 #if defined(FW_ROLE_REPEATER)
   doc["relayedCount"] = repeaterRelayedCount;
@@ -383,6 +386,16 @@ inline void handleApiNodes() {
   doc["totalCapacityAh"] = totalCap;
   doc["remainingCapacityAh"] = remCap;
   doc["onlineCount"] = onlineCnt;
+  if (hubNodeOtaTargetNode > 0 && hubNodeOtaStateStr != "idle") {
+    JsonObject no = doc.createNestedObject("nodeOta");
+    no["active"] = hubNodeOtaActive;
+    no["node"] = hubNodeOtaTargetNode;
+    no["state"] = hubNodeOtaStateStr;
+    no["percent"] = hubNodeOtaPercent;
+    no["version"] = hubNodeOtaVersion;
+    no["error"] = hubNodeOtaError;
+    no["elapsedSec"] = hubNodeOtaStartMs > 0 ? (unsigned long)((millis() - hubNodeOtaStartMs) / 1000UL) : 0UL;
+  }
 
   String response;
   serializeJson(doc, response);
@@ -677,6 +690,7 @@ inline void handleApiCloud() {
     doc["lang"] = STR_LANG_CODE;
     doc["otaState"] = mqttOtaState;
     doc["otaMessage"] = mqttOtaMessage;
+    doc["otaPercent"] = mqttOtaPercent;
     doc["role"] = deviceRole;
     doc["nodeId"] = nodeId;
     doc["nodeName"] = nodeName;

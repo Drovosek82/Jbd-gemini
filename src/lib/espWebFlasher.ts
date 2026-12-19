@@ -43,6 +43,9 @@ export interface ManifestImageEntry {
   appMd5?: string;
   mergedMd5?: string;
   notes?: string;
+  notesUk?: string;
+  notesEn?: string;
+  notesLang?: 'uk' | 'en';
 }
 
 export interface FirmwareManifest {

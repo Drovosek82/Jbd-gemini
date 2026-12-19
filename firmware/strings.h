@@ -119,6 +119,11 @@
   #define STR_OTA_SUCCESS              "SUCCESS!"
   #define STR_OTA_REBOOTING            "Rebooting..."
   #define STR_OTA_FILE_TOO_LARGE       "File too large for OTA (select *.app.bin, not *.merged.bin)"
+  #define STR_FMT_HUB_OTA_DL           "OTA #%d: Hub DL %d%%"
+  #define STR_FMT_HUB_OTA_CONN         "OTA #%d: Connecting..."
+  #define STR_FMT_HUB_OTA_NODE_DL      "OTA #%d: Flashing %d%%"
+  #define STR_FMT_HUB_OTA_VERIFY       "OTA #%d: Verifying..."
+  #define STR_FMT_HUB_OTA_REBOOT       "OTA #%d: Rebooting..."
 
   // API / Provisioning / Validation Errors
   #define STR_ERR_INVALID_JSON         "Invalid JSON"
@@ -277,6 +282,11 @@
   #define STR_OTA_SUCCESS              "УСПІШНО!"
   #define STR_OTA_REBOOTING            "Перезавантаження..."
   #define STR_OTA_FILE_TOO_LARGE       "Файл завеликий для OTA (оберіть *.app.bin, а не *.merged.bin)"
+  #define STR_FMT_HUB_OTA_DL           "OTA #%d: Хаб %d%%"
+  #define STR_FMT_HUB_OTA_CONN         "OTA #%d: З'єднання..."
+  #define STR_FMT_HUB_OTA_NODE_DL      "OTA #%d: Запис %d%%"
+  #define STR_FMT_HUB_OTA_VERIFY       "OTA #%d: Перевірка..."
+  #define STR_FMT_HUB_OTA_REBOOT       "OTA #%d: Перезапуск..."
 
   // API / Provisioning / Validation Errors
   #define STR_ERR_INVALID_JSON         "Некоректний JSON"
