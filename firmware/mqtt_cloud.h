@@ -281,6 +281,7 @@ inline void mqttPublishState() {
       o["imageKey"] = String(st.imageKey);
       o["version"] = String(st.fwVersion);
       o["chip"] = String(st.chipCode);
+      o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
       JsonArray tArr = o.createNestedArray("temperatures");
       for (uint8_t t = 0; t < st.tempSensorCount && t < 6; t++) {
         tArr.add(st.temperatures[t]);

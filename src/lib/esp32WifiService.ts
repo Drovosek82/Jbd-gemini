@@ -20,6 +20,18 @@ export interface MeshNodeInfo {
   imageKey?: string;
   version?: string;
   chip?: string;
+  ip?: string;
+}
+
+export function getNodeWebUrl(ip?: string): string | null {
+  if (typeof ip !== 'string') return null;
+  const trimmed = ip.trim();
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(trimmed) || trimmed === '0.0.0.0') return null;
+  const valid = trimmed.split('.').every((part) => {
+    const num = Number(part);
+    return Number.isInteger(num) && num >= 0 && num <= 255;
+  });
+  return valid ? `http://${trimmed}` : null;
 }
 
 export interface Esp32Device {
@@ -489,6 +501,7 @@ class Esp32WifiService {
                   imageKey: n.imageKey,
                   version: n.version,
                   chip: n.chip,
+                  ip: typeof n.ip === 'string' ? n.ip.trim() : '',
                 };
               }
             });

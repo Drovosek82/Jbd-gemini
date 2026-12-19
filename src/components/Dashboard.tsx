@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
-import { esp32WifiService } from '../lib/esp32WifiService';
+import { esp32WifiService, getNodeWebUrl } from '../lib/esp32WifiService';
 import { langManager, translations } from '../lib/i18n';
 import { RuntimeEstimator } from './RuntimeEstimator';
 import {
@@ -17,6 +17,8 @@ import {
   RefreshCw,
   Clock,
   Radio,
+  ExternalLink,
+  BluetoothOff,
 } from 'lucide-react';
 
 export const Dashboard: React.FC = () => {
@@ -44,15 +46,19 @@ export const Dashboard: React.FC = () => {
 
   // Aggregate metrics across all online batteries in the mesh
   const onlineNodes = esp32WifiService.nodesList.filter((n) => n.online);
+  const connectedOnlineNodes = onlineNodes.filter((n) => n.bmsConnected);
+  const selectedNode = esp32WifiService.nodesList.find((n) => n.id === esp32WifiService.selectedNodeId);
+  const selectedNodeWebUrl = getNodeWebUrl(selectedNode?.ip);
+  const selectedNoBms = Boolean(selectedNode?.online && !selectedNode.bmsConnected);
   const hasAggregated = onlineNodes.length > 0;
   const isDemoFleet = esp32WifiService.isDemoMode;
 
-  const aggTotalCap = onlineNodes.reduce((sum, n) => sum + (n.capacityTotal || 0), 0);
-  const aggRemCap = onlineNodes.reduce((sum, n) => sum + (n.capacityRemaining || 0), 0);
+  const aggTotalCap = connectedOnlineNodes.reduce((sum, n) => sum + (n.capacityTotal || 0), 0);
+  const aggRemCap = connectedOnlineNodes.reduce((sum, n) => sum + (n.capacityRemaining || 0), 0);
   const aggSoc = aggTotalCap > 0 ? Math.round((aggRemCap / aggTotalCap) * 100) : 0;
-  const aggCurrent = onlineNodes.reduce((sum, n) => sum + (n.current || 0), 0);
-  const aggPower = onlineNodes.reduce((sum, n) => sum + (n.power || 0), 0);
-  const aggVoltages = onlineNodes.map((n) => n.voltage).filter((v) => v > 0);
+  const aggCurrent = connectedOnlineNodes.reduce((sum, n) => sum + (n.current || 0), 0);
+  const aggPower = connectedOnlineNodes.reduce((sum, n) => sum + (n.power || 0), 0);
+  const aggVoltages = connectedOnlineNodes.map((n) => n.voltage).filter((v) => v > 0);
   const aggAvgVoltage = aggVoltages.length > 0
     ? aggVoltages.reduce((a, b) => a + b, 0) / aggVoltages.length
     : 0;
@@ -64,7 +70,7 @@ export const Dashboard: React.FC = () => {
   let aggMinCell = { v: Infinity, nodeId: 0 };
   const allTemps: number[] = [];
 
-  for (const node of onlineNodes) {
+  for (const node of connectedOnlineNodes) {
     if (node.cellVoltages && node.cellVoltages.length > 0) {
       const nMax = Math.max(...node.cellVoltages);
       const nMin = Math.min(...node.cellVoltages);
@@ -276,26 +282,46 @@ export const Dashboard: React.FC = () => {
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               {onlineNodes.map((node) => {
                 const isSelected = esp32WifiService.selectedNodeId === node.id;
+                const noBms = !node.bmsConnected;
                 return (
                   <button
                     key={node.id}
                     onClick={() => esp32WifiService.selectNode(node.id)}
                     className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
                       isSelected
-                        ? 'bg-cyan-500/15 border-cyan-500/60 ring-1 ring-cyan-500/40'
+                        ? noBms
+                          ? 'bg-amber-500/15 border-amber-500/70 ring-1 ring-amber-500/40'
+                          : 'bg-cyan-500/15 border-cyan-500/60 ring-1 ring-cyan-500/40'
+                        : noBms
+                        ? 'bg-amber-500/10 border-amber-500/40 hover:border-amber-400/70'
                         : 'bg-slate-950/60 border-slate-800 hover:border-slate-600'
                     }`}
                   >
-                    <div className="flex items-center justify-between text-xs mb-1">
+                    <div className="flex items-center justify-between gap-1 text-xs mb-1">
                       <span className="font-bold text-white truncate">#{node.id}</span>
-                      <span className="font-mono font-bold text-emerald-400">{node.soc}%</span>
+                      {noBms ? (
+                        <span className="inline-flex items-center gap-1 font-semibold text-[10px] text-amber-400 shrink-0">
+                          <BluetoothOff className="w-3 h-3" />
+                          {tAgg.noBmsBadge}
+                        </span>
+                      ) : (
+                        <span className="font-mono font-bold text-emerald-400">{node.soc}%</span>
+                      )}
                     </div>
-                    <div className="text-[11px] font-mono text-slate-300">
-                      {node.voltage.toFixed(2)}V • {node.current > 0 ? `+${node.current.toFixed(1)}` : node.current.toFixed(1)}A
-                    </div>
-                    <div className="text-[10px] font-mono text-slate-500 mt-0.5">
-                      {node.power > 0 ? `+${node.power.toFixed(0)}` : node.power.toFixed(0)}W • {node.capacityRemaining.toFixed(0)}/{node.capacityTotal}Ah
-                    </div>
+                    {noBms ? (
+                      <div className="text-[10px] text-amber-300/80 mt-0.5 truncate">
+                        {node.ip || 'BLE —'}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="text-[11px] font-mono text-slate-300">
+                          {node.voltage.toFixed(2)}V • {node.current > 0 ? `+${node.current.toFixed(1)}` : node.current.toFixed(1)}A
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                          {node.power > 0 ? `+${node.power.toFixed(0)}` : node.power.toFixed(0)}W • {node.capacityRemaining.toFixed(0)}/{node.capacityTotal}Ah
+                        </div>
+                      </>
+                    )}
                   </button>
                 );
               })}
@@ -304,17 +330,50 @@ export const Dashboard: React.FC = () => {
         </section>
       )}
 
-      {hasAggregated && (
-        <div className="flex items-center justify-between pt-1">
-          <h3 className="text-sm font-bold text-slate-300 flex items-center gap-2">
-            <Battery className="w-4 h-4 text-cyan-400" />
-            <span>
-              {tAgg.selectedBatteryHeader}:{' '}
-              <span className="font-mono text-white">
-                {bms.hardwareName || `#${esp32WifiService.selectedNodeId}`}
+      {(hasAggregated || selectedNode?.online) && (
+        <div className="space-y-2.5 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <h3 className="text-sm font-bold text-slate-300 flex items-center gap-2">
+              <Battery className="w-4 h-4 text-cyan-400" />
+              <span>
+                {tAgg.selectedBatteryHeader}:{' '}
+                <span className="font-mono text-white">
+                  {selectedNode?.name || bms.hardwareName || `#${esp32WifiService.selectedNodeId}`}
+                </span>
               </span>
-            </span>
-          </h3>
+            </h3>
+
+            {selectedNodeWebUrl ? (
+              <a
+                href={selectedNodeWebUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>
+                  {tAgg.openNodeWeb} ({selectedNode?.ip})
+                </span>
+              </a>
+            ) : (
+              selectedNode?.online &&
+              !isDemoFleet && (
+                <span className="text-[11px] text-slate-400">
+                  {tAgg.nodeIpMissing}
+                </span>
+              )
+            )}
+          </div>
+
+          {selectedNoBms && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-300 text-xs sm:text-sm"
+            >
+              <BluetoothOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+              <span className="font-medium leading-snug">{tAgg.noBmsBanner}</span>
+            </div>
+          )}
         </div>
       )}
 

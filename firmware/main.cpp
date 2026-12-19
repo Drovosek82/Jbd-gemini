@@ -132,6 +132,7 @@ static void syncLocalBmsToHubSlot0() {
   st.fetStatus = bmsData.fetStatus;
   st.softwareVersion = bmsData.softwareVersion;
   st.tempSensorCount = bmsData.tempSensorCount;
+  st.staIp = wifiConnected ? (uint32_t)localIP : 0;
   if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
 }
 #endif
@@ -177,6 +178,7 @@ void loop() {
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
     else if (!bmsConnected && hubNodes != nullptr) {
       hubNodes[0].bmsConnected = false;
+      hubNodes[0].staIp = wifiConnected ? (uint32_t)localIP : 0;
     }
 #endif
 

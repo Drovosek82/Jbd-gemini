@@ -4,6 +4,7 @@
 #include "GLOBAL_STATE.h"
 #include "bms.h"
 #include "wifi_manager.h"
+#include <stddef.h>
 #include <Update.h>
 
 #if __has_include(<esp_idf_version.h>)
@@ -74,7 +75,9 @@ struct MeshBasicInfoPayload {
   char     imageKey[32];
   char     fwVersion[16];
   char     chipCode[8];
+  uint8_t  staIp[4];
 };
+static_assert(sizeof(MeshHeader) + sizeof(MeshBasicInfoPayload) <= 250, "MeshBasicInfoPayload exceeds ESP-NOW 250B limit");
 
 #define MSG_OTA_REQUEST   0x15
 #define MSG_OTA_STATUS    0x26
@@ -253,6 +256,7 @@ struct HubNodeState {
   char     imageKey[32];
   char     fwVersion[16];
   char     chipCode[8];
+  uint32_t staIp;
 };
 
 #define HUB_HISTORY_CAP 720 // 6 hours @ 30s per node
@@ -709,7 +713,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     st.name[sizeof(st.name) - 1] = '\0';
     strncpy(st.prodDate, p.prodDate, sizeof(st.prodDate) - 1);
     st.prodDate[sizeof(st.prodDate) - 1] = '\0';
-    if (payloadLen >= sizeof(MeshBasicInfoPayload)) {
+    if (payloadLen >= offsetof(MeshBasicInfoPayload, staIp)) {
       strncpy(st.imageKey, p.imageKey, sizeof(st.imageKey) - 1);
       st.imageKey[sizeof(st.imageKey) - 1] = '\0';
       strncpy(st.fwVersion, p.fwVersion, sizeof(st.fwVersion) - 1);
@@ -721,6 +725,11 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       strncpy(st.fwVersion, "unknown", sizeof(st.fwVersion) - 1);
       st.fwVersion[sizeof(st.fwVersion) - 1] = '\0';
       st.chipCode[0] = '\0';
+    }
+    if (payloadLen >= sizeof(MeshBasicInfoPayload)) {
+      st.staIp = (uint32_t)IPAddress(p.staIp[0], p.staIp[1], p.staIp[2], p.staIp[3]);
+    } else {
+      st.staIp = 0;
     }
     return;
   }
@@ -937,6 +946,13 @@ inline void meshBroadcastTelemetry() {
   info.fwVersion[sizeof(info.fwVersion) - 1] = '\0';
   strncpy(info.chipCode, FW_BOARD_CODE, sizeof(info.chipCode) - 1);
   info.chipCode[sizeof(info.chipCode) - 1] = '\0';
+  if (wifiConnected) {
+    IPAddress nodeStaIp = WiFi.localIP();
+    info.staIp[0] = nodeStaIp[0];
+    info.staIp[1] = nodeStaIp[1];
+    info.staIp[2] = nodeStaIp[2];
+    info.staIp[3] = nodeStaIp[3];
+  }
 
   sendMeshPacket(MSG_BASIC_INFO, nodeId, MESH_MAX_TTL, &info, sizeof(info));
 

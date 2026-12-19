@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { esp32WifiService, MeshNodeInfo } from '../lib/esp32WifiService';
+import { esp32WifiService, MeshNodeInfo, getNodeWebUrl } from '../lib/esp32WifiService';
 import { bleManager } from '../lib/bleManager';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
@@ -18,6 +18,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ArrowUpCircle,
+  ExternalLink,
 } from 'lucide-react';
 
 interface FleetDashboardProps {
@@ -106,6 +107,11 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     : t.metrics.idle;
 
   const warningParts: string[] = [];
+  if (warnings.noBmsCount > 0) {
+    warningParts.push(
+      `${t.warnings.noBmsNodes}: ${warnings.noBmsIds.map((id) => `#${id}`).join(', ')}`
+    );
+  }
   if (warnings.offlineCount > 0) {
     warningParts.push(
       `${t.warnings.offlineNodes}: ${warnings.offlineIds.map((id) => `#${id}`).join(', ')}`
@@ -117,6 +123,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   if (warnings.activeProtections.length > 0) {
     warningParts.push(`${t.warnings.protectionActive}: ${warnings.activeProtections.join(', ')}`);
   }
+  const selectedNodeWebUrl = getNodeWebUrl(selectedNode?.ip);
 
   const tempWarnThreshold = bleManager.thresholds?.tempHigh ?? 45;
 
@@ -394,7 +401,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
 
           {/* 7. MOSFET CONTROLS */}
           <section className="jbd-card rounded-2xl p-4 sm:p-5 shadow-lg">
-            <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
               <div>
                 <h3 className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
                   {t.controls.title}
@@ -404,6 +411,22 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   {selectedNode?.name ? ` · ${selectedNode.name}` : ''})
                 </p>
               </div>
+              {selectedNodeWebUrl && (
+                <a
+                  href={selectedNodeWebUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors hover:brightness-110 shrink-0"
+                  style={{
+                    backgroundColor: 'rgba(34, 211, 238, 0.10)',
+                    borderColor: 'rgba(34, 211, 238, 0.35)',
+                    color: 'var(--accent-cyan)',
+                  }}
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{selectedNode?.ip}</span>
+                </a>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">

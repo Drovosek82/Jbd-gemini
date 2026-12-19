@@ -997,11 +997,18 @@ static void _renderHubOverview() {
   float hotVal = 0.0f;
   uint8_t lowSocId = 0;
   uint8_t lowSocVal = 100;
+  uint8_t noBmsCnt = 0;
+  uint8_t firstNoBmsId = 0;
 
   if (hubNodes != nullptr) {
     for (uint8_t i = 0; i < MESH_MAX_NODES; i++) {
       if (isHubNodeOnline(i)) {
         onlineCnt++;
+        if (!hubNodes[i].bmsConnected) {
+          noBmsCnt++;
+          if (firstNoBmsId == 0) firstNoBmsId = i + 1;
+          continue;
+        }
         totCurr += hubNodes[i].current;
         totPwr  += (hubNodes[i].totalVoltage * hubNodes[i].current);
         totRemAh += hubNodes[i].capacityRemaining;
@@ -1022,8 +1029,8 @@ static void _renderHubOverview() {
   uint8_t fleetSoc = 0;
   if (totNomAh > 0.0f) {
     fleetSoc = (uint8_t)_clampVal((totRemAh / totNomAh) * 100.0f, 0.0f, 100.0f);
-  } else if (onlineCnt > 0) {
-    fleetSoc = (uint8_t)(socSum / onlineCnt);
+  } else if (onlineCnt > noBmsCnt) {
+    fleetSoc = (uint8_t)(socSum / (onlineCnt - noBmsCnt));
   }
 
   int8_t flowDir = 0;
@@ -1053,6 +1060,15 @@ static void _renderHubOverview() {
     warnBorder = COLOR_BORDER;
     warnType = 2;
     snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_WAIT, MESH_MAX_NODES);
+  } else if (noBmsCnt > 0) {
+    warnCol = COLOR_YELLOW;
+    warnBorder = COLOR_YELLOW;
+    warnType = 2;
+    if (noBmsCnt == 1) {
+      snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_NO_BMS_ONE, firstNoBmsId);
+    } else {
+      snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_NO_BMS_MANY, noBmsCnt);
+    }
   } else if (seenOfflineCnt > 0) {
     warnCol = COLOR_YELLOW;
     warnBorder = COLOR_YELLOW;
@@ -1118,14 +1134,16 @@ static void _renderHubOverview() {
       int16_t by = 146 + row * 63;
 
       bool onl = isHubNodeOnline(i);
+      bool bmsOk = onl && hubNodes[i].bmsConnected;
       bool sel = (selectedHubNode == (i + 1));
-      bool flt = onl && (hubNodes[i].protectionStatus != 0);
-      float mt = onl ? _getMaxTemp(hubNodes[i].temperatures, hubNodes[i].tempSensorCount) : 0.0f;
-      bool hot = onl && (mt > 40.0f);
+      bool flt = bmsOk && (hubNodes[i].protectionStatus != 0);
+      float mt = bmsOk ? _getMaxTemp(hubNodes[i].temperatures, hubNodes[i].tempSensorCount) : 0.0f;
+      bool hot = bmsOk && (mt > 40.0f);
 
       uint16_t stCol = COLOR_OFFLINE;
       if (onl) {
-        if (flt) stCol = COLOR_RED;
+        if (!bmsOk) stCol = COLOR_YELLOW;
+        else if (flt) stCol = COLOR_RED;
         else if (hot || hubNodes[i].soc <= 30) stCol = (hubNodes[i].soc <= 15 || mt > 50.0f) ? COLOR_RED : COLOR_YELLOW;
         else stCol = COLOR_GREEN;
       }
@@ -1133,9 +1151,9 @@ static void _renderHubOverview() {
       char idTag[4];
       snprintf(idTag, sizeof(idTag), "%d", i + 1);
       _drawBattery(yOff, bx, by, 38, 50,
-                   onl ? hubNodes[i].soc : 0,
+                   bmsOk ? hubNodes[i].soc : 0,
                    stCol, onl ? stCol : COLOR_OFFLINE,
-                   sel, !onl, flt, false, idTag);
+                   sel, !bmsOk, flt, false, idTag);
     }
 
     _drawCard(yOff, 6, 274, SCRW - 12, 26, COLOR_CARD, warnBorder, 6);
@@ -1156,18 +1174,19 @@ static void _renderHubNodeDetail() {
   uint8_t nIdx = selectedHubNode - 1;
   const HubNodeState* st = (hubNodes != nullptr) ? &hubNodes[nIdx] : nullptr;
   bool onl = (st != nullptr) && isHubNodeOnline(nIdx);
+  bool bmsOk = onl && (st != nullptr) && st->bmsConnected;
 
   char hdrBuf[28];
   snprintf(hdrBuf, sizeof(hdrBuf), STR_HDR_BATTERY_FMT, selectedHubNode);
 
-  uint8_t soc = (onl && st) ? st->soc : 0;
-  float volt = (onl && st) ? st->totalVoltage : 0.0f;
-  float curr = (onl && st) ? st->current : 0.0f;
+  uint8_t soc = (bmsOk && st) ? st->soc : 0;
+  float volt = (bmsOk && st) ? st->totalVoltage : 0.0f;
+  float curr = (bmsOk && st) ? st->current : 0.0f;
   float pwr = volt * curr;
-  float maxT = (onl && st) ? _getMaxTemp(st->temperatures, st->tempSensorCount) : 0.0f;
-  uint16_t ps = (onl && st) ? st->protectionStatus : 0;
-  bool chgOn = (onl && st) ? ((st->fetStatus & 0x01) != 0) : false;
-  bool dsgOn = (onl && st) ? ((st->fetStatus & 0x02) != 0) : false;
+  float maxT = (bmsOk && st) ? _getMaxTemp(st->temperatures, st->tempSensorCount) : 0.0f;
+  uint16_t ps = (bmsOk && st) ? st->protectionStatus : 0;
+  bool chgOn = (bmsOk && st) ? ((st->fetStatus & 0x01) != 0) : false;
+  bool dsgOn = (bmsOk && st) ? ((st->fetStatus & 0x02) != 0) : false;
 
   float mnC = 99.0f, mxC = 0.0f;
   uint8_t cc = (onl && st && st->cellCount > 0) ? st->cellCount : 16;
@@ -1212,10 +1231,10 @@ static void _renderHubNodeDetail() {
     }
 
     _drawCard(yOff, 6, 28, SCRW - 12, 118, COLOR_CARD, COLOR_BORDER, 8);
-    uint16_t batCol = !onl ? COLOR_OFFLINE : (ps != 0 ? COLOR_RED : _socColor(soc));
-    _drawBattery(yOff, 16, 40, 52, 94, soc, batCol, batCol, false, !onl, ps != 0, true);
+    uint16_t batCol = !onl ? COLOR_OFFLINE : (!bmsOk ? COLOR_YELLOW : (ps != 0 ? COLOR_RED : _socColor(soc)));
+    _drawBattery(yOff, 16, 40, 52, 94, soc, batCol, batCol, false, !bmsOk, ps != 0, true);
 
-    if (onl && st) {
+    if (bmsOk && st) {
       const char* nLabel = (st->name[0] != '\0') ? st->name : "Node";
       _sprTextUi(yOff, 80, 36, nLabel, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
       _sprTextAscii(yOff, 80, 54, vBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
@@ -1227,6 +1246,11 @@ static void _renderHubNodeDetail() {
       _sprTextUi(yOff, 94, 110, tBuf, _tempColor(maxT), TL_DATUM, UI_FONT_SM);
       _sprTextAscii(yOff, 142, 111, pBuf, COLOR_ACC, TL_DATUM, &fonts::Font2);
       _sprTextAscii(yOff, 80, 129, cBuf, COLOR_MUTED, TL_DATUM, &fonts::Font2);
+    } else if (onl && st) {
+      const char* nLabel = (st->name[0] != '\0') ? st->name : "Node";
+      _sprTextUi(yOff, 152, 62, nLabel, COLOR_MUTED, MC_DATUM, UI_FONT_SM);
+      _sprTextUi(yOff, 152, 86, STR_BMS_DISCONNECTED_SHORT, COLOR_YELLOW, MC_DATUM, UI_FONT_SM);
+      _sprTextUi(yOff, 152, 108, STR_STATUS_DISC_SCAN, COLOR_MUTED, MC_DATUM, UI_FONT_SM);
     } else {
       _sprTextUi(yOff, 152, 78, STR_NO_DATA, COLOR_MUTED, MC_DATUM, UI_FONT_SM);
       _sprTextUi(yOff, 152, 98, STR_NODE_OFFLINE, COLOR_OFFLINE, MC_DATUM, UI_FONT_SM);
@@ -1253,9 +1277,12 @@ static void _renderHubNodeDetail() {
     _sprTextUi(yOff, 145, 212, dsgOn ? STR_DSG_ON : STR_DSG_OFF,
                dsgOn ? COLOR_GREEN : COLOR_MUTED, ML_DATUM, UI_FONT_SM);
 
-    _drawCard(yOff, 6, 240, SCRW - 12, 58, COLOR_CARD, ps != 0 ? COLOR_RED : COLOR_BORDER, 8);
+    _drawCard(yOff, 6, 240, SCRW - 12, 58, COLOR_CARD, (!bmsOk && onl) ? COLOR_YELLOW : (ps != 0 ? COLOR_RED : COLOR_BORDER), 8);
     if (!onl) {
       _sprTextUi(yOff, 14, 250, STR_WAIT_TELEMETRY, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    } else if (!bmsOk) {
+      _drawAlertIcon(yOff, 14, 249, COLOR_YELLOW);
+      _sprTextUi(yOff, 28, 248, STR_BMS_DISCONNECTED_SHORT, COLOR_YELLOW, TL_DATUM, UI_FONT_SM);
     } else if (ps == 0) {
       _drawCheckIcon(yOff, 14, 250, COLOR_GREEN);
       _sprTextUi(yOff, 28, 248, STR_PROT_STATUS_OK, COLOR_GREEN, TL_DATUM, UI_FONT_SM);

@@ -18,6 +18,8 @@ export interface PowerSample {
 }
 
 export interface SystemWarnings {
+  noBmsCount: number;
+  noBmsIds: number[];
   offlineCount: number;
   offlineIds: number[];
   highTempC: number | null;
@@ -156,20 +158,23 @@ export function useEnergySource() {
   const secondsAgo =
     lastDataMs > 0 ? Math.max(0, Math.floor((nowMs - lastDataMs) / 1000)) : null;
 
+  const connectedNodes = onlineNodes.filter((n) => n.bmsConnected);
+  const noBmsNodes = onlineNodes.filter((n) => !n.bmsConnected);
+
   // Aggregated telemetry (real data only; zeros when offline)
   const useSingleBle = sourceKind === 'ble' && !meshHasOnline;
   const totalCurrentA = useSingleBle
     ? bms.current
-    : onlineNodes.reduce((sum, n) => sum + (n.current || 0), 0);
+    : connectedNodes.reduce((sum, n) => sum + (n.current || 0), 0);
   const totalPowerW = useSingleBle
     ? bms.power
-    : onlineNodes.reduce((sum, n) => sum + (n.power || 0), 0);
+    : connectedNodes.reduce((sum, n) => sum + (n.power || 0), 0);
 
   const validVoltages = useSingleBle
     ? bms.totalVoltage > 0
       ? [bms.totalVoltage]
       : []
-    : onlineNodes.map((n) => n.voltage).filter((v) => v > 0);
+    : connectedNodes.map((n) => n.voltage).filter((v) => v > 0);
   const avgVoltage =
     validVoltages.length > 0
       ? validVoltages.reduce((a, b) => a + b, 0) / validVoltages.length
@@ -177,24 +182,24 @@ export function useEnergySource() {
 
   const totalRemainingAh = useSingleBle
     ? bms.remainingCapacity
-    : onlineNodes.reduce((sum, n) => sum + (n.capacityRemaining || 0), 0);
+    : connectedNodes.reduce((sum, n) => sum + (n.capacityRemaining || 0), 0);
   const totalCapacityAh = useSingleBle
     ? bms.nominalCapacity
-    : onlineNodes.reduce((sum, n) => sum + (n.capacityTotal || 0), 0);
+    : connectedNodes.reduce((sum, n) => sum + (n.capacityTotal || 0), 0);
 
   const aggSoc = useSingleBle
     ? bms.soc
     : totalCapacityAh > 0
     ? Math.round((totalRemainingAh / totalCapacityAh) * 100)
-    : onlineNodes.length > 0
-    ? Math.round(onlineNodes.reduce((sum, n) => sum + (n.soc || 0), 0) / onlineNodes.length)
+    : connectedNodes.length > 0
+    ? Math.round(connectedNodes.reduce((sum, n) => sum + (n.soc || 0), 0) / connectedNodes.length)
     : 0;
 
   const allTemps: number[] = [];
   if (useSingleBle) {
     allTemps.push(...(bms.temperatures || []).filter((v) => v > -100 && v < 140));
   } else {
-    for (const n of onlineNodes) {
+    for (const n of connectedNodes) {
       if (n.temperatures && n.temperatures.length > 0) {
         allTemps.push(...n.temperatures.filter((v) => v > -100 && v < 140));
       }
@@ -230,11 +235,14 @@ export function useEnergySource() {
       : [];
 
   const warnings: SystemWarnings = {
+    noBmsCount: noBmsNodes.length,
+    noBmsIds: noBmsNodes.map((n) => n.id),
     offlineCount: offlineNodesInMesh.length,
     offlineIds: offlineNodesInMesh.map((n) => n.id),
     highTempC,
     activeProtections,
     hasAny:
+      noBmsNodes.length > 0 ||
       offlineNodesInMesh.length > 0 ||
       highTempC !== null ||
       activeProtections.length > 0,

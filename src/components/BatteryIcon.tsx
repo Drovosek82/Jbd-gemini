@@ -24,17 +24,19 @@ export const BatteryIcon: React.FC<BatteryIconProps> = ({
       ? Math.max(...node.temperatures.filter((x) => x > -100 && x < 140))
       : null;
 
+  const isNoBms = isOnline && !node.bmsConnected;
   const hasWarning =
     isOnline &&
-    (!node.bmsConnected ||
+    (isNoBms ||
       node.soc <= 15 ||
       (maxNodeTemp !== null && Number.isFinite(maxNodeTemp) && maxNodeTemp >= tempWarningThreshold));
 
-  const socClamped = isOnline ? Math.max(0, Math.min(100, Math.round(node.soc || 0))) : 0;
+  const socClamped = isOnline && !isNoBms ? Math.max(0, Math.min(100, Math.round(node.soc || 0))) : 0;
 
   let statusLabel = t.stateOffline;
   if (isOnline) {
-    if (hasWarning) statusLabel = t.stateWarn;
+    if (isNoBms) statusLabel = t.stateNoBms;
+    else if (hasWarning) statusLabel = t.stateWarn;
     else if (node.current > 0.3) statusLabel = t.stateChg;
     else if (node.current < -0.3) statusLabel = t.stateDsg;
     else statusLabel = t.stateOk;
@@ -64,7 +66,7 @@ export const BatteryIcon: React.FC<BatteryIconProps> = ({
     <button
       type="button"
       onClick={() => onSelect(node)}
-      aria-label={`${node.name || `#${node.id}`}: ${isOnline ? `${socClamped}%` : t.stateOffline}, ${statusLabel}`}
+      aria-label={`${node.name || `#${node.id}`}: ${isOnline && !isNoBms ? `${socClamped}%` : statusLabel}, ${statusLabel}`}
       className="group flex flex-col items-center justify-between p-1.5 sm:p-2.5 rounded-xl border transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
       style={{
         backgroundColor: isSelected ? 'rgba(34, 211, 238, 0.08)' : 'var(--bg-card-alt)',
@@ -108,7 +110,13 @@ export const BatteryIcon: React.FC<BatteryIconProps> = ({
             strokeWidth={isSelected ? '2.2' : '1.6'}
           />
 
-          {isOnline ? (
+          {isNoBms ? (
+            /* Online node without BLE BMS connection: warning exclamation mark */
+            <g stroke="#fbbf24" fill="#fbbf24" strokeLinecap="round">
+              <line x1="20" y1="21" x2="20" y2="39" strokeWidth="3.2" />
+              <circle cx="20" cy="46.5" r="2.2" stroke="none" />
+            </g>
+          ) : isOnline ? (
             <g clipPath={`url(#bat-clip-${uid})`}>
               {/* Liquid body */}
               {socClamped > 0 && (
@@ -154,7 +162,7 @@ export const BatteryIcon: React.FC<BatteryIconProps> = ({
             color: !isOnline ? 'var(--text-muted)' : hasWarning ? 'var(--accent-amber)' : 'var(--text-primary)',
           }}
         >
-          {isOnline ? `${socClamped}%` : '—'}
+          {isOnline && !isNoBms ? `${socClamped}%` : '—'}
         </div>
         <div className="text-[10px] font-semibold tabular-nums" style={{ color: 'var(--text-muted)' }}>
           {t.nodeShort}

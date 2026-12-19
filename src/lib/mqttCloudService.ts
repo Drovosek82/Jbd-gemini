@@ -420,6 +420,7 @@ class MqttCloudService {
             imageKey: n.imageKey,
             version: n.version,
             chip: n.chip,
+            ip: typeof n.ip === 'string' ? n.ip.trim() : '',
           }));
           esp32WifiService.nodesList = mapped;
 

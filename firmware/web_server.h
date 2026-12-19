@@ -375,6 +375,7 @@ inline void handleApiNodes() {
       o["imageKey"] = st.imageKey[0] ? String(st.imageKey) : "";
       o["version"] = st.fwVersion[0] ? String(st.fwVersion) : "";
       o["chip"] = st.chipCode[0] ? String(st.chipCode) : "";
+      o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
     }
   }
 
@@ -403,6 +404,7 @@ inline void handleApiNodes() {
   o["imageKey"] = FW_IMAGE_KEY;
   o["version"] = FW_VERSION;
   o["chip"] = FW_BOARD_CODE;
+  o["ip"] = wifiConnected ? localIP.toString() : "";
 
   doc["totalPower"] = bmsConnected ? (bmsData.totalVoltage * bmsData.current) : 0.0f;
   doc["totalCapacityAh"] = bmsConnected ? bmsData.capacityTotal : 0.0f;
@@ -496,6 +498,7 @@ inline void handleData() {
                                      : (nodeOnline ? String("BMS DISCONNECTED") : String("NODE OFFLINE"));
     doc["softwareVersion"] = String(st.softwareVersion);
     doc["productionDate"] = sanitizeJsonString(String(st.prodDate));
+    doc["nodeIp"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
 
     if (bmsOk && st.tempSensorCount > 0) {
       JsonArray temps = doc.createNestedArray("temperatures");
