@@ -28,21 +28,33 @@ inline bool provLastOk = false;
 inline bool provLastWifiOk = false;
 inline String provLastIp = "";
 inline bool provLastMqttOk = false;
-inline String provLastErr = "";
+inline String provLastErrCode = "";
+inline String provLastErrText = "";
+inline volatile uint8_t provLastWifiDisconnectReason = 0;
 
-inline void provSendResult(bool ok, bool wifiOk, const String& ipStr, bool mqttOk, const String& errMsg) {
+inline void provSendResult(
+  bool ok,
+  bool wifiOk,
+  const String& ipStr,
+  bool mqttOk,
+  const String& errCode,
+  const String& errText
+) {
   provLastOk = ok;
   provLastWifiOk = wifiOk;
   provLastIp = ipStr;
   provLastMqttOk = mqttOk;
-  provLastErr = errMsg;
+  provLastErrCode = errCode;
+  provLastErrText = errText;
 
-  StaticJsonDocument<512> res;
+  StaticJsonDocument<768> res;
   res["ok"] = ok;
   res["wifi"] = wifiOk;
   res["ip"] = ipStr;
   res["mqtt"] = mqttOk;
-  res["error"] = errMsg;
+  res["errorCode"] = errCode;
+  res["errorText"] = errText;
+  res["error"] = errText;
 
   String out;
   serializeJson(res, out);
@@ -52,6 +64,19 @@ inline void provSendResult(bool ok, bool wifiOk, const String& ipStr, bool mqttO
     provTxChar->setValue((uint8_t*)out.c_str(), out.length());
     provTxChar->notify();
   }
+}
+
+inline void provSendPong() {
+  StaticJsonDocument<256> pong;
+  pong["ok"] = true;
+  pong["pong"] = true;
+  pong["role"] = FW_ROLE_CODE;
+  pong["version"] = FW_VERSION;
+  pong["wifi"] = wifiConnected;
+
+  String out;
+  serializeJson(pong, out);
+  Serial.println(out);
 }
 
 class ProvServerCallbacks : public BLEServerCallbacks {
@@ -81,7 +106,7 @@ class ProvRxCallbacks : public BLECharacteristicCallbacks {
       provRxBuffer += chunk;
     }
 
-    if (provRxBuffer.length() > 1536) {
+    if (provRxBuffer.length() > 2048) {
       provRxBuffer = "";
       return;
     }
@@ -157,12 +182,29 @@ inline void provPollSerial() {
       String line = provSerialBuffer;
       provSerialBuffer = "";
       line.trim();
-      if (line.startsWith("{") && line.indexOf("\"cmd\"") >= 0 && line.indexOf("provision") >= 0) {
-        provPendingPayload = line;
-        provPending = true;
-        return;
+      if (line.startsWith("{") && line.endsWith("}")) {
+        StaticJsonDocument<128> cmdPeek;
+        if (!deserializeJson(cmdPeek, line)) {
+          const char* cmdVal = cmdPeek["cmd"] | "";
+          if (strcmp(cmdVal, "ping") == 0) {
+            provSendPong();
+            continue;
+          }
+          if (strcmp(cmdVal, "provision") == 0) {
+            provPendingPayload = line;
+            provPending = true;
+            return;
+          }
+        } else if (line.indexOf("\"cmd\"") >= 0 && line.indexOf("ping") >= 0) {
+          provSendPong();
+          continue;
+        } else if (line.indexOf("\"cmd\"") >= 0 && line.indexOf("provision") >= 0) {
+          provPendingPayload = line;
+          provPending = true;
+          return;
+        }
       }
-    } else if (provSerialBuffer.length() < 1024) {
+    } else if (provSerialBuffer.length() < 2048) {
       provSerialBuffer += c;
     } else {
       provSerialBuffer = "";
@@ -179,21 +221,25 @@ inline void handleBleProvisioning() {
   String raw = provPendingPayload;
   provPendingPayload = "";
 
-  // Deduplicate immediate USB retry (sent 500ms apart) and echo last result without reconnecting
+  // Deduplicate immediate USB retry and echo last result without reconnecting
   if (provLastHandledAtMs > 0 && (millis() - provLastHandledAtMs) < 10000UL && raw == provLastHandledPayload) {
-    provSendResult(provLastOk, provLastWifiOk, provLastIp, provLastMqttOk, provLastErr);
+    provSendResult(provLastOk, provLastWifiOk, provLastIp, provLastMqttOk, provLastErrCode, provLastErrText);
     return;
   }
 
-  DynamicJsonDocument doc(1536);
+  DynamicJsonDocument doc(3072);
   if (deserializeJson(doc, raw)) {
-    provSendResult(false, false, "", false, STR_ERR_PROV_JSON);
+    provSendResult(false, false, "", false, "invalid_json", STR_ERR_PROV_JSON);
     return;
   }
 
   String cmd = doc["cmd"] | "";
+  if (cmd == "ping") {
+    provSendPong();
+    return;
+  }
   if (cmd != "provision") {
-    provSendResult(false, false, "", false, STR_ERR_PROV_CMD);
+    provSendResult(false, false, "", false, "unknown_cmd", STR_ERR_PROV_CMD);
     return;
   }
 
@@ -204,19 +250,122 @@ inline void handleBleProvisioning() {
   String pass = doc["wifi_pass"] | "";
   ssid.trim();
   if (ssid.length() == 0) {
-    provSendResult(false, false, "", false, STR_ERR_PROV_SSID);
+    provSendResult(false, false, "", false, "missing_ssid", STR_ERR_PROV_SSID);
     return;
   }
 
   bool enableMqtt = doc["mqtt_enable"] | false;
 
-  // Save Wi-Fi config to NVS
-  if (!saveWiFiConfig(ssid, pass)) {
-    provSendResult(false, false, "", false, STR_ERR_PROV_NVS);
+  // Snapshot previous Wi-Fi state so we can restore it if connection fails (do NOT write NVS yet!)
+  String prevSsid = wifiSSID;
+  String prevPass = wifiPassword;
+  bool prevConfigured = wifiConfigured;
+  bool prevConnected = wifiConnected;
+  IPAddress prevIp = localIP;
+
+  // Apply candidate Wi-Fi credentials in RAM only and use the same startSTAConnection() as the web manager
+  wifiSSID = ssid;
+  wifiPassword = pass;
+  wifiConfigured = true;
+  provLastWifiDisconnectReason = 0;
+
+  wifi_event_id_t evId = WiFi.onEvent(
+    [](WiFiEvent_t event, WiFiEventInfo_t info) {
+      if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+        provLastWifiDisconnectReason = info.wifi_sta_disconnected.reason;
+      }
+    },
+    ARDUINO_EVENT_WIFI_STA_DISCONNECTED
+  );
+
+  Serial.printf("[Prov] Connecting to Wi-Fi SSID='%s' (timeout 30s)...\n", ssid.c_str());
+  startSTAConnection();
+
+  unsigned long startWifi = millis();
+  wl_status_t stNow = WiFi.status();
+  while (stNow != WL_CONNECTED && (millis() - startWifi) < 30000UL) {
+    delay(150);
+    yield();
+    stNow = WiFi.status();
+    if (stNow == WL_NO_SSID_AVAIL) {
+      break;
+    }
+    // Exit early on explicit auth failure after giving the stack a moment to settle
+    if ((millis() - startWifi) > 3500UL &&
+        (provLastWifiDisconnectReason == 202 || // WIFI_REASON_AUTH_FAIL
+         provLastWifiDisconnectReason == 15  || // WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT
+         provLastWifiDisconnectReason == 204)) { // WIFI_REASON_HANDSHAKE_TIMEOUT
+      break;
+    }
+  }
+
+  WiFi.removeEvent(evId);
+
+  if (WiFi.status() != WL_CONNECTED) {
+    wl_status_t failStatus = WiFi.status();
+    uint8_t reason = provLastWifiDisconnectReason;
+    String errCode = "timeout";
+    String errText = STR_ERR_PROV_TIMEOUT;
+
+    if (failStatus == WL_NO_SSID_AVAIL || reason == 201) { // WIFI_REASON_NO_AP_FOUND
+      errCode = "ssid_not_found";
+      errText = STR_ERR_PROV_SSID_NOT_FOUND;
+    } else if (failStatus == WL_CONNECT_FAILED ||
+               reason == 202 || // WIFI_REASON_AUTH_FAIL
+               reason == 15  || // WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT
+               reason == 204 || // WIFI_REASON_HANDSHAKE_TIMEOUT
+               reason == 14  || // WIFI_REASON_MIC_FAILURE
+               reason == 205) { // WIFI_REASON_CONNECTION_FAIL
+      errCode = "wrong_password";
+      errText = STR_ERR_PROV_WRONG_PASS;
+    }
+
+    Serial.printf("[Prov] Wi-Fi failed: status=%d reason=%u code=%s\n",
+                  (int)failStatus, (unsigned)reason, errCode.c_str());
+
+    // Restore previous in-memory Wi-Fi state without modifying NVS; BLE provisioning remains active
+    WiFi.disconnect(false);
+    wifiSSID = prevSsid;
+    wifiPassword = prevPass;
+    wifiConfigured = prevConfigured;
+    wifiConnected = prevConnected;
+    localIP = prevIp;
+    if (prevConfigured && prevSsid.length() > 0) {
+      startSTAConnection();
+    }
+
+    provLastHandledAtMs = millis();
+    provSendResult(false, false, "", false, errCode, errText);
     return;
   }
 
-#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
+  // Wi-Fi connected — persist credentials to NVS now!
+  checkSTAConnection();
+  wifiConnected = true;
+  localIP = WiFi.localIP();
+  String ipStr = localIP.toString();
+  Serial.printf("[Prov] Wi-Fi connected! IP=%s\n", ipStr.c_str());
+
+  if (!saveWiFiConfig(ssid, pass)) {
+    provLastHandledAtMs = millis();
+    provSendResult(false, true, ipStr, false, "nvs_failed", STR_ERR_PROV_NVS);
+    return;
+  }
+
+  if (!enableMqtt) {
+    provLastHandledAtMs = millis();
+    provSendResult(true, true, ipStr, false, "", "");
+    delay(150);
+    stopBleProvisioning();
+    return;
+  }
+
+#if !defined(FW_ROLE_HUB) || defined(BOARD_C3)
+  // Role is compiled into firmware: Node cannot switch into Hub for MQTT Cloud
+  provLastHandledAtMs = millis();
+  provSendResult(true, true, ipStr, false, "mqtt_failed", STR_ERR_MQTT_HUB_ONLY);
+  return;
+#else
   String mHost    = doc["mqtt_host"] | String(DEFAULT_MQTT_HOST);
   uint16_t mPort  = doc["mqtt_port"] | DEFAULT_MQTT_PORT;
   String mUser    = doc["mqtt_user"] | String(DEFAULT_MQTT_USER);
@@ -226,43 +375,7 @@ inline void handleBleProvisioning() {
   saveMqttConfig(enableMqtt, mHost, mPort, mUser, mPass, updatePass, mPrefix,
                  mqttAllowMosfet, mqttAllowOta, mqttAllowEeprom);
   resetMqttConnection();
-#endif
 
-  // Connect to Wi-Fi STA and wait up to 15 seconds for IP address
-  Serial.printf("[BLE-Prov] Connecting to Wi-Fi SSID='%s'...\n", ssid.c_str());
-  WiFi.disconnect(false);
-  delay(150);
-  WiFi.begin(ssid.c_str(), pass.c_str());
-
-  unsigned long startWifi = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - startWifi) < 15000UL) {
-    delay(150);
-    yield();
-  }
-
-  if (WiFi.status() != WL_CONNECTED) {
-    wifiConnected = false;
-    provSendResult(false, false, "", false, STR_ERR_PROV_WIFI);
-    return;
-  }
-
-  wifiConnected = true;
-  localIP = WiFi.localIP();
-  String ipStr = localIP.toString();
-  Serial.printf("[BLE-Prov] Wi-Fi connected! IP=%s\n", ipStr.c_str());
-
-  if (!enableMqtt) {
-    provSendResult(true, true, ipStr, false, "");
-    delay(150);
-    stopBleProvisioning();
-    return;
-  }
-
-#if !defined(FW_ROLE_HUB) || defined(BOARD_C3)
-  // Role is compiled into firmware: Node cannot switch into Hub for MQTT Cloud
-  provSendResult(false, true, ipStr, false, STR_ERR_MQTT_HUB_ONLY);
-  return;
-#else
   Serial.printf("[Prov] Waiting for NTP & MQTT (%s:%d)...\n", mqttHost.c_str(), mqttPort);
   unsigned long startMqtt = millis();
   while (!mqttConnected && (millis() - startMqtt) < 20000UL) {
@@ -286,24 +399,26 @@ inline void handleBleProvisioning() {
       mbedtls_strerror(tlsErr, tlsBuf, sizeof(tlsBuf));
     }
 
-    String err = "Wi-Fi OK, MQTT rc=" + String(st);
-    err += ", NTP=" + (ntpOk ? ("OK(" + String(year) + ")") : ("NOT_SYNCED(" + String((long)nowSec) + ")"));
+    String errCode = ntpOk ? "mqtt_failed" : "ntp_failed";
+    String errText = ntpOk ? String(STR_ERR_PROV_MQTT_FAILED) : String(STR_ERR_PROV_NTP_FAILED);
+    errText += " (rc=" + String(st);
+    errText += ", NTP=" + (ntpOk ? ("OK(" + String(year) + ")") : String("NOT_SYNCED"));
     if (tlsErr != 0 || tlsBuf[0] != '\0') {
-      err += ", TLS=" + String(tlsErr) + " (" + String(tlsBuf) + ")";
+      errText += ", TLS=" + String(tlsErr) + " " + String(tlsBuf);
     } else if (mqttLastTlsErr != 0 || mqttLastTlsErrText.length() > 0) {
-      err += ", TLS=" + String(mqttLastTlsErr) + " (" + mqttLastTlsErrText + ")";
+      errText += ", TLS=" + String(mqttLastTlsErr) + " " + mqttLastTlsErrText;
     }
-    if (mqttLastError.length() > 0 && st == 0) {
-      err += " | " + mqttLastError;
-    }
+    errText += ")";
 
-    Serial.println("[Prov] MQTT diag: " + err);
-    provSendResult(false, true, ipStr, false, err);
+    Serial.println("[Prov] MQTT diag: " + errText);
+    provLastHandledAtMs = millis();
+    provSendResult(true, true, ipStr, false, errCode, errText);
     return;
   }
 
   mqttPublishState();
-  provSendResult(true, true, ipStr, true, "");
+  provLastHandledAtMs = millis();
+  provSendResult(true, true, ipStr, true, "", "");
   delay(150);
   stopBleProvisioning();
 #endif

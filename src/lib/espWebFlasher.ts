@@ -137,6 +137,8 @@ class EspWebFlasherService {
 
   public logs: string[] = [];
   public lastFlashedPort: SerialPort | null = null;
+  public needsManualReset = false;
+  public waitingForPort = false;
   private listeners: Set<() => void> = new Set();
   private isBusy = false;
 
@@ -502,6 +504,109 @@ class EspWebFlasherService {
   }
 
   /**
+   * After flashing ESP32-S3/C3 over native USB (VID 0x303a), wait up to 5 s for the
+   * port to appear. If it does not appear within 5 s, flag needsManualReset so the UI
+   * shows "Press RESET" and keep waiting automatically up to 60 s.
+   */
+  private async waitForNativeUsbPort(previousPort: SerialPort, uk: boolean): Promise<SerialPort> {
+    if (typeof navigator === 'undefined' || !('serial' in navigator)) {
+      return previousPort;
+    }
+
+    const origInfo = previousPort.getInfo?.() || {};
+    const matchesDevice = (p: SerialPort): boolean => {
+      const info = p.getInfo?.() || {};
+      if (info.usbVendorId === 0x303a) return true;
+      if (origInfo.usbVendorId && info.usbVendorId === origInfo.usbVendorId) return true;
+      return p === previousPort;
+    };
+
+    const findPort = async (): Promise<SerialPort | null> => {
+      try {
+        const ports = await navigator.serial.getPorts();
+        return ports.find(matchesDevice) || null;
+      } catch {
+        return null;
+      }
+    };
+
+    // Give USB-Serial/JTAG a brief moment to start re-enumerating after reset pulse
+    await new Promise((r) => setTimeout(r, 900));
+    const immediate = await findPort();
+    if (immediate) {
+      this.needsManualReset = false;
+      this.waitingForPort = false;
+      this.notify();
+      return immediate;
+    }
+
+    this.waitingForPort = true;
+    this.notify();
+
+    return await new Promise<SerialPort>((resolve) => {
+      let settled = false;
+      let promptTimer: ReturnType<typeof setTimeout> | null = null;
+      let totalTimer: ReturnType<typeof setTimeout> | null = null;
+      let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+      const finish = (p: SerialPort, found: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (promptTimer) clearTimeout(promptTimer);
+        if (totalTimer) clearTimeout(totalTimer);
+        if (pollTimer) clearInterval(pollTimer);
+        navigator.serial.removeEventListener('connect', onConnect);
+        this.waitingForPort = false;
+        this.needsManualReset = !found;
+        this.notify();
+        resolve(p);
+      };
+
+      const onConnect = (ev: Event) => {
+        const target = (ev as unknown as { target?: SerialPort }).target;
+        if (target && matchesDevice(target)) {
+          this.appendLog(
+            uk ? '[USB] Порт знову знайдено після перезавантаження.' : '[USB] Port reappeared after reset.'
+          );
+          finish(target, true);
+        }
+      };
+
+      navigator.serial.addEventListener('connect', onConnect);
+
+      pollTimer = setInterval(async () => {
+        const p = await findPort();
+        if (p) {
+          this.appendLog(
+            uk ? '[USB] Порт готовий до передачі налаштувань.' : '[USB] Port ready for provisioning.'
+          );
+          finish(p, true);
+        }
+      }, 300);
+
+      promptTimer = setTimeout(() => {
+        if (settled) return;
+        this.needsManualReset = true;
+        this.appendLog(
+          uk
+            ? '[USB] Порт не з’явився за 5 с — натисніть RESET на платі. Автоматично чекаю порт до 60 с...'
+            : '[USB] Port did not reappear within 5 s — press RESET on the board. Waiting automatically up to 60 s...'
+        );
+        this.notify();
+      }, 4100); // 900ms initial wait + 4100ms = 5s total
+
+      totalTimer = setTimeout(() => {
+        this.appendLog(
+          uk
+            ? '[USB] Час автоматичного очікування порту вийшов (60 с). Натисніть RESET і повторіть крок 3.'
+            : '[USB] Automatic port wait timed out (60 s). Press RESET and retry Step 3.'
+        );
+        finish(previousPort, false);
+      }, 59100); // 900ms initial + 59100ms = 60s total
+    });
+  }
+
+  /**
    * Connect to ESP32-S3 via Web Serial API and flash binary using esptool-js
    */
   public async flashBinary(options: FlashBinaryOptions): Promise<boolean> {
@@ -692,17 +797,34 @@ class EspWebFlasherService {
 
       this.state.status = 'resetting';
       this.state.percent = 100;
+      this.needsManualReset = false;
+      this.waitingForPort = false;
       this.notify();
+
+      const portInfo = port.getInfo?.() || {};
+      const isNativeUsb = portInfo.usbVendorId === 0x303a;
+
       this.appendLog(
         uk
-          ? '[ESPLoader] Прошивку записано! Виконуємо перезавантаження...'
+          ? isNativeUsb
+            ? '[ESPLoader] Прошивку записано! Виконуємо скидання USB-Serial/JTAG...'
+            : '[ESPLoader] Прошивку записано! Виконуємо перезавантаження...'
+          : isNativeUsb
+          ? '[ESPLoader] Firmware written! Performing USB-Serial/JTAG reset...'
           : '[ESPLoader] Firmware written! Resetting board...'
       );
 
       try {
-        await esploader.after('hard_reset', false);
+        if (isNativeUsb) {
+          // esptool-js HardReset only calls setRTS(false) without pulsing RTS=true first,
+          // and UsbJtagSerialReset asserts DTR=true (download mode latch).
+          // Keep DTR=false (IO0=HIGH) and pulse RTS (EN=LOW -> HIGH) via custom_reset.
+          await esploader.after('custom_reset', false, 'D0|R0|W50|R1|W100|R0|W50|D0');
+        } else {
+          await esploader.after('hard_reset', false);
+        }
       } catch {
-        // Native USB CDC disconnects immediately on hard reset — this is expected on ESP32-S3
+        // Native USB CDC disconnects immediately on reset — expected on ESP32-S3/C3
         this.appendLog(
           uk
             ? '[ESPLoader] USB-порт переініціалізовано після перезавантаження плати.'
@@ -710,14 +832,14 @@ class EspWebFlasherService {
         );
       }
 
-      // Explicit hardware reset pulse (DTR=false, RTS=true -> 100ms -> RTS=false) to guarantee ESP32-S3 exits Download Mode
-      if (port && (port.readable || port.writable)) {
+      // Explicit hardware reset fallback for classic UART bridges (not native USB, already pulsed above)
+      if (!isNativeUsb && port && (port.readable || port.writable)) {
         try {
           await port.setSignals({ dataTerminalReady: false, requestToSend: true });
           await new Promise((r) => setTimeout(r, 100));
           await port.setSignals({ dataTerminalReady: false, requestToSend: false });
         } catch {
-          // Ignore if USB CDC already disconnected during hard reset
+          // Ignore if port disconnected during hard reset
         }
       }
 
@@ -736,6 +858,10 @@ class EspWebFlasherService {
         } catch {
           // ignore if already closed by transport
         }
+      }
+
+      if (isNativeUsb && port) {
+        port = await this.waitForNativeUsbPort(port, uk);
       }
 
       this.lastFlashedPort = port;

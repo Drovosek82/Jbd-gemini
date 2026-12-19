@@ -16,7 +16,7 @@
 #include "web_server.h"
 
 void setup() {
-  Serial.setRxBufferSize(1024);
+  Serial.setRxBufferSize(2048);
   Serial.begin(115200);
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
 
@@ -94,6 +94,9 @@ void setup() {
 #endif
 
   Serial.println("[Main] Boot sequence complete!");
+#if !defined(FW_ROLE_REPEATER)
+  Serial.println("[PROV] ready");
+#endif
 }
 
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)

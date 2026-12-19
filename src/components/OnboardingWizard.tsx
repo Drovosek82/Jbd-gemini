@@ -30,7 +30,7 @@ import {
   ProvisionPayload,
   ProvisionResult,
 } from '../lib/bleProvisioning';
-import { provisionBoardOverSerial } from '../lib/serialProvisioning';
+import { provisionBoardOverSerial, SerialPongInfo, SerialProvisionError } from '../lib/serialProvisioning';
 import { espWebFlasher, FirmwareRole, isWebSerialSupported } from '../lib/espWebFlasher';
 import { langManager } from '../lib/i18n';
 import { EmqxSetupGuide } from './EmqxSetupGuide';
@@ -85,6 +85,8 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     | 'idle'
     | 'waiting_reboot'
     | 'opening'
+    | 'waiting_boot'
+    | 'board_replied'
     | 'picking'
     | 'connecting'
     | 'sending'
@@ -94,13 +96,25 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   >('idle');
   const [provResult, setProvResult] = useState<ProvisionResult | null>(null);
   const [provError, setProvError] = useState<string | null>(null);
+  const [provWarning, setProvWarning] = useState<string | null>(null);
   const [usbFallbackNote, setUsbFallbackNote] = useState<string | null>(null);
+  const [boardLogs, setBoardLogs] = useState<string[]>([]);
+  const [pongInfo, setPongInfo] = useState<SerialPongInfo | null>(null);
+  const [flashNeedsReset, setFlashNeedsReset] = useState(espWebFlasher.needsManualReset);
+  const [flashWaitingPort, setFlashWaitingPort] = useState(espWebFlasher.waitingForPort);
   const autoPromptAttemptedRef = useRef(false);
   const usbAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const unsub = langManager.subscribe(() => setTick((t) => t + 1));
-    return unsub;
+    const unsubFlash = espWebFlasher.subscribe(() => {
+      setFlashNeedsReset(espWebFlasher.needsManualReset);
+      setFlashWaitingPort(espWebFlasher.waitingForPort);
+    });
+    return () => {
+      unsub();
+      unsubFlash();
+    };
   }, []);
 
   const uk = langManager.lang === 'uk';
@@ -189,15 +203,17 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
   const handleProvisionResult = (res: ProvisionResult) => {
     setProvResult(res);
+    setProvWarning(null);
 
     if (res.ip) {
       onSaveBoardIp?.(res.ip);
     }
 
+    const reasonText = res.errorText || res.error || '';
+
     if (res.wifi && (mode === 'local' || res.mqtt)) {
       setProvStage('done');
       setUsbFallbackNote(null);
-      // Save read-only app MQTT settings if user entered them
       if (mode === 'mqtt') {
         mqttCloudService.saveConfig({
           host: sanitizeMqttHost(mqttHost),
@@ -207,13 +223,31 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           prefix: sanitizeMqttPrefix(mqttPrefix),
         });
       }
+    } else if (res.wifi && mode === 'mqtt' && !res.mqtt) {
+      // Wi-Fi succeeded, MQTT/NTP failed: show clickable IP and warning reason
+      setProvStage('done');
+      setUsbFallbackNote(null);
+      setProvWarning(
+        reasonText ||
+          (uk
+            ? 'Wi-Fi підключено, але MQTT ще не підключений.'
+            : 'Wi-Fi connected, but MQTT is not connected yet.')
+      );
+      mqttCloudService.saveConfig({
+        host: sanitizeMqttHost(mqttHost),
+        wsPort: Number(mqttWsPort) || DEFAULT_MQTT_WS_PORT,
+        username: mqttReadUser.trim(),
+        password: mqttReadPass,
+        prefix: sanitizeMqttPrefix(mqttPrefix),
+      });
     } else {
       setProvStage('error');
+      const codeSuffix = res.errorCode ? ` [${res.errorCode}]` : '';
       setProvError(
-        res.error ||
+        (reasonText ||
           (uk
             ? 'Плата повідомила про помилку підключення.'
-            : 'The board reported a connection error.')
+            : 'The board reported a connection error.')) + codeSuffix
       );
     }
   };
@@ -252,8 +286,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
     setProvTransport('usb');
     setProvError(null);
+    setProvWarning(null);
     setProvResult(null);
     setUsbFallbackNote(null);
+    setBoardLogs([]);
+    setPongInfo(null);
 
     let port: SerialPort | null = espWebFlasher.lastFlashedPort;
     if (!port) {
@@ -289,11 +326,18 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         buildProvisionPayload(),
         (st) => setProvStage(st),
         {
-          rebootDelayMs: autoMode ? 2000 : 200,
-          timeoutMs: 45000,
+          rebootDelayMs: autoMode ? 500 : 0,
+          pingTimeoutMs: 25000,
+          timeoutMs: 60000,
           signal: controller.signal,
           onResolvedPort: (resolved) => {
             espWebFlasher.lastFlashedPort = resolved;
+          },
+          onBoardLog: (lines) => {
+            setBoardLogs(lines);
+          },
+          onPong: (info) => {
+            setPongInfo(info);
           },
         }
       );
@@ -302,15 +346,26 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       if (controller.signal.aborted) {
         return;
       }
+      if (e instanceof SerialProvisionError && e.boardLogs.length > 0) {
+        setBoardLogs(e.boardLogs);
+      }
       const msg = e?.message || (uk ? 'Помилка передачі конфігурації по USB.' : 'USB provisioning failed.');
       setProvTransport('ble');
       setProvStage('error');
       setProvError(msg);
-      setUsbFallbackNote(
-        uk
-          ? `USB-передача не завершилася: ${msg}. Ви можете повторити «Надіслати по USB» або перейти на Bluetooth (BLE).`
-          : `USB provisioning failed: ${msg}. You can retry "Send via USB" or switch to Bluetooth (BLE).`
-      );
+      if (e instanceof SerialProvisionError && e.phase === 'ping_timeout') {
+        setUsbFallbackNote(
+          uk
+            ? 'Можна натиснути RESET і повторити «Надіслати по USB», або перейти на Bluetooth (BLE).'
+            : 'You can press RESET and retry "Send via USB", or switch to Bluetooth (BLE).'
+        );
+      } else {
+        setUsbFallbackNote(
+          uk
+            ? 'Ви можете повторити «Надіслати по USB» або перейти на Bluetooth (BLE).'
+            : 'You can retry "Send via USB" or switch to Bluetooth (BLE).'
+        );
+      }
     } finally {
       if (usbAbortRef.current === controller) {
         usbAbortRef.current = null;
@@ -376,6 +431,8 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   const isProvisionBusy =
     provStage === 'waiting_reboot' ||
     provStage === 'opening' ||
+    provStage === 'waiting_boot' ||
+    provStage === 'board_replied' ||
     provStage === 'picking' ||
     provStage === 'connecting' ||
     provStage === 'sending' ||
@@ -383,25 +440,27 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
   const stageLabel: Record<string, string> = {
     waiting_reboot: uk
-      ? 'Очікування перезавантаження плати після прошивки (2 с)…'
-      : 'Waiting for board reboot after flashing (2 s)…',
+      ? 'Чекаю, поки плата завантажиться'
+      : 'Waiting for board to boot',
     opening: uk ? 'Відкриття USB-порту (115200 baud)…' : 'Opening USB port (115200 baud)…',
+    waiting_boot: uk ? 'Чекаю, поки плата завантажиться' : 'Waiting for board to boot',
+    board_replied: uk
+      ? `Плата відповіла${pongInfo?.role ? ` (${pongInfo.role}${pongInfo.version ? ` v${pongInfo.version}` : ''})` : ''}`
+      : `Board replied${pongInfo?.role ? ` (${pongInfo.role}${pongInfo.version ? ` v${pongInfo.version}` : ''})` : ''}`,
     picking: uk ? 'Оберіть плату JBD-Setup-… у вікні Bluetooth…' : 'Select JBD-Setup-… in the Bluetooth picker…',
     connecting: uk ? 'Підключення до плати по BLE…' : 'Connecting to board over BLE…',
-    sending:
+    sending: uk ? 'Передаю налаштування' : 'Sending settings',
+    waiting:
       provTransport === 'usb'
         ? uk
-          ? 'Передача налаштувань Wi-Fi / MQTT по USB…'
-          : 'Sending Wi-Fi / MQTT settings over USB…'
+          ? 'Плата підключається до Wi-Fi'
+          : 'Board is connecting to Wi-Fi'
         : uk
-        ? 'Передача налаштувань Wi-Fi / MQTT по BLE…'
-        : 'Sending Wi-Fi / MQTT settings over BLE…',
-    waiting: uk ? 'Очікування підключення плати до мережі та IP…' : 'Waiting for board Wi-Fi / MQTT & IP…',
+        ? 'Очікування підключення плати до мережі та IP…'
+        : 'Waiting for board Wi-Fi / MQTT & IP…',
   };
 
-  const successIp = provResult?.ip && provResult.wifi && (mode === 'local' || provResult.mqtt)
-    ? provResult.ip
-    : null;
+  const successIp = provResult?.ip && provResult.wifi ? provResult.ip : null;
 
   return (
     <div className="space-y-4">
@@ -741,14 +800,36 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
         <p className="text-xs opacity-75">
           {uk
-            ? 'Одразу після прошивки майстер зачекає 2 с на перезавантаження і спробує автоматично надіслати конфіг через той самий USB-порт (115200 baud). Якщо порт недоступний або крок пропущено — використайте Bluetooth (BLE) та оберіть JBD-Setup-….'
-            : 'Right after flashing, the wizard waits 2 s for reboot and automatically sends the config over the same USB port (115200 baud). If unavailable or skipped, use Bluetooth (BLE) and select JBD-Setup-….'}
+            ? 'Спочатку додаток чекає відповіді {"cmd":"ping"} від плати по USB (до 25 с), а потім передає налаштування з повтором кожні 3 с (до 60 с). Якщо USB недоступний — використайте Bluetooth (BLE) та оберіть JBD-Setup-….'
+            : 'The app first waits for a {"cmd":"ping"} reply over USB (up to 25 s), then sends settings retrying every 3 s (up to 60 s). If USB is unavailable, use Bluetooth (BLE) and select JBD-Setup-….'}
         </p>
+
+        {(flashNeedsReset || flashWaitingPort) && (
+          <div className="rounded-xl border border-amber-500/50 bg-amber-500/15 text-amber-300 p-3 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              {uk
+                ? flashNeedsReset
+                  ? 'Натисніть RESET на платі — чекаю автоматичної появи USB-порту (до 60 с)…'
+                  : 'Очікування повторної появи USB-порту після скидання плати…'
+                : flashNeedsReset
+                ? 'Press RESET on the board — waiting automatically for the USB port to reappear (up to 60 s)…'
+                : 'Waiting for the USB port to reappear after board reset…'}
+            </span>
+          </div>
+        )}
 
         {stageLabel[provStage] && (
           <div className="rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 p-3 text-xs flex items-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />
             <span>{stageLabel[provStage]}</span>
+          </div>
+        )}
+
+        {provWarning && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 p-3 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{provWarning}</span>
           </div>
         )}
 
@@ -764,6 +845,19 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{provError}</span>
           </div>
+        )}
+
+        {boardLogs.length > 0 && (
+          <details className={`rounded-xl border p-3 text-xs ${subtleClass}`}>
+            <summary className="cursor-pointer font-semibold select-none">
+              {uk
+                ? `Технічні подробиці (${boardLogs.length})`
+                : `Technical details (${boardLogs.length})`}
+            </summary>
+            <pre className="mt-2 max-h-56 overflow-auto rounded-lg bg-slate-950 text-slate-200 p-2.5 text-[11px] font-mono whitespace-pre-wrap break-all">
+              {boardLogs.join('\n')}
+            </pre>
+          </details>
         )}
 
         {/* Final Success Card with clickable local IP */}

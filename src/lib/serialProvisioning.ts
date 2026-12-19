@@ -8,9 +8,42 @@ function skippedMsg(): string {
     : 'USB provisioning skipped by user.';
 }
 
-export type SerialProvisionStage = 'waiting_reboot' | 'opening' | 'sending' | 'waiting';
+export type SerialProvisionStage =
+  | 'waiting_reboot'
+  | 'opening'
+  | 'waiting_boot'
+  | 'board_replied'
+  | 'sending'
+  | 'waiting';
+
+export interface SerialPongInfo {
+  role?: string;
+  version?: string;
+  wifi?: boolean;
+}
+
+export class SerialProvisionError extends Error {
+  public readonly phase: 'open' | 'ping_timeout' | 'response_timeout' | 'aborted' | 'io';
+  public readonly boardLogs: string[];
+
+  constructor(
+    message: string,
+    phase: 'open' | 'ping_timeout' | 'response_timeout' | 'aborted' | 'io',
+    boardLogs: string[]
+  ) {
+    super(message);
+    this.name = 'SerialProvisionError';
+    this.phase = phase;
+    this.boardLogs = boardLogs;
+  }
+}
 
 const ESPRESSIF_USB_VID = 0x303a;
+const MAX_BOARD_LOGS = 30;
+const PING_INTERVAL_MS = 700;
+const PING_TIMEOUT_MS = 25000;
+const PROVISION_RETRY_INTERVAL_MS = 3000;
+const PROVISION_RESPONSE_TIMEOUT_MS = 60000;
 
 function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -34,9 +67,6 @@ function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 async function safeClosePortIfOpen(port: SerialPort): Promise<void> {
   if (!port.readable && !port.writable) return;
   try {
-    if (port.readable?.locked) {
-      // Cannot cancel locked reader externally without reference, port.close() below will still be attempted
-    }
     await port.close();
   } catch {
     // ignore close errors on already disconnected/closing port
@@ -100,7 +130,7 @@ async function findMatchingReenumeratedPort(
   return await new Promise<SerialPort>((resolve, reject) => {
     let settled = false;
 
-    const finish = async (p: SerialPort) => {
+    const finish = (p: SerialPort) => {
       if (settled) return;
       settled = true;
       cleanupListeners();
@@ -145,9 +175,25 @@ async function findMatchingReenumeratedPort(
   });
 }
 
+async function writeSerialLine(port: SerialPort, line: string): Promise<void> {
+  if (!port.writable) return;
+  const writer = port.writable.getWriter();
+  try {
+    const bytes = new TextEncoder().encode(line);
+    await writer.write(bytes);
+  } finally {
+    try {
+      writer.releaseLock();
+    } catch {
+      // ignore release errors
+    }
+  }
+}
+
 /**
- * Send JSON {"cmd":"provision",...} over an existing (or freshly re-enumerated) USB SerialPort
- * at 115200 baud and wait for the standalone JSON response line from firmware.
+ * Handshake with {"cmd":"ping"} every 700ms (up to 25s) before sending {"cmd":"provision",...}.
+ * Once pong is received, sends provisioning JSON and retries every 3s (up to 60s) until the
+ * board replies with a standalone JSON result line.
  */
 export async function provisionBoardOverSerial(
   port: SerialPort,
@@ -155,18 +201,34 @@ export async function provisionBoardOverSerial(
   onStatus?: (stage: SerialProvisionStage) => void,
   options?: {
     rebootDelayMs?: number;
+    pingTimeoutMs?: number;
     timeoutMs?: number;
     signal?: AbortSignal;
     onResolvedPort?: (resolved: SerialPort) => void;
+    onBoardLog?: (lines: string[]) => void;
+    onPong?: (info: SerialPongInfo) => void;
   }
 ): Promise<ProvisionResult> {
-  const rebootDelayMs = options?.rebootDelayMs ?? 2000;
-  const timeoutMs = options?.timeoutMs ?? 45000;
+  const rebootDelayMs = options?.rebootDelayMs ?? 0;
+  const pingTimeoutMs = options?.pingTimeoutMs ?? PING_TIMEOUT_MS;
+  const responseTimeoutMs = options?.timeoutMs ?? PROVISION_RESPONSE_TIMEOUT_MS;
   const signal = options?.signal;
+  const uk = langManager.lang === 'uk';
+
+  const recentLogs: string[] = [];
+  const pushLog = (line: string) => {
+    const clean = line.replace(/\r/g, '').trim();
+    if (!clean) return;
+    recentLogs.push(clean);
+    if (recentLogs.length > MAX_BOARD_LOGS) {
+      recentLogs.splice(0, recentLogs.length - MAX_BOARD_LOGS);
+    }
+    options?.onBoardLog?.([...recentLogs]);
+  };
 
   const checkAborted = () => {
     if (signal?.aborted) {
-      throw new Error(skippedMsg());
+      throw new SerialProvisionError(skippedMsg(), 'aborted', [...recentLogs]);
     }
   };
 
@@ -174,7 +236,6 @@ export async function provisionBoardOverSerial(
 
   if (rebootDelayMs > 0) {
     onStatus?.('waiting_reboot');
-    // Wait rebootDelayMs while also listening for ESP32-S3 Native USB CDC re-enumeration
     const [resolved] = await Promise.all([
       findMatchingReenumeratedPort(port, rebootDelayMs, signal),
       waitWithAbort(rebootDelayMs, signal),
@@ -188,13 +249,13 @@ export async function provisionBoardOverSerial(
   checkAborted();
   onStatus?.('opening');
 
-  // Native USB CDC (ESP32-S3/C3) briefly re-enumerates after hard reset; search fresh port across retries.
+  // Native USB CDC (ESP32-S3/C3) briefly re-enumerates after reset; retry finding fresh port
   let opened = false;
   let lastOpenErr: unknown = null;
-  for (let attempt = 0; attempt < 4 && !opened; attempt++) {
+  for (let attempt = 0; attempt < 5 && !opened; attempt++) {
     checkAborted();
     if (attempt > 0) {
-      activePort = await findMatchingReenumeratedPort(activePort, 500, signal);
+      activePort = await findMatchingReenumeratedPort(activePort, 600, signal);
       options?.onResolvedPort?.(activePort);
     }
 
@@ -215,32 +276,32 @@ export async function provisionBoardOverSerial(
   }
 
   if (!opened) {
-    throw lastOpenErr instanceof Error
-      ? lastOpenErr
-      : new Error(
-          langManager.lang === 'uk'
-            ? 'Не вдалося відкрити USB-порт для передачі конфігурації.'
-            : 'Failed to open USB port for sending configuration.'
-        );
+    const errMsg =
+      lastOpenErr instanceof Error
+        ? lastOpenErr.message
+        : uk
+        ? 'Не вдалося відкрити USB-порт для передачі конфігурації.'
+        : 'Failed to open USB port for sending configuration.';
+    throw new SerialProvisionError(errMsg, 'open', [...recentLogs]);
+  }
+
+  // Prevent opening the port from resetting ESP32 via DTR/RTS lines
+  try {
+    await activePort.setSignals({ dataTerminalReady: false, requestToSend: false });
+  } catch {
+    // ignore if USB adapter does not support setSignals
   }
 
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
+  let stopped = false;
 
   const cleanup = async () => {
+    stopped = true;
     try {
       if (reader) {
         await reader.cancel().catch(() => {});
         reader.releaseLock();
         reader = null;
-      }
-    } catch {
-      // ignore
-    }
-    try {
-      if (writer) {
-        writer.releaseLock();
-        writer = null;
       }
     } catch {
       // ignore
@@ -251,110 +312,233 @@ export async function provisionBoardOverSerial(
   try {
     checkAborted();
     if (!activePort.writable || !activePort.readable) {
-      throw new Error(
-        langManager.lang === 'uk'
-          ? 'USB-порт не готовий до читання/запису.'
-          : 'USB port is not ready for read/write.'
+      throw new SerialProvisionError(
+        uk ? 'USB-порт не готовий до читання/запису.' : 'USB port is not ready for read/write.',
+        'io',
+        [...recentLogs]
       );
     }
 
-    onStatus?.('sending');
-    const jsonLine = `${JSON.stringify(payload)}\n`;
-    const bytes = new TextEncoder().encode(jsonLine);
+    const pingLine = '{"cmd":"ping"}\n';
+    const provisionLine = `${JSON.stringify(payload)}\n`;
 
-    // Acquire reader before sending so fast firmware replies are never missed
+    let pongReceived = false;
+    let resolvePong: ((info: SerialPongInfo) => void) | null = null;
+    let resolveProvision: ((res: ProvisionResult) => void) | null = null;
+
+    const pongPromise = new Promise<SerialPongInfo>((resolve) => {
+      resolvePong = resolve;
+    });
+    const provisionPromise = new Promise<ProvisionResult>((resolve) => {
+      resolveProvision = resolve;
+    });
+
+    // Start single background reader loop before writing anything
     reader = activePort.readable.getReader();
-
-    // Send twice at a 500ms interval in case the first packet lands during ESP32-S3 USB CDC warm-up
-    writer = activePort.writable.getWriter();
-    await writer.write(bytes);
-    await waitWithAbort(500, signal);
-    await writer.write(bytes);
-    writer.releaseLock();
-    writer = null;
-
-    onStatus?.('waiting');
-
     const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-    const deadline = Date.now() + timeoutMs;
+    let lineBuffer = '';
 
-    while (Date.now() < deadline) {
-      checkAborted();
+    const handleCompleteLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      pushLog(line);
 
-      const remainingMs = Math.max(100, deadline - Date.now());
-      let readTimer: ReturnType<typeof setTimeout> | null = null;
+      // Ignore all non-JSON board log lines (still saved above for diagnostics)
+      if (!line.startsWith('{') || !line.endsWith('}')) return;
 
-      const result = await Promise.race([
-        reader.read(),
-        new Promise<{ done: true; value: undefined }>((_, reject) => {
-          readTimer = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  langManager.lang === 'uk'
-                    ? 'Час очікування відповіді по USB вийшов.'
-                    : 'USB response timed out.'
-                )
-              ),
-            remainingMs
-          );
-          if (signal) {
-            signal.addEventListener(
-              'abort',
-              () => {
-                if (readTimer) clearTimeout(readTimer);
-                reject(new Error(skippedMsg()));
-              },
-              { once: true }
-            );
-          }
-        }),
-      ]).finally(() => {
-        if (readTimer) clearTimeout(readTimer);
-      });
+      try {
+        const parsed = JSON.parse(line) as Partial<ProvisionResult> & {
+          pong?: boolean;
+          role?: string;
+          version?: string;
+        };
 
-      if (result.done) {
-        break;
+        if (!pongReceived && parsed.ok === true && parsed.pong === true) {
+          pongReceived = true;
+          resolvePong?.({
+            role: parsed.role ? String(parsed.role) : undefined,
+            version: parsed.version ? String(parsed.version) : undefined,
+            wifi: typeof parsed.wifi === 'boolean' ? parsed.wifi : undefined,
+          });
+          return;
+        }
+
+        if (pongReceived && typeof parsed.ok === 'boolean' && 'ip' in parsed) {
+          const errText = parsed.errorText
+            ? String(parsed.errorText)
+            : String(parsed.error || '');
+          resolveProvision?.({
+            ok: Boolean(parsed.ok),
+            wifi: Boolean(parsed.wifi),
+            ip: String(parsed.ip || ''),
+            mqtt: Boolean(parsed.mqtt),
+            errorCode: parsed.errorCode ? String(parsed.errorCode) : '',
+            errorText: errText,
+            error: errText,
+          });
+        }
+      } catch {
+        // Malformed or partial JSON — keep as diagnostic log only
       }
-      if (!result.value) {
-        continue;
-      }
+    };
 
-      buffer += decoder.decode(result.value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? '';
+    const readLoopTask = (async () => {
+      try {
+        while (!stopped && reader) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!value) continue;
 
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('{') || !line.endsWith('}')) continue;
-        try {
-          const parsed = JSON.parse(line) as Partial<ProvisionResult>;
-          if (typeof parsed.ok === 'boolean' && 'ip' in parsed) {
-            return {
-              ok: Boolean(parsed.ok),
-              wifi: Boolean(parsed.wifi),
-              ip: String(parsed.ip || ''),
-              mqtt: Boolean(parsed.mqtt),
-              error: String(parsed.error || ''),
-            };
+          lineBuffer += decoder.decode(value, { stream: true });
+          const lines = lineBuffer.split(/\r?\n/);
+          lineBuffer = lines.pop() ?? '';
+          for (const l of lines) {
+            handleCompleteLine(l);
           }
-        } catch {
-          // ignore non-JSON or unrelated log line
+          if (lineBuffer.length > 4096) {
+            pushLog(lineBuffer.slice(0, 200));
+            lineBuffer = lineBuffer.slice(-512);
+          }
+        }
+      } catch (err: any) {
+        if (!stopped && err?.message) {
+          pushLog(`[USB-RX] ${err.message}`);
         }
       }
+    })();
 
-      // Guard buffer size against long noise
-      if (buffer.length > 4096) {
-        buffer = buffer.slice(-512);
-      }
+    // ─── Phase 1: Ping handshake every 700ms (up to 25s) ─────
+    onStatus?.('waiting_boot');
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let pingTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    let abortListener: (() => void) | null = null;
+
+    const sendPingSafe = () => {
+      if (stopped || pongReceived) return;
+      writeSerialLine(activePort, pingLine).catch((err: any) => {
+        if (!stopped && err?.message) {
+          pushLog(`[USB-TX ping] ${err.message}`);
+        }
+      });
+    };
+
+    try {
+      const pongInfo = await new Promise<SerialPongInfo>((resolve, reject) => {
+        let settled = false;
+        const finishResolve = (info: SerialPongInfo) => {
+          if (settled) return;
+          settled = true;
+          resolve(info);
+        };
+        const finishReject = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+
+        pongPromise.then(finishResolve);
+
+        abortListener = () => {
+          finishReject(new SerialProvisionError(skippedMsg(), 'aborted', [...recentLogs]));
+        };
+        if (signal?.aborted) {
+          abortListener();
+          return;
+        }
+        signal?.addEventListener('abort', abortListener, { once: true });
+
+        sendPingSafe();
+        pingTimer = setInterval(sendPingSafe, PING_INTERVAL_MS);
+        pingTimeoutTimer = setTimeout(() => {
+          finishReject(
+            new SerialProvisionError(
+              uk
+                ? 'Плата не відповідає по USB: натисніть RESET і спробуйте ще раз, перевірте, що вибрано саме її порт'
+                : 'Board is not responding over USB: press RESET and try again, and check that the correct port is selected',
+              'ping_timeout',
+              [...recentLogs]
+            )
+          );
+        }, pingTimeoutMs);
+      });
+
+      options?.onPong?.(pongInfo);
+    } finally {
+      if (pingTimer) clearInterval(pingTimer);
+      if (pingTimeoutTimer) clearTimeout(pingTimeoutTimer);
+      if (abortListener && signal) signal.removeEventListener('abort', abortListener);
     }
 
-    throw new Error(
-      langManager.lang === 'uk'
-        ? 'Не отримано JSON-відповідь від плати по USB за відведений час.'
-        : 'No JSON response received from the board over USB within the timeout.'
-    );
+    onStatus?.('board_replied');
+    await waitWithAbort(200, signal);
+
+    // ─── Phase 2: Send provision JSON & retry every 3s (up to 60s) ─
+    onStatus?.('sending');
+    let retryTimer: ReturnType<typeof setInterval> | null = null;
+    let responseTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    let provAbortListener: (() => void) | null = null;
+
+    const sendProvisionSafe = () => {
+      if (stopped) return;
+      writeSerialLine(activePort, provisionLine).catch((err: any) => {
+        if (!stopped && err?.message) {
+          pushLog(`[USB-TX provision] ${err.message}`);
+        }
+      });
+    };
+
+    try {
+      sendProvisionSafe();
+      onStatus?.('waiting');
+      retryTimer = setInterval(sendProvisionSafe, PROVISION_RETRY_INTERVAL_MS);
+
+      const result = await new Promise<ProvisionResult>((resolve, reject) => {
+        let settled = false;
+        const finishResolve = (res: ProvisionResult) => {
+          if (settled) return;
+          settled = true;
+          resolve(res);
+        };
+        const finishReject = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+
+        provisionPromise.then(finishResolve);
+
+        provAbortListener = () => {
+          finishReject(new SerialProvisionError(skippedMsg(), 'aborted', [...recentLogs]));
+        };
+        if (signal?.aborted) {
+          provAbortListener();
+          return;
+        }
+        signal?.addEventListener('abort', provAbortListener, { once: true });
+
+        responseTimeoutTimer = setTimeout(() => {
+          const lastBoardLine = recentLogs.length > 0 ? recentLogs[recentLogs.length - 1] : '';
+          const suffix = lastBoardLine ? ` (${lastBoardLine})` : '';
+          finishReject(
+            new SerialProvisionError(
+              uk
+                ? `Плата відповіла по USB, але не повернула результат підключення до Wi-Fi за ${Math.round(responseTimeoutMs / 1000)} с.${suffix}`
+                : `Board replied over USB, but did not return a Wi-Fi connection result within ${Math.round(responseTimeoutMs / 1000)} s.${suffix}`,
+              'response_timeout',
+              [...recentLogs]
+            )
+          );
+        }, responseTimeoutMs);
+      });
+
+      stopped = true;
+      void readLoopTask;
+      return result;
+    } finally {
+      if (retryTimer) clearInterval(retryTimer);
+      if (responseTimeoutTimer) clearTimeout(responseTimeoutTimer);
+      if (provAbortListener && signal) signal.removeEventListener('abort', provAbortListener);
+    }
   } finally {
     await cleanup();
   }

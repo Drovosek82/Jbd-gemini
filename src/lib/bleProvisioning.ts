@@ -23,6 +23,8 @@ export interface ProvisionResult {
   ip: string;
   mqtt: boolean;
   error: string;
+  errorCode?: string;
+  errorText?: string;
 }
 
 export function isWebBluetoothSupported(): boolean {
@@ -91,7 +93,9 @@ export async function provisionBoardOverBle(
                 wifi: Boolean(parsed.wifi),
                 ip: String(parsed.ip || ''),
                 mqtt: Boolean(parsed.mqtt),
-                error: String(parsed.error || ''),
+                errorCode: parsed.errorCode ? String(parsed.errorCode) : '',
+                errorText: parsed.errorText ? String(parsed.errorText) : String(parsed.error || ''),
+                error: String(parsed.errorText || parsed.error || ''),
               });
             }
           } catch {
