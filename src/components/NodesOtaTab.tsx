@@ -25,6 +25,7 @@ interface NodesOtaTabProps {
   isDark: boolean;
   manifest: FirmwareManifest | null;
   onNavigateToMqtt?: () => void;
+  onTriggerHubOta?: () => void;
 }
 
 interface NodeDisplayItem {
@@ -50,15 +51,18 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   isDark,
   manifest,
   onNavigateToMqtt,
+  onTriggerHubOta,
 }) => {
   const [tick, setTick] = useState(0);
   const [selectedNodeForOta, setSelectedNodeForOta] = useState<NodeDisplayItem | null>(null);
+  const [confirmHubOtaOpen, setConfirmHubOtaOpen] = useState(false);
+  const [hubOtaNotice, setHubOtaNotice] = useState<string | null>(null);
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
   const [queueNodeIds, setQueueNodeIds] = useState<number[]>([]);
   const [confirmUpdateAllOpen, setConfirmUpdateAllOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [expandedNotesIds, setExpandedNotesIds] = useState<Record<number, boolean>>({});
+  const [expandedNotesIds, setExpandedNotesIds] = useState<Record<string, boolean>>({});
 
   const updatingAllRef = useRef(isUpdatingAll);
   updatingAllRef.current = isUpdatingAll;
@@ -79,15 +83,65 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   const lang = langManager.lang;
   const t = translations[lang].flasherPage;
 
-  // Aggregate nodes from MQTT state, fallback to esp32WifiService
+  // Hub (battery #1) row — combined single row, never duplicated as node #1
+  const hubRow = useMemo(() => {
+    const wifiConn = esp32WifiService.isConnected();
+    const mqttConn = mqttCloudService.connectionState === 'connected';
+    const mqttNodes = mqttCloudService.lastState?.nodes || [];
+    const wifiNodes = esp32WifiService.nodesList || [];
+    const localSlot =
+      mqttNodes.find((n) => n.id === 1 || n.local) ||
+      wifiNodes.find((n) => n.id === 1 || n.local);
+
+    const imageKey =
+      (wifiConn ? esp32WifiService.hubImageKey : '') ||
+      mqttCloudService.hubImageKey ||
+      esp32WifiService.hubImageKey ||
+      localSlot?.imageKey ||
+      '';
+    const version =
+      (wifiConn ? esp32WifiService.hubVersion : '') ||
+      mqttCloudService.fwVersion ||
+      esp32WifiService.hubVersion ||
+      localSlot?.version ||
+      'unknown';
+    const chip =
+      localSlot?.chip ||
+      (imageKey.includes('c3') ? 'ESP32-C3' : imageKey.includes('s3') ? 'ESP32-S3' : 'ESP32-S3');
+    const online = wifiConn || (mqttConn && mqttCloudService.hubStatus === 'online');
+    const bmsConnected = Boolean(localSlot?.bmsConnected);
+
+    if (!online && !imageKey && version === 'unknown') return null;
+    const ev = firmwareUpdates.evaluateVersion(imageKey, version);
+    return {
+      name: lang === 'uk' ? 'Хаб (батарея №1)' : 'Hub (Battery #1)',
+      online,
+      bmsConnected,
+      imageKey,
+      version,
+      chip,
+      latestVer: ev.latestVersion,
+      buildDate: ev.buildDate,
+      notes: ev.notes,
+      notesUk: ev.notesUk,
+      notesEn: ev.notesEn,
+      notesLang: ev.notesLang,
+      hasUpdate: online && ev.status === 'update',
+      isUpToDate: online && ev.status === 'uptodate',
+      isUnknownVersion: ev.status === 'unknown',
+    };
+  }, [manifest, mqttCloudService.lastState, mqttCloudService.fwVersion, mqttCloudService.hubImageKey, mqttCloudService.hubStatus, esp32WifiService.nodesList, esp32WifiService.hubVersion, esp32WifiService.hubImageKey, lang, tick]);
+
+  // Aggregate mesh nodes (#2..#10 only; #1 / local is Hub's own battery)
   const nodes: NodeDisplayItem[] = useMemo(() => {
     const result: NodeDisplayItem[] = [];
     const mqttNodes = mqttCloudService.lastState?.nodes || [];
     const wifiNodes = esp32WifiService.nodesList || [];
 
-    for (let id = 1; id <= 10; id++) {
+    for (let id = 2; id <= 10; id++) {
       const mn = mqttNodes.find((n) => n.id === id);
       const wn = wifiNodes.find((n) => n.id === id);
+      if (mn?.local || wn?.local) continue;
 
       const online = mn ? Boolean(mn.online) : wn ? Boolean(wn.online) : false;
       const bmsConnected = mn ? Boolean(mn.bmsConnected) : wn ? Boolean(wn.bmsConnected) : false;
@@ -471,9 +525,27 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
         </div>
       )}
 
+      {/* Hub OTA Notice */}
+      {hubOtaNotice && (
+        <div
+          className={`rounded-xl border p-3 flex items-center justify-between gap-2 text-xs sm:text-sm ${
+            isDark ? 'bg-cyan-950/35 border-cyan-800/60 text-cyan-200' : 'bg-cyan-50 border-cyan-200 text-cyan-900'
+          }`}
+        >
+          <span>{hubOtaNotice}</span>
+          <button
+            type="button"
+            onClick={() => setHubOtaNotice(null)}
+            className="p-1 rounded hover:bg-white/10 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Nodes Table / Cards */}
       <div className={`rounded-2xl border overflow-hidden ${cardClass}`}>
-        {nodes.length === 0 ? (
+        {!hubRow && nodes.length === 0 ? (
           <div className="p-8 text-center space-y-2 opacity-75">
             <Radio className="w-8 h-8 mx-auto text-slate-500 animate-pulse" />
             <p className="text-sm font-semibold">
@@ -499,10 +571,140 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                   <th className="px-4 py-3">{t.nodeColImageKey}</th>
                   <th className="px-4 py-3">{t.nodeColCurrentVer}</th>
                   <th className="px-4 py-3">{t.nodeColLatestVer}</th>
-                  <th className="px-4 py-3 text-right">Дія</th>
+                  <th className="px-4 py-3 text-right">{lang === 'uk' ? 'Дія' : 'Action'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/40">
+                {hubRow && (
+                  <tr
+                    key="hub-row"
+                    className={`transition-colors ${
+                      isDark ? 'bg-cyan-950/15 hover:bg-slate-800/40' : 'bg-cyan-50/40 hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            hubRow.online ? 'bg-emerald-400' : 'bg-slate-500'
+                          }`}
+                        />
+                        <span className="font-bold">{hubRow.name}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5 font-medium">
+                        <span>{hubRow.chip}</span>
+                        {hubRow.bmsConnected && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                            BMS
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-[11px] opacity-80">
+                      {hubRow.imageKey || '—'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="font-mono text-xs">
+                        {hubRow.version !== 'unknown' ? `v${hubRow.version}` : 'unknown'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs">
+                            {hubRow.latestVer !== '—' ? `v${hubRow.latestVer}` : '—'}
+                          </span>
+                          {!hubRow.online ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-700/50 text-slate-300">
+                              {t.nodeOffline}
+                            </span>
+                          ) : hubRow.isUpToDate ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-semibold">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>{t.nodeUpToDate}</span>
+                            </span>
+                          ) : hubRow.hasUpdate ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1 font-bold animate-pulse">
+                              <ArrowUpCircle className="w-3 h-3 text-amber-400" />
+                              <span>{t.nodeUpdateAvailable}</span>
+                            </span>
+                          ) : hubRow.isUnknownVersion ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-500/20 text-slate-300 border border-slate-500/30 font-semibold">
+                              {t.statusUnknown}
+                            </span>
+                          ) : null}
+                        </div>
+                        {hubRow.buildDate && (
+                          <div className="text-[10px] opacity-65 font-mono">
+                            {t.buildDateLabel} {hubRow.buildDate}
+                          </div>
+                        )}
+                        {(() => {
+                          const localized = resolveLocalizedNotes(hubRow, lang);
+                          if (!localized.text) return null;
+                          const expKey = 'hub';
+                          return (
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedNotesIds((prev) => ({
+                                    ...prev,
+                                    [expKey]: !prev[expKey],
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-500 hover:text-cyan-400 cursor-pointer"
+                              >
+                                {expandedNotesIds[expKey] ? (
+                                  <ChevronDown className="w-3 h-3" />
+                                ) : (
+                                  <ChevronRight className="w-3 h-3" />
+                                )}
+                                <span>{t.whatsNewToggle}</span>
+                              </button>
+                              {expandedNotesIds[expKey] && (
+                                <p className="mt-1 text-[11px] opacity-85 max-w-xs leading-snug">
+                                  {localized.isFallbackLang && localized.originalLang && (
+                                    <span className="mr-1 px-1 py-0.5 rounded bg-slate-500/20 text-[9px] font-mono uppercase opacity-80">
+                                      {localized.originalLang}
+                                    </span>
+                                  )}
+                                  {localized.text}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        disabled={!hubRow.online || hubRow.isUpToDate || isOtaInProgress}
+                        onClick={() => {
+                          if (
+                            mqttCloudService.connectionState === 'connected' &&
+                            mqttCloudService.allowOta
+                          ) {
+                            setConfirmHubOtaOpen(true);
+                          } else if (onTriggerHubOta) {
+                            onTriggerHubOta();
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                          hubRow.hasUpdate
+                            ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
+                            : 'bg-slate-800 text-slate-400 opacity-50 cursor-not-allowed'
+                        }`}
+                      >
+                        <ArrowUpCircle className="w-3.5 h-3.5" />
+                        <span>{t.nodeUpdateBtn}</span>
+                      </button>
+                    </td>
+                  </tr>
+                )}
                 {nodes.map((node) => {
                   const isNodeUpdating =
                     isOtaInProgress && otaStatus?.node === node.id;
@@ -600,19 +802,19 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                                   onClick={() =>
                                     setExpandedNotesIds((prev) => ({
                                       ...prev,
-                                      [node.id]: !prev[node.id],
+                                      [String(node.id)]: !prev[String(node.id)],
                                     }))
                                   }
                                   className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-500 hover:text-cyan-400 cursor-pointer"
                                 >
-                                  {expandedNotesIds[node.id] ? (
+                                  {expandedNotesIds[String(node.id)] ? (
                                     <ChevronDown className="w-3 h-3" />
                                   ) : (
                                     <ChevronRight className="w-3 h-3" />
                                   )}
                                   <span>{t.whatsNewToggle}</span>
                                 </button>
-                                {expandedNotesIds[node.id] && (
+                                {expandedNotesIds[String(node.id)] && (
                                   <p className="mt-1 text-[11px] opacity-85 max-w-xs leading-snug">
                                     {localized.isFallbackLang && localized.originalLang && (
                                       <span className="mr-1 px-1 py-0.5 rounded bg-slate-500/20 text-[9px] font-mono uppercase opacity-80">
@@ -776,6 +978,63 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
               <button
                 type="button"
                 onClick={handleStartUpdateAll}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white transition-colors cursor-pointer shadow-md"
+              >
+                {t.nodeOtaConfirmBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Confirmation Modal for Hub self-OTA */}
+      {confirmHubOtaOpen && hubRow && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 shadow-2xl ${cardClass}`}>
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold">
+                  {lang === 'uk' ? 'Оновити прошивку хаба?' : 'Update Hub firmware?'}
+                </h3>
+                <p className="text-xs opacity-75">{hubRow.name}</p>
+              </div>
+            </div>
+            <p className="text-xs leading-relaxed opacity-85">
+              {lang === 'uk'
+                ? 'Хаб завантажить нову прошивку з GitHub та перезапуститься. Локальна батарея №1 оновлюється разом із хабом.'
+                : 'The Hub will download the new firmware from GitHub and reboot. Local Battery #1 updates together with the Hub.'}
+            </p>
+            <div className="flex items-center justify-between text-xs font-mono p-2 rounded-lg bg-slate-950/40">
+              <span className="opacity-70">{hubRow.imageKey}</span>
+              <span className="font-bold text-cyan-400">
+                v{hubRow.version} → v{hubRow.latestVer}
+              </span>
+            </div>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmHubOtaOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {t.nodeOtaCancelBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const sent = mqttCloudService.publishOtaUpdate();
+                  setConfirmHubOtaOpen(false);
+                  setHubOtaNotice(
+                    sent
+                      ? lang === 'uk'
+                        ? 'Команду віддаленого OTA надіслано на Хаб по MQTT.'
+                        : 'Remote OTA command sent to Hub via MQTT.'
+                      : lang === 'uk'
+                      ? 'Не вдалося надіслати команду OTA (перевірте allowOta та права керування).'
+                      : 'Could not send OTA command (check allowOta and control permissions).'
+                  );
+                }}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white transition-colors cursor-pointer shadow-md"
               >
                 {t.nodeOtaConfirmBtn}

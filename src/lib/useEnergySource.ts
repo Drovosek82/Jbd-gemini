@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { bleManager } from './bleManager';
-import { esp32WifiService, MeshNodeInfo } from './esp32WifiService';
+import { esp32WifiService, MeshNodeInfo, IdConflict } from './esp32WifiService';
 import { mqttCloudService } from './mqttCloudService';
 import { langManager, translations } from './i18n';
 
@@ -24,6 +24,7 @@ export interface SystemWarnings {
   offlineIds: number[];
   highTempC: number | null;
   activeProtections: string[];
+  idConflicts: IdConflict[];
   hasAny: boolean;
 }
 
@@ -114,7 +115,9 @@ export function useEnergySource() {
   const bms = bleManager.bmsData;
 
   const nodes: MeshNodeInfo[] =
-    sourceKind === 'ble' && !meshHasOnline
+    sourceKind === 'mqtt_offline' || sourceKind === 'offline'
+      ? rawNodes.map((slot) => ({ ...slot, online: false }))
+      : sourceKind === 'ble' && !meshHasOnline
       ? rawNodes.map((slot, idx) =>
           idx === 0
             ? {
@@ -141,7 +144,7 @@ export function useEnergySource() {
 
   const onlineNodes = nodes.filter((n) => n.online);
   const activeBatteryCount =
-    sourceKind === 'offline'
+    sourceKind === 'offline' || sourceKind === 'mqtt_offline'
       ? 0
       : sourceKind === 'ble' && !meshHasOnline
       ? 1
@@ -234,6 +237,11 @@ export function useEnergySource() {
       ? nodes.filter((n) => !n.online && n.lastSeenSec < 86400)
       : [];
 
+  const idConflicts =
+    sourceKind === 'wifi' || sourceKind === 'mqtt_online'
+      ? esp32WifiService.idConflicts || []
+      : [];
+
   const warnings: SystemWarnings = {
     noBmsCount: noBmsNodes.length,
     noBmsIds: noBmsNodes.map((n) => n.id),
@@ -241,11 +249,13 @@ export function useEnergySource() {
     offlineIds: offlineNodesInMesh.map((n) => n.id),
     highTempC,
     activeProtections,
+    idConflicts,
     hasAny:
       noBmsNodes.length > 0 ||
       offlineNodesInMesh.length > 0 ||
       highTempC !== null ||
-      activeProtections.length > 0,
+      activeProtections.length > 0 ||
+      idConflicts.length > 0,
   };
 
   // Power chart series (only real recorded points; demo points only in demo mode)

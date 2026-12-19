@@ -405,7 +405,7 @@ export const LiveCharts: React.FC = () => {
             </span>
           </div>
 
-          <div className="h-64 w-full">
+          <div className="h-64 w-full" role="img" aria-label={t.graphSocTitle}>
             {filteredHistory.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={filteredHistory}>
@@ -453,7 +453,7 @@ export const LiveCharts: React.FC = () => {
             </h4>
           </div>
 
-          <div className="h-72 w-full">
+          <div className="h-72 w-full" role="img" aria-label={t.graphViTitle}>
             {filteredHistory.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={filteredHistory}>
@@ -504,7 +504,7 @@ export const LiveCharts: React.FC = () => {
             </h4>
           </div>
 
-          <div className="h-64 w-full">
+          <div className="h-64 w-full" role="img" aria-label={t.graphTempTitle}>
             {filteredHistory.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={filteredHistory}>
@@ -553,7 +553,7 @@ export const LiveCharts: React.FC = () => {
             </h4>
           </div>
 
-          <div className="h-64 w-full">
+          <div className="h-64 w-full" role="img" aria-label={t.graphCellsTitle}>
             {filteredHistory.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={filteredHistory}>

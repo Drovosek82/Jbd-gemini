@@ -169,6 +169,14 @@
   #define STR_ESPNOW_CH_GUIDE_FMT      "Device #%d found on channel %d, Hub is on channel %d: change channel on the device to %d"
   #define STR_ESPNOW_DUP_ID_FMT        "Duplicate Node ID #%d detected from unknown MAC %s"
 
+  // Reserved Slot #1 (Hub Local Battery)
+  #define STR_HUB_LOCAL_BAT_TAG        "Hub"
+  #define STR_ERR_NODE_ID_RESERVED     "ID 1 is reserved for the Hub battery"
+  #define STR_NODE_ID1_RESERVED_WARN   "ID 1 reserved: change Node ID"
+  #define STR_HUB_ID1_CONFLICT_FMT     "Device with ID 1 conflicts with Hub battery (MAC %s): change its ID"
+  #define STR_HUB_ID1_CONFLICT_SHORT   "ID 1 conflict: %s"
+  #define STR_ERR_OTA_HUB_BATTERY      "This is the Hub battery, updated together with the Hub"
+
 #else
   #define STR_LANG_CODE                "uk"
 
@@ -331,4 +339,12 @@
   #define STR_ESPNOW_SCAN_BAD_MODE     "Некоректний режим сканування (listen або channels)"
   #define STR_ESPNOW_CH_GUIDE_FMT      "Пристрій #%d знайдено на каналі %d, хаб на каналі %d: змініть канал на пристрої на %d"
   #define STR_ESPNOW_DUP_ID_FMT        "Виявлено дублікат Node ID #%d з невідомого MAC %s"
+
+  // Reserved Slot #1 (Hub Local Battery)
+  #define STR_HUB_LOCAL_BAT_TAG        "Хаб"
+  #define STR_ERR_NODE_ID_RESERVED     "ID 1 зарезервовано для батареї хаба"
+  #define STR_NODE_ID1_RESERVED_WARN   "ID 1 зарезервовано: змініть Node ID"
+  #define STR_HUB_ID1_CONFLICT_FMT     "Пристрій із ID 1 конфліктує з батареєю хаба (MAC %s): змініть його ID"
+  #define STR_HUB_ID1_CONFLICT_SHORT   "Конфлікт ID 1: %s"
+  #define STR_ERR_OTA_HUB_BATTERY      "Це батарея хаба, оновлюється разом із хабом"
 #endif

@@ -72,6 +72,12 @@ inline void handleApiInfo() {
   doc["channel"] = hubChannel;
   doc["nodeId"] = nodeId;
   doc["nodeName"] = sanitizeJsonString(nodeName);
+#if defined(FW_ROLE_NODE)
+  doc["idReservedWarning"] = (nodeId == 1);
+  if (nodeId == 1) {
+    doc["idWarningText"] = STR_NODE_ID1_RESERVED_WARN;
+  }
+#endif
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
   doc["hubAllowed"] = true;
 #else
@@ -265,7 +271,13 @@ inline void handleApiEspnow() {
       guideArr.add(String(gBuf));
     }
 
-    if (p.roleGuess == ROLE_BMS_NODE && p.nodeId >= 1 && p.nodeId <= MESH_MAX_NODES && ageSec <= 60) {
+    if (p.roleGuess == ROLE_BMS_NODE && p.nodeId == 1 && ageSec <= 120) {
+#if defined(FW_ROLE_HUB)
+      char confBuf[192];
+      snprintf(confBuf, sizeof(confBuf), STR_HUB_ID1_CONFLICT_FMT, macStr);
+      guideArr.add(String(confBuf));
+#endif
+    } else if (p.roleGuess == ROLE_BMS_NODE && p.nodeId >= 2 && p.nodeId <= MESH_MAX_NODES && ageSec <= 60) {
       if (!seenNodeMac[p.nodeId]) {
         seenNodeMac[p.nodeId] = true;
         memcpy(firstMacForNode[p.nodeId], p.mac, 6);
@@ -316,7 +328,7 @@ inline void handleApiNodes() {
   markWebActivity();
   sendCorsHeaders();
 
-  DynamicJsonDocument doc(4608);
+  DynamicJsonDocument doc(5120);
   doc["role"] = deviceRole;
   doc["lang"] = STR_LANG_CODE;
   doc["channel"] = hubChannel;
@@ -365,10 +377,11 @@ inline void handleApiNodes() {
 
       JsonObject o = arr.createNestedObject();
       o["id"] = i + 1;
+      if (i == 0) o["local"] = true;
       o["name"] = sanitizeJsonString(String(st.name));
       o["online"] = online;
       o["bmsConnected"] = online && st.bmsConnected;
-      o["lastSeenSec"] = st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL;
+      o["lastSeenSec"] = (i == 0) ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL);
       o["voltage"] = st.totalVoltage;
       o["current"] = st.current;
       o["soc"] = st.soc;
@@ -379,6 +392,23 @@ inline void handleApiNodes() {
       o["version"] = st.fwVersion[0] ? String(st.fwVersion) : "";
       o["chip"] = st.chipCode[0] ? String(st.chipCode) : "";
       o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
+    }
+  }
+
+  JsonArray confArr = doc.createNestedArray("idConflicts");
+  unsigned long confNow = millis();
+  for (int i = 0; i < HUB_ID_CONFLICT_MAX; i++) {
+    if (hubIdConflicts[i].used && (confNow - hubIdConflicts[i].lastSeenMs) <= HUB_ID_CONFLICT_TTL_MS) {
+      char macStr[18];
+      formatMacAddress(hubIdConflicts[i].mac, macStr, sizeof(macStr));
+      char msgBuf[192];
+      snprintf(msgBuf, sizeof(msgBuf), STR_HUB_ID1_CONFLICT_FMT, macStr);
+      JsonObject co = confArr.createNestedObject();
+      co["nodeId"] = 1;
+      co["mac"] = macStr;
+      co["lastSeenSec"] = (unsigned long)((confNow - hubIdConflicts[i].lastSeenMs) / 1000UL);
+      co["count"] = hubIdConflicts[i].count;
+      co["message"] = String(msgBuf);
     }
   }
 
@@ -489,9 +519,10 @@ inline void handleData() {
     bool bmsOk = nodeOnline && st.bmsConnected;
 
     doc["nodeId"] = n;
+    if (n == 1) doc["local"] = true;
     doc["nodeName"] = sanitizeJsonString(String(st.name));
     doc["nodeOnline"] = nodeOnline;
-    doc["lastSeenSec"] = st.hasData ? (unsigned long)((millis() - st.lastSeenMs) / 1000UL) : 999999UL;
+    doc["lastSeenSec"] = (n == 1) ? 0UL : (st.hasData ? (unsigned long)((millis() - st.lastSeenMs) / 1000UL) : 999999UL);
     doc["bmsConnected"] = bmsOk;
     doc["bmsInfo"] = bmsOk ? sanitizeJsonString(String(st.name)) : (nodeOnline ? String("Node offline BMS") : String(""));
 
@@ -542,6 +573,7 @@ inline void handleData() {
   doc["protectionDecoded"] = "REPEATER MODE";
 #else
   doc["nodeId"] = nodeId;
+  doc["idReservedWarning"] = (nodeId == 1);
   doc["nodeName"] = sanitizeJsonString(nodeName);
   doc["bmsMac"] = sanitizeJsonString(BMS_MAC);
   doc["bmsSavedName"] = sanitizeJsonString(BMS_NAME);
@@ -725,11 +757,22 @@ inline void handleApiCloud() {
     String  newName = doc.containsKey("nodeName") ? doc["nodeName"].as<String>() : nodeName;
     uint8_t newCh   = doc.containsKey("channel") ? (uint8_t)doc["channel"].as<int>() : hubChannel;
 
+#if defined(FW_ROLE_NODE)
+    if (newId == 1) {
+      server.send(400, "application/json", jsonErr(STR_ERR_NODE_ID_RESERVED));
+      return;
+    }
+    if (newId < 2 || newId > MESH_MAX_NODES) {
+      server.send(400, "application/json", jsonErr(STR_ERR_NODE_ID_RESERVED));
+      return;
+    }
+#endif
+
     if (newCh != hubChannel || newId != nodeId) {
       restartRequired = true;
     }
     if (!saveMeshConfig(newId, newName, newCh)) {
-      server.send(400, "application/json", "{\"error\":\"Failed to save mesh config\"}");
+      server.send(400, "application/json", jsonErr(STR_ERR_NODE_ID_RESERVED));
       return;
     }
   }

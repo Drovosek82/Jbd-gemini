@@ -772,7 +772,10 @@ static void _renderNodeDashboard() {
     _drawCard(yOff, 74, 212, 54, 18, dsgOn ? COLOR_CARD_HI : COLOR_BG, dsgOn ? COLOR_GREEN : COLOR_BORDER, 4);
     _sprTextAscii(yOff, 101, 221, "DSG", dsgOn ? COLOR_GREEN : COLOR_OFFLINE, MC_DATUM, &fonts::Font0);
 
-    if (ps == 0) {
+    if (nodeId == 1) {
+      _drawAlertIcon(yOff, 14, 235, COLOR_RED);
+      _sprTextUi(yOff, 28, 234, STR_NODE_ID1_RESERVED_WARN, COLOR_RED, TL_DATUM, UI_FONT_SM);
+    } else if (ps == 0) {
       _drawCheckIcon(yOff, 14, 236, COLOR_GREEN);
       _sprTextUi(yOff, 28, 234, STR_PROT_OK, COLOR_GREEN, TL_DATUM, UI_FONT_SM);
     } else {
@@ -960,11 +963,11 @@ static void _renderNodeStatus() {
 
     _drawCard(yOff, 6, 178, SCRW - 12, 72, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 184, STR_LBL_ESPNOW_NET, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 202, rBuf, COLOR_ACC, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 202, rBuf, nodeId == 1 ? COLOR_RED : COLOR_ACC, TL_DATUM, UI_FONT_SM);
     _sprTextUi(yOff, 14, 218, chBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
     _sprTextUi(yOff, 14, 234,
-               hubOk ? STR_HUB_ONLINE : STR_HUB_WAITING,
-               hubOk ? COLOR_GREEN : COLOR_YELLOW, TL_DATUM, UI_FONT_SM);
+               nodeId == 1 ? STR_NODE_ID1_RESERVED_WARN : (hubOk ? STR_HUB_ONLINE : STR_HUB_WAITING),
+               nodeId == 1 ? COLOR_RED : (hubOk ? COLOR_GREEN : COLOR_YELLOW), TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 256, SCRW - 12, 42, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 261, STR_LBL_ESP_MEM, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
@@ -1050,6 +1053,8 @@ static void _renderHubOverview() {
   uint16_t warnBorder = COLOR_BORDER;
   uint8_t warnType = 0;
   char warnBuf[48];
+  char conflictMac[18] = {0};
+  uint8_t conflictCnt = getActiveHubId1Conflicts(conflictMac, sizeof(conflictMac));
   if (hubNodeOtaActive && hubNodeOtaTargetNode > 0) {
     warnCol = COLOR_ACC;
     warnBorder = COLOR_ACC;
@@ -1065,6 +1070,11 @@ static void _renderHubOverview() {
     } else {
       snprintf(warnBuf, sizeof(warnBuf), STR_FMT_HUB_OTA_CONN, hubNodeOtaTargetNode);
     }
+  } else if (conflictCnt > 0) {
+    warnCol = COLOR_RED;
+    warnBorder = COLOR_RED;
+    warnType = 1;
+    snprintf(warnBuf, sizeof(warnBuf), STR_HUB_ID1_CONFLICT_SHORT, conflictMac);
   } else if (faultId > 0) {
     warnCol = COLOR_RED;
     warnBorder = COLOR_RED;
@@ -1163,8 +1173,9 @@ static void _renderHubOverview() {
         else stCol = COLOR_GREEN;
       }
 
-      char idTag[4];
-      snprintf(idTag, sizeof(idTag), "%d", i + 1);
+      char idTag[8];
+      if (i == 0) snprintf(idTag, sizeof(idTag), "1H");
+      else snprintf(idTag, sizeof(idTag), "%d", i + 1);
       _drawBattery(yOff, bx, by, 38, 50,
                    bmsOk ? hubNodes[i].soc : 0,
                    stCol, onl ? stCol : COLOR_OFFLINE,
@@ -1191,8 +1202,12 @@ static void _renderHubNodeDetail() {
   bool onl = (st != nullptr) && isHubNodeOnline(nIdx);
   bool bmsOk = onl && (st != nullptr) && st->bmsConnected;
 
-  char hdrBuf[28];
-  snprintf(hdrBuf, sizeof(hdrBuf), STR_HDR_BATTERY_FMT, selectedHubNode);
+  char hdrBuf[36];
+  if (selectedHubNode == 1) {
+    snprintf(hdrBuf, sizeof(hdrBuf), STR_HDR_BATTERY_FMT " (%s)", selectedHubNode, STR_HUB_LOCAL_BAT_TAG);
+  } else {
+    snprintf(hdrBuf, sizeof(hdrBuf), STR_HDR_BATTERY_FMT, selectedHubNode);
+  }
 
   uint8_t soc = (bmsOk && st) ? st->soc : 0;
   float volt = (bmsOk && st) ? st->totalVoltage : 0.0f;

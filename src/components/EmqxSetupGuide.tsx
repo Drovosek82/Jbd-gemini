@@ -203,17 +203,17 @@ export const EmqxSetupGuide: React.FC<EmqxSetupGuideProps> = ({
             </p>
             <ul className={`list-disc pl-4 space-y-1 ${mutedClass}`}>
               <li>
-                <code className="font-mono font-semibold">BMS-HUB</code> —{' '}
+                <code className="font-mono font-semibold">hub_user</code> —{' '}
                 {uk ? 'для самої плати ESP32 (порт ' : 'for the ESP32 board (port '}
                 <code className="font-mono">8883</code>).
               </li>
               <li>
-                <code className="font-mono font-semibold">JBD-Viver</code> —{' '}
+                <code className="font-mono font-semibold">viewer_user</code> —{' '}
                 {uk ? 'для перегляду в браузері (порт ' : 'for browser monitoring (port '}
                 <code className="font-mono">8084</code>).
               </li>
               <li>
-                <code className="font-mono font-semibold">JBD-ADMIN</code> —{' '}
+                <code className="font-mono font-semibold">admin_user</code> —{' '}
                 {uk
                   ? 'для команд керування MOSFET/EEPROM (порт '
                   : 'for MOSFET/EEPROM control commands (port '}
@@ -255,25 +255,25 @@ export const EmqxSetupGuide: React.FC<EmqxSetupGuideProps> = ({
               </p>
               <ul className="space-y-1.5 pl-4">
                 <li>
-                  <code className="font-mono font-semibold">BMS-HUB</code>: Topic{' '}
+                  <code className="font-mono font-semibold">hub_user</code>: Topic{' '}
                   <TopicCopyChip topic="jbd/#" isDark={isDark} /> → Action{' '}
                   <code className="font-mono font-semibold">Publish</code> → Permission{' '}
                   <code className="font-mono font-semibold text-emerald-400">Allow</code>
                 </li>
                 <li>
-                  <code className="font-mono font-semibold">BMS-HUB</code>: Topic{' '}
+                  <code className="font-mono font-semibold">hub_user</code>: Topic{' '}
                   <TopicCopyChip topic="jbd/+/cmd" isDark={isDark} /> → Action{' '}
                   <code className="font-mono font-semibold">Subscribe</code> → Permission{' '}
                   <code className="font-mono font-semibold text-emerald-400">Allow</code>
                 </li>
                 <li>
-                  <code className="font-mono font-semibold">JBD-Viver</code>: Topic{' '}
+                  <code className="font-mono font-semibold">viewer_user</code>: Topic{' '}
                   <TopicCopyChip topic="jbd/#" isDark={isDark} /> → Action{' '}
                   <code className="font-mono font-semibold">Subscribe</code> → Permission{' '}
                   <code className="font-mono font-semibold text-emerald-400">Allow</code>
                 </li>
                 <li>
-                  <code className="font-mono font-semibold">JBD-ADMIN</code>: Topic{' '}
+                  <code className="font-mono font-semibold">admin_user</code>: Topic{' '}
                   <TopicCopyChip topic="jbd/+/cmd" isDark={isDark} /> → Action{' '}
                   <code className="font-mono font-semibold">Publish</code> → Permission{' '}
                   <code className="font-mono font-semibold text-emerald-400">Allow</code>

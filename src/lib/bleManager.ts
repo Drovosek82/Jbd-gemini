@@ -424,6 +424,14 @@ export class BmsBleManager {
     this.notify();
   }
 
+  public markAllNotificationsAsRead() {
+    this.notifications = this.notifications.map((n) => ({ ...n, isRead: true }));
+    try {
+      localStorage.setItem('jbd_bms_notifications', JSON.stringify(this.notifications.slice(0, 100)));
+    } catch (e) {}
+    this.notify();
+  }
+
   public dismissToastAlert() {
     this.activeToastAlert = null;
     this.notify();

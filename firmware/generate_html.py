@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """
-generate_html.py — Resolves compile-time single language (uk | en) in
-firmware/index.html, minifies, and generates Gzip-compressed PROGMEM
-header firmware/html_page.h.
+generate_html.py — Strips non-target role blocks (hub | node | repeater),
+resolves compile-time single language (uk | en) in firmware/index.html,
+minifies, and generates Gzip-compressed PROGMEM header firmware/html_page.h.
+
+Role markers supported (nestable):
+  HTML: <!--ROLE:hub--> ... <!--/ROLE-->   (or <!--ROLE:hub,node--> ... <!--/ROLE:hub,node-->)
+  JS/CSS: /*ROLE:hub*/ ... /*/ROLE*/       (or /*ROLE:hub,node*/ ... /*/ROLE:hub,node*/)
 """
 
 import argparse
@@ -14,7 +18,66 @@ ROOT_DIR = Path(__file__).resolve().parent
 SRC_HTML = ROOT_DIR / "index.html"
 OUT_HEADER = ROOT_DIR / "html_page.h"
 
+VALID_ROLES = ("hub", "node", "repeater")
 TOKEN_RE = re.compile(r"\{\{([\s\S]*?)\|\|([\s\S]*?)\}\}")
+
+ROLE_MARKER_RE = re.compile(
+    r"<!--\s*(/?)ROLE(?::([a-z,]+))?\s*-->|/\*\s*(/?)ROLE(?::([a-z,]+))?\s*\*/"
+)
+
+
+def strip_roles(html: str, target_role: str) -> str:
+    """Keep only content whose enclosing role markers all include target_role."""
+    out = []
+    # stack holds (kind, roles_set) where kind is 'html' or 'code'
+    stack = []
+    pos = 0
+
+    for m in ROLE_MARKER_RE.finditer(html):
+        start, end = m.span()
+        if all(target_role in roles for _, roles in stack):
+            out.append(html[pos:start])
+        pos = end
+
+        is_close_html = m.group(1) == "/"
+        is_close_code = m.group(3) == "/"
+        is_html = m.group(1) is not None
+        kind = "html" if is_html else "code"
+        is_close = is_close_html if is_html else is_close_code
+        role_spec = m.group(2) if is_html else m.group(4)
+
+        if is_close:
+            if not stack:
+                raise ValueError(f"Unmatched closing ROLE marker near offset {start}: {m.group(0)!r}")
+            open_kind, open_roles = stack.pop()
+            if open_kind != kind:
+                raise ValueError(
+                    f"Mismatched ROLE marker kind near offset {start}: opened {open_kind}, closed {kind}"
+                )
+            if role_spec:
+                spec_set = {r.strip() for r in role_spec.split(",") if r.strip()}
+                if spec_set != open_roles:
+                    raise ValueError(
+                        f"Mismatched closing ROLE roles near offset {start}: opened {open_roles}, closed {spec_set}"
+                    )
+        else:
+            if not role_spec:
+                raise ValueError(f"Opening ROLE marker missing role list near offset {start}: {m.group(0)!r}")
+            roles_set = {r.strip() for r in role_spec.split(",") if r.strip()}
+            invalid = roles_set - set(VALID_ROLES)
+            if invalid or not roles_set:
+                raise ValueError(f"Invalid role(s) {invalid} in marker near offset {start}: {m.group(0)!r}")
+            stack.append((kind, roles_set))
+
+    if stack:
+        raise ValueError(f"Unclosed ROLE marker(s) remaining at EOF: {stack!r}")
+
+    out.append(html[pos:])
+    result = "".join(out)
+    leftover = re.search(r"<!--\s*/?ROLE\b|/\*\s*/?ROLE\b", result)
+    if leftover:
+        raise ValueError(f"Unresolved ROLE marker left in output near: {leftover.group(0)!r}")
+    return result
 
 
 def resolve_language(html: str, lang: str) -> str:
@@ -101,12 +164,26 @@ def format_c_array(data: bytes, cols: int = 16) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate single-language html_page.h from firmware/index.html")
-    parser.add_argument("--lang", choices=["uk", "en"], default="uk", help="Target firmware UI language (uk or en)")
+    parser = argparse.ArgumentParser(
+        description="Generate role-split single-language html_page.h from firmware/index.html"
+    )
+    parser.add_argument(
+        "--role",
+        choices=list(VALID_ROLES),
+        default="hub",
+        help="Target firmware role (hub, node, or repeater)",
+    )
+    parser.add_argument(
+        "--lang",
+        choices=["uk", "en"],
+        default="uk",
+        help="Target firmware UI language (uk or en)",
+    )
     args = parser.parse_args()
 
     raw_html = SRC_HTML.read_text(encoding="utf-8")
-    resolved_html = resolve_language(raw_html, args.lang)
+    role_html = strip_roles(raw_html, args.role)
+    resolved_html = resolve_language(role_html, args.lang)
     minified_html = minify_html(resolved_html)
 
     if args.lang == "en":
@@ -121,8 +198,8 @@ def main() -> None:
     gz_bytes = gzip.compress(min_bytes, compresslevel=9, mtime=0)
 
     header = (
-        f"// html_page.h — Gzip-compressed Web Interface ({args.lang}) stored in PROGMEM\n"
-        f"// Auto-generated from firmware/index.html via firmware/generate_html.py --lang {args.lang}\n"
+        f"// html_page.h — Gzip-compressed Web Interface (role={args.role}, lang={args.lang}) stored in PROGMEM\n"
+        f"// Auto-generated from firmware/index.html via firmware/generate_html.py --role {args.role} --lang {args.lang}\n"
         "#pragma once\n\n"
         "#include <stddef.h>\n"
         "#include <stdint.h>\n"
@@ -134,7 +211,7 @@ def main() -> None:
     )
     OUT_HEADER.write_text(header, encoding="utf-8")
     print(
-        f"[generate_html] lang={args.lang} raw={len(raw_bytes)}B -> minified={len(min_bytes)}B -> gzip={len(gz_bytes)}B "
+        f"[generate_html] role={args.role} lang={args.lang} raw={len(raw_bytes)}B -> minified={len(min_bytes)}B -> gzip={len(gz_bytes)}B "
         f"({len(gz_bytes) * 100.0 / len(raw_bytes):.1f}%)"
     )
 

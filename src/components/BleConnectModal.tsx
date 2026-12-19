@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService, Esp32Device } from '../lib/esp32WifiService';
 import { langManager, translations } from '../lib/i18n';
+import { getFriendlyError, ErrorDomain } from '../lib/friendlyErrors';
+import { ErrorHint } from './ErrorHint';
 import {
   DEFAULT_MQTT_HOST,
   DEFAULT_MQTT_PREFIX,
@@ -24,20 +26,23 @@ import {
   Sparkles,
   Server,
   Zap,
-  Globe,
   Lock,
-  ArrowRight,
 } from 'lucide-react';
 
 interface BleConnectModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: 'ble' | 'wifi' | 'cloud' | 'demo';
 }
 
-export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClose }) => {
-  const [activeTab, setActiveTab] = useState<'ble' | 'wifi' | 'cloud' | 'demo'>('ble');
+export const BleConnectModal: React.FC<BleConnectModalProps> = ({
+  isOpen,
+  onClose,
+  initialTab = 'ble',
+}) => {
+  const [activeTab, setActiveTab] = useState<'ble' | 'wifi' | 'cloud' | 'demo'>(initialTab);
   const [isConnecting, setIsConnecting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<{ domain: ErrorDomain; raw: string; retry: () => void } | null>(null);
 
   // Wi-Fi Local State
   const [customIp, setCustomIp] = useState(esp32WifiService.status.activeIp || '192.168.4.1');
@@ -54,6 +59,13 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
   const [, setLangTick] = useState(0);
 
   useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+      setErrorInfo(null);
+    }
+  }, [isOpen, initialTab]);
+
+  useEffect(() => {
     const unsubWifi = esp32WifiService.subscribe(() => {
       setDiscoveredWifi([...esp32WifiService.discoveredDevices]);
       setIsScanningWifi(esp32WifiService.isScanning);
@@ -65,18 +77,24 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
     };
   }, []);
 
-  const t = translations[langManager.lang].bleModal;
+  const lang = langManager.lang;
+  const uk = lang === 'uk';
+  const t = translations[lang].bleModal;
 
   if (!isOpen) return null;
 
   const handleConnectBle = async () => {
     setIsConnecting(true);
-    setErrorMsg(null);
+    setErrorInfo(null);
     try {
       await bleManager.connectRealDevice();
       onClose();
     } catch (e: any) {
-      setErrorMsg(e.message || t.bleError);
+      setErrorInfo({
+        domain: 'ble',
+        raw: e?.message || t.bleError,
+        retry: handleConnectBle,
+      });
     } finally {
       setIsConnecting(false);
     }
@@ -84,36 +102,51 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
 
   const handleConnectWifiIp = async (ip: string) => {
     setIsConnecting(true);
-    setErrorMsg(null);
+    setErrorInfo(null);
     try {
       const ok = await esp32WifiService.connectToEsp32(ip);
       if (ok) {
         onClose();
       } else {
-        setErrorMsg(esp32WifiService.status.lastError || `${t.wifiErrorPrefix}${ip}`);
+        setErrorInfo({
+          domain: 'wifi',
+          raw: esp32WifiService.status.lastError || `${t.wifiErrorPrefix}${ip}`,
+          retry: () => handleConnectWifiIp(ip),
+        });
       }
     } catch (e: any) {
-      setErrorMsg(e.message || t.wifiConnectError);
+      setErrorInfo({
+        domain: 'wifi',
+        raw: e?.message || t.wifiConnectError,
+        retry: () => handleConnectWifiIp(ip),
+      });
     } finally {
       setIsConnecting(false);
     }
   };
 
   const handleConnectMqtt = async () => {
-    const uk = langManager.lang === 'uk';
     const rawPortNum = Number(mqttPort);
     const portToUse = mqttPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : rawPortNum;
     if (!sanitizeMqttHost(mqttHost) || !mqttPrefix.trim()) {
-      setErrorMsg(t.cloudValidationError);
+      setErrorInfo({
+        domain: 'mqtt',
+        raw: t.cloudValidationError,
+        retry: handleConnectMqtt,
+      });
       return;
     }
     const wsPortErr = validateMqttWsPort(portToUse, uk);
     if (wsPortErr) {
-      setErrorMsg(wsPortErr);
+      setErrorInfo({
+        domain: 'mqtt',
+        raw: wsPortErr,
+        retry: handleConnectMqtt,
+      });
       return;
     }
     setIsConnecting(true);
-    setErrorMsg(null);
+    setErrorInfo(null);
     try {
       mqttCloudService.connect({
         host: mqttHost.trim(),
@@ -124,7 +157,11 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
       });
       onClose();
     } catch (e: any) {
-      setErrorMsg(e.message || t.cloudConnectError);
+      setErrorInfo({
+        domain: 'mqtt',
+        raw: e?.message || t.cloudConnectError,
+        retry: handleConnectMqtt,
+      });
     } finally {
       setIsConnecting(false);
     }
@@ -132,11 +169,15 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
 
   const handleScanWifi = async () => {
     setIsScanningWifi(true);
-    setErrorMsg(null);
+    setErrorInfo(null);
     try {
       await esp32WifiService.scanWifiDevices();
     } catch (e: any) {
-      setErrorMsg(e.message || t.wifiScanError);
+      setErrorInfo({
+        domain: 'wifi',
+        raw: e?.message || t.wifiScanError,
+        retry: handleScanWifi,
+      });
     } finally {
       setIsScanningWifi(false);
     }
@@ -148,40 +189,55 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
     onClose();
   };
 
+  const inputCls =
+    'w-full rounded-xl px-3 py-2.5 text-xs font-mono border focus:outline-none focus:border-cyan-500 min-h-[44px]';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-xl w-full p-6 shadow-2xl relative space-y-6">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t.title}
+    >
+      <div className="jbd-card rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl relative space-y-5 max-h-[92vh] overflow-y-auto">
         {/* Close Button */}
         <button
+          type="button"
           onClick={onClose}
-          className="absolute top-5 right-5 p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+          aria-label={uk ? 'Закрити вікно підключення' : 'Close connection modal'}
+          className="absolute top-4 right-4 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer hover:bg-slate-500/15"
+          style={{ color: 'var(--text-muted)' }}
         >
           <X className="w-5 h-5" />
         </button>
 
         {/* Modal Header */}
-        <div className="flex items-center space-x-3 text-cyan-400">
-          <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center">
-            <Radio className="w-6 h-6" />
+        <div className="flex items-center space-x-3 pr-10">
+          <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-600 dark:text-cyan-400 shrink-0">
+            <Radio className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <h3 className="font-bold text-lg text-white">{t.title}</h3>
-            <p className="text-xs text-slate-400">{t.subtitle}</p>
+            <h3 className="font-bold text-lg" style={{ color: 'var(--text-primary)' }}>
+              {t.title}
+            </h3>
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              {t.subtitle}
+            </p>
           </div>
         </div>
 
         {/* Active Connection Status & Disconnect */}
         {(bleManager.connectionState === 'connected' || esp32WifiService.isConnected() || bleManager.isSimulationMode) && (
-          <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4 flex items-center justify-between gap-3 animate-fade-in">
+          <div className="bg-emerald-500/10 border border-emerald-500/35 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center space-x-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
-                <CheckCircle2 className="w-5 h-5" />
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
+                <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-bold text-emerald-400 uppercase tracking-wide">
+                <div className="text-xs font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wide">
                   {t.activeConnection}
                 </div>
-                <div className="text-sm font-semibold text-white truncate">
+                <div className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                   {bleManager.isSimulationMode
                     ? t.demoConnectedLabel
                     : bleManager.connectionState === 'connected'
@@ -191,6 +247,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
               </div>
             </div>
             <button
+              type="button"
               onClick={async () => {
                 if (bleManager.isSimulationMode) {
                   bleManager.toggleSimulationMode(false);
@@ -202,7 +259,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                 }
                 onClose();
               }}
-              className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-lg shadow-rose-950/50 transition-all shrink-0 cursor-pointer flex items-center space-x-1.5"
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow transition-all shrink-0 cursor-pointer flex items-center space-x-1.5"
             >
               <span>{t.disconnectBtn}</span>
             </button>
@@ -210,60 +267,47 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
         )}
 
         {/* Tab Navigation */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-semibold gap-1">
-          <button
-            onClick={() => setActiveTab('ble')}
-            className={`py-2 px-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer min-w-0 ${
-              activeTab === 'ble' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Bluetooth className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate text-[11px] sm:text-xs">{t.tabBle}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('wifi')}
-            className={`py-2 px-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer min-w-0 ${
-              activeTab === 'wifi' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Wifi className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate text-[11px] sm:text-xs">{t.tabWifi}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('cloud')}
-            className={`py-2 px-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer min-w-0 ${
-              activeTab === 'cloud' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Cloud className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate text-[11px] sm:text-xs">{t.tabCloud}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('demo')}
-            className={`py-2 px-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer min-w-0 ${
-              activeTab === 'demo' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate text-[11px] sm:text-xs">{t.tabDemo}</span>
-          </button>
+        <div className="grid grid-cols-2 sm:grid-cols-4 jbd-card-alt p-1 rounded-xl text-xs font-semibold gap-1">
+          {([
+            { id: 'ble', label: t.tabBle, icon: Bluetooth },
+            { id: 'wifi', label: t.tabWifi, icon: Wifi },
+            { id: 'cloud', label: t.tabCloud, icon: Cloud },
+            { id: 'demo', label: t.tabDemo, icon: Sparkles },
+          ] as const).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  setErrorInfo(null);
+                }}
+                className={`min-h-[44px] py-2 px-2 rounded-lg flex items-center justify-center space-x-1.5 transition-all cursor-pointer min-w-0 ${
+                  active ? 'bg-cyan-600 text-white shadow' : 'hover:opacity-80'
+                }`}
+                style={!active ? { color: 'var(--text-muted)' } : undefined}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate text-[11px] sm:text-xs">{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* TAB 1: Direct Web Bluetooth (BLE) */}
         {activeTab === 'ble' && (
           <div className="space-y-4">
-            <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 space-y-3">
-              <div className="flex items-center space-x-2 text-cyan-400 text-sm font-semibold">
-                <Bluetooth className="w-4 h-4" />
+            <div className="jbd-card-alt rounded-2xl p-4 space-y-3">
+              <div className="flex items-center space-x-2 text-cyan-600 dark:text-cyan-400 text-sm font-semibold">
+                <Bluetooth className="w-4 h-4" aria-hidden="true" />
                 <span>{t.bleHeading}</span>
               </div>
-              <p className="text-xs text-slate-400 leading-relaxed">
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                 {t.bleDesc}
               </p>
-              <ul className="text-xs text-slate-300 space-y-1.5 list-disc list-inside">
+              <ul className="text-xs space-y-1.5 list-disc list-inside" style={{ color: 'var(--text-primary)' }}>
                 <li>{t.bleFeat1}</li>
                 <li>{t.bleFeat2}</li>
                 <li>{t.bleFeat3}</li>
@@ -271,18 +315,19 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
             </div>
 
             <button
+              type="button"
               onClick={handleConnectBle}
               disabled={isConnecting}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-sm shadow-lg shadow-cyan-950/50 flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50"
+              className="w-full min-h-[48px] py-3 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-sm shadow-lg flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50"
             >
               {isConnecting ? (
                 <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
                   <span>{t.bleScanning}</span>
                 </>
               ) : (
                 <>
-                  <Bluetooth className="w-4 h-4" />
+                  <Bluetooth className="w-4 h-4" aria-hidden="true" />
                   <span>{t.bleConnectBtn}</span>
                 </>
               )}
@@ -293,36 +338,48 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
         {/* TAB 2: Local Wi-Fi (ESP32 AP / IP) */}
         {activeTab === 'wifi' && (
           <div className="space-y-4">
-            <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-300">{t.wifiHeading}</span>
+            <div className="jbd-card-alt rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {t.wifiHeading}
+                </span>
                 <button
+                  type="button"
                   onClick={handleScanWifi}
                   disabled={isScanningWifi}
-                  className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center space-x-1 cursor-pointer"
+                  className="min-h-[40px] px-2.5 text-xs font-semibold text-cyan-600 dark:text-cyan-400 hover:opacity-80 flex items-center space-x-1.5 cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isScanningWifi ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-3.5 h-3.5 ${isScanningWifi ? 'animate-spin' : ''}`} aria-hidden="true" />
                   <span>{isScanningWifi ? t.wifiScanning : t.wifiScanBtn}</span>
                 </button>
               </div>
 
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                {uk
+                  ? 'Підтримується лише мережа Wi-Fi 2,4 ГГц (не 5 ГГц).'
+                  : '2.4 GHz Wi-Fi network only (not 5 GHz).'}
+              </p>
+
               {discoveredWifi.length > 0 && (
-                <div className="space-y-1.5 pt-2">
+                <div className="space-y-1.5 pt-1">
                   {discoveredWifi.map((dev) => (
                     <div
                       key={dev.ip}
-                      className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl flex items-center justify-between"
+                      className="jbd-card p-3 rounded-xl flex items-center justify-between gap-2"
                     >
-                      <div>
-                        <div className="text-xs font-bold text-white">{dev.name}</div>
-                        <div className="text-[10px] text-slate-400 font-mono">
-                          {dev.ip} • {dev.voltage ? `${dev.voltage.toFixed(1)}V` : ''} • {dev.soc ? `${dev.soc}%` : ''}
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {dev.name}
+                        </div>
+                        <div className="text-[11px] font-mono truncate" style={{ color: 'var(--text-muted)' }}>
+                          {dev.ip} {dev.voltage ? `• ${dev.voltage.toFixed(1)}V` : ''} {dev.soc ? `• ${dev.soc}%` : ''}
                         </div>
                       </div>
                       <button
+                        type="button"
                         onClick={() => handleConnectWifiIp(dev.ip)}
                         disabled={isConnecting}
-                        className="px-3 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer"
+                        className="min-h-[44px] px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer shrink-0"
                       >
                         {t.wifiSelectBtn}
                       </button>
@@ -331,20 +388,28 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
                 </div>
               )}
 
-              <div className="pt-2">
-                <label className="text-[11px] text-slate-400 block mb-1">{t.wifiManualLabel}</label>
-                <div className="flex space-x-2">
+              <div className="pt-1">
+                <label className="text-xs font-semibold block mb-1.5" style={{ color: 'var(--text-primary)' }}>
+                  {t.wifiManualLabel}
+                </label>
+                <div className="flex gap-2">
                   <input
                     type="text"
                     value={customIp}
                     onChange={(e) => setCustomIp(e.target.value)}
                     placeholder="192.168.4.1"
-                    className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                    className={`flex-1 ${inputCls}`}
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderColor: 'var(--border-card)',
+                      color: 'var(--text-primary)',
+                    }}
                   />
                   <button
+                    type="button"
                     onClick={() => handleConnectWifiIp(customIp)}
                     disabled={isConnecting || !customIp}
-                    className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
                   >
                     {t.wifiConnectBtn}
                   </button>
@@ -357,55 +422,67 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
         {/* TAB 3: MQTT Cloud (WSS) */}
         {activeTab === 'cloud' && (
           <div className="space-y-4">
-            <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 space-y-3">
-              <div className="flex items-center space-x-2 text-cyan-400 text-sm font-semibold">
-                <Cloud className="w-4 h-4" />
+            <div className="jbd-card-alt rounded-2xl p-4 space-y-3">
+              <div className="flex items-center space-x-2 text-cyan-600 dark:text-cyan-400 text-sm font-semibold">
+                <Cloud className="w-4 h-4" aria-hidden="true" />
                 <span>{t.cloudHeading}</span>
               </div>
-              <p className="text-xs text-slate-400 leading-relaxed">
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                 {t.cloudDescPrefix}{DEFAULT_MQTT_WS_PORT}{t.cloudDescSuffix}
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
                 <div className="sm:col-span-2">
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudHostLabel}</label>
+                  <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
+                    {t.cloudHostLabel}
+                  </label>
                   <input
                     type="text"
                     value={mqttHost}
                     onChange={(e) => setMqttHost(e.target.value)}
-                    placeholder={DEFAULT_MQTT_HOST}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                    placeholder={DEFAULT_MQTT_HOST || 'broker.example.com'}
+                    className={inputCls}
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderColor: 'var(--border-card)',
+                      color: 'var(--text-primary)',
+                    }}
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudPortLabel}</label>
+                  <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
+                    {t.cloudPortLabel}
+                  </label>
                   <input
                     type="number"
                     value={mqttPort}
                     onChange={(e) => setMqttPort(e.target.value)}
                     placeholder={String(DEFAULT_MQTT_WS_PORT)}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                    className={inputCls}
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderColor: 'var(--border-card)',
+                      color: 'var(--text-primary)',
+                    }}
                   />
                 </div>
               </div>
               {(() => {
-                const uk = langManager.lang === 'uk';
                 const portToUse = mqttPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : Number(mqttPort);
                 const wsErr = validateMqttWsPort(portToUse, uk);
                 const cleanHost = sanitizeMqttHost(mqttHost);
                 if (wsErr) {
                   return (
-                    <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-start space-x-2 text-amber-300 text-[11px]">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <div className="p-2.5 bg-amber-500/10 border border-amber-500/35 rounded-xl flex items-start space-x-2 text-amber-800 dark:text-amber-300 text-xs">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                       <span>{wsErr}</span>
                     </div>
                   );
                 }
                 if (cleanHost) {
                   return (
-                    <p className="text-[10px] font-mono text-slate-400">
-                      {uk ? 'URL: ' : 'URL: '}
-                      <span className="text-cyan-400">{buildMqttWssUrl(cleanHost, portToUse)}</span>
+                    <p className="text-[11px] font-mono break-all" style={{ color: 'var(--text-muted)' }}>
+                      URL: <span className="text-cyan-600 dark:text-cyan-400">{buildMqttWssUrl(cleanHost, portToUse)}</span>
                     </p>
                   );
                 }
@@ -413,54 +490,76 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
               })()}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudUserLabel}</label>
+                  <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
+                    {t.cloudUserLabel}
+                  </label>
                   <input
                     type="text"
                     value={mqttUser}
                     onChange={(e) => setMqttUser(e.target.value)}
-                    placeholder={DEFAULT_MQTT_READONLY_USER}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                    placeholder={DEFAULT_MQTT_READONLY_USER || 'viewer_user'}
+                    className={inputCls}
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderColor: 'var(--border-card)',
+                      color: 'var(--text-primary)',
+                    }}
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudPassLabel}</label>
+                  <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
+                    {t.cloudPassLabel}
+                  </label>
                   <div className="relative">
                     <input
                       type="password"
                       value={mqttPass}
                       onChange={(e) => setMqttPass(e.target.value)}
                       placeholder="••••••"
-                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500 pr-8"
+                      className={`${inputCls} pr-9`}
+                      style={{
+                        backgroundColor: 'var(--bg-card)',
+                        borderColor: 'var(--border-card)',
+                        color: 'var(--text-primary)',
+                      }}
                     />
-                    <Lock className="w-3.5 h-3.5 text-slate-500 absolute right-3 top-2.5" />
+                    <Lock className="w-4 h-4 absolute right-3 top-3" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
                   </div>
                 </div>
               </div>
               <div>
-                <label className="text-[11px] font-bold text-slate-300 block mb-1">{t.cloudPrefixLabel}</label>
+                <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
+                  {t.cloudPrefixLabel}
+                </label>
                 <input
                   type="text"
                   value={mqttPrefix}
                   onChange={(e) => setMqttPrefix(e.target.value)}
-                  placeholder={DEFAULT_MQTT_PREFIX}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                  placeholder={DEFAULT_MQTT_PREFIX || 'jbd/my-hub'}
+                  className={inputCls}
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-primary)',
+                  }}
                 />
               </div>
             </div>
 
             <button
+              type="button"
               onClick={handleConnectMqtt}
               disabled={isConnecting}
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-sm shadow-lg shadow-emerald-950/50 flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50"
+              className="w-full min-h-[48px] py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-sm shadow-lg flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50"
             >
               {isConnecting ? (
                 <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
                   <span>{t.cloudConnecting}</span>
                 </>
               ) : (
                 <>
-                  <Server className="w-4 h-4" />
+                  <Server className="w-4 h-4" aria-hidden="true" />
                   <span>{t.cloudConnectBtn}</span>
                 </>
               )}
@@ -471,32 +570,37 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({ isOpen, onClos
         {/* TAB 4: Demo / Simulation */}
         {activeTab === 'demo' && (
           <div className="space-y-4">
-            <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 space-y-2">
-              <div className="flex items-center space-x-2 text-amber-400 text-sm font-semibold">
-                <Sparkles className="w-4 h-4" />
+            <div className="jbd-card-alt rounded-2xl p-4 space-y-2">
+              <div className="flex items-center space-x-2 text-amber-600 dark:text-amber-400 text-sm font-semibold">
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
                 <span>{t.demoHeading}</span>
               </div>
-              <p className="text-xs text-slate-400 leading-relaxed">
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                 {t.demoDesc}
               </p>
             </div>
 
             <button
+              type="button"
               onClick={handleStartDemo}
-              className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm shadow-lg shadow-amber-950/50 flex items-center justify-center space-x-2 transition-all cursor-pointer"
+              className="w-full min-h-[48px] py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm shadow-lg flex items-center justify-center space-x-2 transition-all cursor-pointer"
             >
-              <Zap className="w-4 h-4" />
+              <Zap className="w-4 h-4" aria-hidden="true" />
               <span>{t.demoStartBtn}</span>
             </button>
           </div>
         )}
 
-        {/* Error Alert Box */}
-        {errorMsg && (
-          <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-start space-x-2 text-rose-400 text-xs">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
-          </div>
+        {/* Actionable Friendly Error Hint */}
+        {errorInfo && (
+          <ErrorHint
+            error={getFriendlyError({
+              domain: errorInfo.domain,
+              rawError: errorInfo.raw,
+              lang,
+            })}
+            onRetry={errorInfo.retry}
+          />
         )}
       </div>
     </div>

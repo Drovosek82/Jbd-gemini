@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService, getNodeWebUrl } from '../lib/esp32WifiService';
+import { mqttCloudService } from '../lib/mqttCloudService';
 import { langManager, translations } from '../lib/i18n';
 import { RuntimeEstimator } from './RuntimeEstimator';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
+import { InfoTip } from './InfoTip';
 import {
   Zap,
   Battery,
@@ -29,11 +31,15 @@ export const Dashboard: React.FC = () => {
   useEffect(() => {
     const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
     const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
+    const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
+    const timer = window.setInterval(() => setTick((t) => t + 1), 5000);
     return () => {
       unsubBle();
       unsubWifi();
+      unsubMqtt();
       unsubLang();
+      window.clearInterval(timer);
     };
   }, []);
 
@@ -45,10 +51,18 @@ export const Dashboard: React.FC = () => {
   const isCharging = bms.current > 0.1;
   const isDischarging = bms.current < -0.1;
 
+  const isMqttHubOffline =
+    mqttCloudService.connectionState === 'connected' &&
+    !esp32WifiService.isDemoMode &&
+    !mqttCloudService.isHubOnline;
+
   // Aggregate metrics across all online batteries in the mesh
-  const onlineNodes = esp32WifiService.nodesList.filter((n) => n.online);
+  const onlineNodes = isMqttHubOffline
+    ? []
+    : esp32WifiService.nodesList.filter((n) => n.online);
   const connectedOnlineNodes = onlineNodes.filter((n) => n.bmsConnected);
-  const selectedNode = esp32WifiService.nodesList.find((n) => n.id === esp32WifiService.selectedNodeId);
+  const rawSelectedNode = esp32WifiService.nodesList.find((n) => n.id === esp32WifiService.selectedNodeId);
+  const selectedNode = rawSelectedNode && isMqttHubOffline ? { ...rawSelectedNode, online: false } : rawSelectedNode;
   const selectedNodeWebUrl = getNodeWebUrl(selectedNode?.ip);
   const selectedNoBms = Boolean(selectedNode?.online && !selectedNode.bmsConnected);
   const hasAggregated = onlineNodes.length > 0;
@@ -384,8 +398,9 @@ export const Dashboard: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* SOC Ring Gauge */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 flex flex-col items-center justify-center relative overflow-hidden shadow-xl">
-          <div className="text-xs uppercase tracking-wider text-slate-400 font-medium mb-3">
-            {t.socTitle}
+          <div className="text-xs uppercase tracking-wider text-slate-400 font-medium mb-3 inline-flex items-center gap-1.5">
+            <span>{t.socTitle}</span>
+            <InfoTip term="soc" />
           </div>
 
           <div className="relative w-44 h-44 flex items-center justify-center">
@@ -533,7 +548,10 @@ export const Dashboard: React.FC = () => {
           {/* Delta Voltage */}
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between shadow-lg">
             <div className="flex items-center justify-between text-slate-400 text-xs">
-              <span>{t.cellDelta}</span>
+              <span className="inline-flex items-center gap-1">
+                <span>{t.cellDelta}</span>
+                <InfoTip term="deltaV" />
+              </span>
               <Layers className="w-4 h-4 text-purple-400" />
             </div>
             <div className="my-2">
@@ -611,6 +629,7 @@ export const Dashboard: React.FC = () => {
               <h3 className="text-base font-bold text-white flex items-center gap-2">
                 <Power className="w-5 h-5 text-cyan-400" />
                 <span>{t.mosfetTitle}</span>
+                <InfoTip term="mosfet" />
               </h3>
               <p className="text-xs text-slate-400">{t.mosfetSubtitle}</p>
             </div>
@@ -637,7 +656,7 @@ export const Dashboard: React.FC = () => {
                 id="btn-toggle-charge-mos"
                 disabled={toggleLoading}
                 onClick={handleToggleChargeMos}
-                className={`w-full py-2 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all ${
+                className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer ${
                   bms.chargeMosEnabled
                     ? 'bg-rose-600/20 text-rose-300 hover:bg-rose-600/30 border border-rose-500/30'
                     : 'bg-emerald-600 text-white hover:bg-emerald-500 shadow-lg shadow-emerald-900/30'
@@ -668,7 +687,7 @@ export const Dashboard: React.FC = () => {
                 id="btn-toggle-discharge-mos"
                 disabled={toggleLoading}
                 onClick={handleToggleDischargeMos}
-                className={`w-full py-2 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all ${
+                className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer ${
                   bms.dischargeMosEnabled
                     ? 'bg-rose-600/20 text-rose-300 hover:bg-rose-600/30 border border-rose-500/30'
                     : 'bg-emerald-600 text-white hover:bg-emerald-500 shadow-lg shadow-emerald-900/30'

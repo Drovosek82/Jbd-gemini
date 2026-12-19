@@ -159,7 +159,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
     const payload = JSON.stringify({
       host: cleanHost,
       port: 8883,
-      prefix: cleanPrefix || DEFAULT_MQTT_PREFIX,
+      prefix: cleanPrefix,
     });
     const encoded = encodeURIComponent(encodeBase64Utf8(payload));
     const url = `${extractBoardHttpBase(boardIp)}/#mqtt=${encoded}`;
@@ -228,7 +228,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
               type="text"
               value={host}
               onChange={(e) => setHost(e.target.value)}
-              placeholder={DEFAULT_MQTT_HOST}
+              placeholder={DEFAULT_MQTT_HOST || 'broker.example.com'}
               className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
             />
           </div>
@@ -270,7 +270,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder={DEFAULT_MQTT_READONLY_USER}
+              placeholder={DEFAULT_MQTT_READONLY_USER || 'viewer_user'}
               className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
             />
           </div>
@@ -306,7 +306,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             type="text"
             value={prefix}
             onChange={(e) => setPrefix(e.target.value)}
-            placeholder={DEFAULT_MQTT_PREFIX}
+            placeholder={DEFAULT_MQTT_PREFIX || 'jbd/my-hub'}
             className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
           />
         </div>

@@ -150,8 +150,8 @@ inline IPAddress localIP;
 
 // Mesh & Role Configuration (role is compile-time fixed via DEFAULT_DEVICE_ROLE)
 inline uint8_t deviceRole = DEFAULT_DEVICE_ROLE;
-inline uint8_t nodeId = 1;                  // 1..10 for ROLE_BMS_NODE
-inline String nodeName = "Battery-1";
+inline uint8_t nodeId = 2;                  // 2..10 for ROLE_BMS_NODE (1 reserved for Hub battery)
+inline String nodeName = "Battery-2";
 inline uint8_t hubChannel = MESH_DEFAULT_CH; // 1..13
 
 // Hybrid Web / AP Auto-Sleep State (Node & Repeater)

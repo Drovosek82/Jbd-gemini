@@ -279,10 +279,11 @@ inline void mqttPublishState() {
       }
       JsonObject o = arr.createNestedObject();
       o["id"] = i + 1;
+      if (i == 0) o["local"] = true;
       o["name"] = String(st.name);
       o["online"] = online;
       o["bmsConnected"] = online && st.bmsConnected;
-      o["lastSeenSec"] = st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL;
+      o["lastSeenSec"] = (i == 0) ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL);
       o["voltage"] = st.totalVoltage;
       o["current"] = st.current;
       o["soc"] = st.soc;
@@ -310,6 +311,23 @@ inline void mqttPublishState() {
   doc["totalCapacityAh"] = totalCap;
   doc["remainingCapacityAh"] = remCap;
   doc["onlineCount"] = onlineCnt;
+
+  JsonArray confArr = doc.createNestedArray("idConflicts");
+  unsigned long confNow = millis();
+  for (int i = 0; i < HUB_ID_CONFLICT_MAX; i++) {
+    if (hubIdConflicts[i].used && (confNow - hubIdConflicts[i].lastSeenMs) <= HUB_ID_CONFLICT_TTL_MS) {
+      char macStr[18];
+      formatMacAddress(hubIdConflicts[i].mac, macStr, sizeof(macStr));
+      char msgBuf[192];
+      snprintf(msgBuf, sizeof(msgBuf), STR_HUB_ID1_CONFLICT_FMT, macStr);
+      JsonObject co = confArr.createNestedObject();
+      co["nodeId"] = 1;
+      co["mac"] = macStr;
+      co["lastSeenSec"] = (unsigned long)((confNow - hubIdConflicts[i].lastSeenMs) / 1000UL);
+      co["count"] = hubIdConflicts[i].count;
+      co["message"] = String(msgBuf);
+    }
+  }
 
   if (doc.overflowed()) {
     Serial.println("[MQTT] Warning: state JSON document overflowed");
@@ -606,7 +624,11 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     mqttPublishCmdResult(cmdId, "ota_node", targetNode, false, false, "hub_offline");
     return false;
   }
-  if (targetNode < 1 || targetNode > MESH_MAX_NODES) {
+  if (targetNode == 1) {
+    mqttPublishCmdResult(cmdId, "ota_node", targetNode, false, false, STR_ERR_OTA_HUB_BATTERY);
+    return false;
+  }
+  if (targetNode < 2 || targetNode > MESH_MAX_NODES) {
     mqttPublishCmdResult(cmdId, "ota_node", targetNode, false, false, "invalid_node");
     return false;
   }

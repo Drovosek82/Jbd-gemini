@@ -278,6 +278,72 @@ struct HubNodeHistory {
 inline HubNodeState*   hubNodes   = nullptr;
 inline HubNodeHistory* hubHistory = nullptr;
 
+// Hub ID=1 conflict tracking (external devices claiming reserved slot 1)
+#define HUB_ID_CONFLICT_MAX 8
+#define HUB_ID_CONFLICT_TTL_MS 120000UL
+struct HubIdConflict {
+  bool          used;
+  uint8_t       mac[6];
+  unsigned long lastSeenMs;
+  uint32_t      count;
+};
+inline HubIdConflict hubIdConflicts[HUB_ID_CONFLICT_MAX];
+
+inline void recordHubId1Conflict(const uint8_t* mac) {
+  unsigned long now = millis();
+  if (!mac) return;
+  int emptyIdx = -1;
+  int oldestIdx = 0;
+  unsigned long oldestMs = 0xFFFFFFFFUL;
+  for (int i = 0; i < HUB_ID_CONFLICT_MAX; i++) {
+    HubIdConflict& c = hubIdConflicts[i];
+    if (c.used) {
+      if (memcmp(c.mac, mac, 6) == 0) {
+        c.lastSeenMs = now;
+        c.count++;
+        return;
+      }
+      if (c.lastSeenMs < oldestMs) {
+        oldestMs = c.lastSeenMs;
+        oldestIdx = i;
+      }
+    } else if (emptyIdx < 0) {
+      emptyIdx = i;
+    }
+  }
+  int target = (emptyIdx >= 0) ? emptyIdx : oldestIdx;
+  HubIdConflict& dst = hubIdConflicts[target];
+  dst.used = true;
+  memcpy(dst.mac, mac, 6);
+  dst.lastSeenMs = now;
+  dst.count = 1;
+}
+
+inline uint8_t getActiveHubId1Conflicts(char* firstMacOut = nullptr, size_t firstMacLen = 0) {
+  unsigned long now = millis();
+  uint8_t cnt = 0;
+  unsigned long newestMs = 0;
+  int newestIdx = -1;
+  for (int i = 0; i < HUB_ID_CONFLICT_MAX; i++) {
+    HubIdConflict& c = hubIdConflicts[i];
+    if (c.used && (now - c.lastSeenMs) <= HUB_ID_CONFLICT_TTL_MS) {
+      cnt++;
+      if (newestIdx < 0 || c.lastSeenMs >= newestMs) {
+        newestMs = c.lastSeenMs;
+        newestIdx = i;
+      }
+    }
+  }
+  if (firstMacOut && firstMacLen >= 18) {
+    if (newestIdx >= 0) {
+      formatMacAddress(hubIdConflicts[newestIdx].mac, firstMacOut, firstMacLen);
+    } else {
+      firstMacOut[0] = '\0';
+    }
+  }
+  return cnt;
+}
+
 // Pending ACK wait state for Hub
 inline volatile bool hubAckReceived = false;
 inline uint16_t hubAckWaitReqId = 0;
@@ -391,6 +457,10 @@ inline uint16_t nextPacketId() {
 
 inline bool sendMeshPacket(uint8_t msgType, uint8_t targetOrSrcNode, uint8_t ttl, const void* payload, size_t payloadLen, uint16_t explicitPktId = 0) {
   if (!meshInitialized) return false;
+#if defined(FW_ROLE_NODE)
+  // Block all Node ESP-NOW transmissions while reserved ID=1 is configured in NVS
+  if (nodeId == 1) return false;
+#endif
   size_t totalLen = sizeof(MeshHeader) + payloadLen;
   if (totalLen > 250) return false;
 
@@ -421,8 +491,17 @@ inline void loadMeshConfig() {
     Serial.printf("[Mesh] Ignoring NVS role=%u; enforced firmware role=%u\n",
                   storedRole, DEFAULT_DEVICE_ROLE);
   }
+#if defined(FW_ROLE_NODE)
+  nodeId = p.getUChar("node_id", 2);
+  if (nodeId < 1 || nodeId > MESH_MAX_NODES) nodeId = 2;
+  // Do NOT auto-overwrite saved ID=1; leave it as 1 so Node blocks TX and warns user
+  if (nodeId == 1) {
+    Serial.println("[Mesh] WARNING: Node ID 1 is reserved for the Hub battery! ESP-NOW TX blocked until ID is changed (2..10).");
+  }
+#else
   nodeId = p.getUChar("node_id", 1);
   if (nodeId < 1 || nodeId > MESH_MAX_NODES) nodeId = 1;
+#endif
   nodeName = p.getString("node_name", "Battery-" + String(nodeId));
   hubChannel = p.getUChar("channel", MESH_DEFAULT_CH);
   if (hubChannel < 1 || hubChannel > 13) hubChannel = MESH_DEFAULT_CH;
@@ -434,7 +513,12 @@ inline void loadMeshConfig() {
 }
 
 inline bool saveMeshConfig(uint8_t id, const String& name, uint8_t channel) {
+#if defined(FW_ROLE_NODE)
+  if (id == 1) return false; // Reserved for Hub local battery
+  if (id < 2 || id > MESH_MAX_NODES) id = 2;
+#else
   if (id < 1 || id > MESH_MAX_NODES) id = 1;
+#endif
   if (channel < 1 || channel > 13) channel = MESH_DEFAULT_CH;
   String cleanName = name;
   cleanName.trim();
@@ -517,6 +601,17 @@ inline void initHubPSRAM() {
         hubNodes[i].nodeId = i + 1;
         snprintf(hubNodes[i].name, sizeof(hubNodes[i].name), "Node-%d", i + 1);
       }
+      // Slot 0 (ID #1) is always the Hub's local battery
+      hubNodes[0].hasData = true;
+      hubNodes[0].lastSeenMs = millis();
+      strncpy(hubNodes[0].name, "Battery-1", sizeof(hubNodes[0].name) - 1);
+      hubNodes[0].name[sizeof(hubNodes[0].name) - 1] = '\0';
+      strncpy(hubNodes[0].imageKey, FW_IMAGE_KEY, sizeof(hubNodes[0].imageKey) - 1);
+      hubNodes[0].imageKey[sizeof(hubNodes[0].imageKey) - 1] = '\0';
+      strncpy(hubNodes[0].fwVersion, FW_VERSION, sizeof(hubNodes[0].fwVersion) - 1);
+      hubNodes[0].fwVersion[sizeof(hubNodes[0].fwVersion) - 1] = '\0';
+      strncpy(hubNodes[0].chipCode, FW_BOARD_CODE, sizeof(hubNodes[0].chipCode) - 1);
+      hubNodes[0].chipCode[sizeof(hubNodes[0].chipCode) - 1] = '\0';
     }
   }
 
@@ -544,6 +639,7 @@ inline void initHubPSRAM() {
 
 inline bool isHubNodeOnline(uint8_t idx0to9) {
   if (!hubNodes || idx0to9 >= MESH_MAX_NODES) return false;
+  if (idx0to9 == 0) return true; // Slot 1 is always Hub's local battery
   if (!hubNodes[idx0to9].hasData) return false;
   return (millis() - hubNodes[idx0to9].lastSeenMs) <= NODE_HUB_LOST_MS;
 }
@@ -631,6 +727,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     }
     return;
   }
+  if (nodeId == 1) return; // Reserved ID=1: ignore directed OTA/commands until user changes ID
   if (hdr.msgType == MSG_OTA_REQUEST && hdr.nodeId == nodeId && payloadLen >= sizeof(MeshOtaRequestPayload)) {
     MeshOtaRequestPayload req;
     memcpy(&req, payload, sizeof(req));
@@ -677,7 +774,17 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   // Do not overwrite Hub fleet telemetry when swept onto a foreign scan channel
   if (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh != hubChannel) return;
 
-  if (hdr.nodeId < 1 || hdr.nodeId > MESH_MAX_NODES) return;
+  // Slot #1 is reserved exclusively for Hub's local battery: record conflict & ignore external packets
+  if (hdr.nodeId == 1 && (hdr.msgType == MSG_BASIC_INFO || hdr.msgType == MSG_CELLS_1_16 ||
+                          hdr.msgType == MSG_CELLS_17_24 || hdr.msgType == MSG_ACK_RESP ||
+                          hdr.msgType == MSG_OTA_STATUS)) {
+    recordHubId1Conflict(srcMac);
+    char macStr[18];
+    formatMacAddress(srcMac, macStr, sizeof(macStr));
+    Serial.printf("[Hub] IGNORED packet from external device claiming reserved ID=1 (MAC %s)\n", macStr);
+    return;
+  }
+  if (hdr.nodeId < 2 || hdr.nodeId > MESH_MAX_NODES) return;
   uint8_t idx = hdr.nodeId - 1;
 
   if (hdr.msgType == MSG_BASIC_INFO && payloadLen >= 68 && hubNodes) {
@@ -901,6 +1008,7 @@ inline void handleEspnowScan() {
 // ─── Node Telemetry Broadcast ─────────────────────────────
 inline void meshBroadcastTelemetry() {
   if (!meshInitialized || meshRadioScanLocked) return;
+  if (nodeId == 1) return; // Reserved ID=1: do not transmit until Node ID is changed (2..10)
 
   MeshBasicInfoPayload info;
   memset(&info, 0, sizeof(info));

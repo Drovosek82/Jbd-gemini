@@ -93,6 +93,22 @@ void setup() {
   }
 #endif
 
+#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
+  if (hubNodes != nullptr) {
+    hubNodes[0].nodeId = 1;
+    hubNodes[0].hasData = true;
+    hubNodes[0].lastSeenMs = millis();
+    hubNodes[0].bmsConnected = bmsConnected;
+    strncpy(hubNodes[0].imageKey, FW_IMAGE_KEY, sizeof(hubNodes[0].imageKey) - 1);
+    hubNodes[0].imageKey[sizeof(hubNodes[0].imageKey) - 1] = '\0';
+    strncpy(hubNodes[0].fwVersion, FW_VERSION, sizeof(hubNodes[0].fwVersion) - 1);
+    hubNodes[0].fwVersion[sizeof(hubNodes[0].fwVersion) - 1] = '\0';
+    strncpy(hubNodes[0].chipCode, FW_BOARD_CODE, sizeof(hubNodes[0].chipCode) - 1);
+    hubNodes[0].chipCode[sizeof(hubNodes[0].chipCode) - 1] = '\0';
+    hubNodes[0].staIp = wifiConnected ? (uint32_t)localIP : 0;
+  }
+#endif
+
   Serial.println("[Main] Boot sequence complete!");
 #if !defined(FW_ROLE_REPEATER)
   Serial.println("[PROV] ready");
@@ -112,26 +128,32 @@ static void syncLocalBmsToHubSlot0() {
   st.name[sizeof(st.name) - 1] = '\0';
   strncpy(st.prodDate, bmsData.productionDate.c_str(), sizeof(st.prodDate) - 1);
   st.prodDate[sizeof(st.prodDate) - 1] = '\0';
+  strncpy(st.imageKey, FW_IMAGE_KEY, sizeof(st.imageKey) - 1);
+  st.imageKey[sizeof(st.imageKey) - 1] = '\0';
+  strncpy(st.fwVersion, FW_VERSION, sizeof(st.fwVersion) - 1);
+  st.fwVersion[sizeof(st.fwVersion) - 1] = '\0';
+  strncpy(st.chipCode, FW_BOARD_CODE, sizeof(st.chipCode) - 1);
+  st.chipCode[sizeof(st.chipCode) - 1] = '\0';
+  st.hasData = true;
+  st.lastSeenMs = millis();
   st.bmsConnected = bmsConnected;
-  if (bmsConnected && bmsData.totalVoltage > 0.1f) {
-    st.hasData = true;
-    st.lastSeenMs = millis();
+  st.totalVoltage = bmsConnected ? bmsData.totalVoltage : 0.0f;
+  st.current = bmsConnected ? bmsData.current : 0.0f;
+  st.capacityRemaining = bmsConnected ? bmsData.capacityRemaining : 0.0f;
+  st.capacityTotal = bmsConnected ? bmsData.capacityTotal : 0.0f;
+  st.cycleCount = bmsConnected ? bmsData.cycleCount : 0;
+  st.soc = bmsConnected ? bmsData.soc : 0;
+  st.cellCount = bmsConnected ? bmsData.cellCount : 0;
+  if (bmsConnected) {
+    memcpy(st.cellVoltages, bmsData.cellVoltages, sizeof(st.cellVoltages));
+    memcpy(st.temperatures, bmsData.temperatures, sizeof(st.temperatures));
   }
-  st.totalVoltage = bmsData.totalVoltage;
-  st.current = bmsData.current;
-  st.capacityRemaining = bmsData.capacityRemaining;
-  st.capacityTotal = bmsData.capacityTotal;
-  st.cycleCount = bmsData.cycleCount;
-  st.soc = bmsData.soc;
-  st.cellCount = bmsData.cellCount;
-  memcpy(st.cellVoltages, bmsData.cellVoltages, sizeof(st.cellVoltages));
-  memcpy(st.temperatures, bmsData.temperatures, sizeof(st.temperatures));
-  st.balanceStatus = bmsData.balanceStatus;
-  st.balanceStatusHigh = bmsData.balanceStatusHigh;
-  st.protectionStatus = bmsData.protectionStatus;
-  st.fetStatus = bmsData.fetStatus;
-  st.softwareVersion = bmsData.softwareVersion;
-  st.tempSensorCount = bmsData.tempSensorCount;
+  st.balanceStatus = bmsConnected ? bmsData.balanceStatus : 0;
+  st.balanceStatusHigh = bmsConnected ? bmsData.balanceStatusHigh : 0;
+  st.protectionStatus = bmsConnected ? bmsData.protectionStatus : 0;
+  st.fetStatus = bmsConnected ? bmsData.fetStatus : 0;
+  st.softwareVersion = bmsConnected ? bmsData.softwareVersion : 0;
+  st.tempSensorCount = bmsConnected ? bmsData.tempSensorCount : 0;
   st.staIp = wifiConnected ? (uint32_t)localIP : 0;
   if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
 }
@@ -177,8 +199,7 @@ void loop() {
     }
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
     else if (!bmsConnected && hubNodes != nullptr) {
-      hubNodes[0].bmsConnected = false;
-      hubNodes[0].staIp = wifiConnected ? (uint32_t)localIP : 0;
+      syncLocalBmsToHubSlot0();
     }
 #endif
 

@@ -1582,6 +1582,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
           isDark={isDark}
           manifest={manifest}
           onNavigateToMqtt={() => setActiveTab('cloud')}
+          onTriggerHubOta={() => setActiveTab('wifi')}
         />
       )}
 

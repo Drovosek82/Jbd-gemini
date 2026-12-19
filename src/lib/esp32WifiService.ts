@@ -21,6 +21,12 @@ export interface MeshNodeInfo {
   version?: string;
   chip?: string;
   ip?: string;
+  local?: boolean;
+}
+
+export interface IdConflict {
+  mac: string;
+  ageSec?: number;
 }
 
 export function getNodeWebUrl(ip?: string): string | null {
@@ -79,6 +85,7 @@ class Esp32WifiService {
   public totalCapacityAh: number = 0;
   public remainingCapacityAh: number = 0;
   public onlineCount: number = 0;
+  public idConflicts: IdConflict[] = [];
   public isDemoMode: boolean = false;
   public hubOtaState: string = 'idle';
   public hubOtaMessage: string = '';
@@ -510,14 +517,26 @@ class Esp32WifiService {
             };
           }
 
+          if (Array.isArray(data.idConflicts)) {
+            this.idConflicts = data.idConflicts
+              .filter((c: any) => c && typeof c.mac === 'string' && c.mac.trim())
+              .map((c: any) => ({
+                mac: String(c.mac).trim(),
+                ageSec: typeof c.ageSec === 'number' ? c.ageSec : undefined,
+              }));
+          } else {
+            this.idConflicts = [];
+          }
+
           if (Array.isArray(data.nodes)) {
             data.nodes.forEach((n: any) => {
-              const idx = (n.id || 1) - 1;
+              const id = Number(n.id || 1);
+              const idx = id - 1;
               if (idx >= 0 && idx < 10) {
                 this.nodesList[idx] = {
-                  id: n.id,
-                  name: n.name || (langManager.lang === 'uk' ? `Акумулятор ${n.id}` : `Battery ${n.id}`),
-                  online: Boolean(n.online),
+                  id,
+                  name: n.name || (langManager.lang === 'uk' ? `Акумулятор ${id}` : `Battery ${id}`),
+                  online: id === 1 && n.local ? true : Boolean(n.online),
                   bmsConnected: Boolean(n.bmsConnected),
                   lastSeenSec: Number(n.lastSeenSec || 0),
                   voltage: Number(n.voltage || 0),
@@ -530,6 +549,7 @@ class Esp32WifiService {
                   version: n.version,
                   chip: n.chip,
                   ip: typeof n.ip === 'string' ? n.ip.trim() : '',
+                  local: Boolean(n.local) || id === 1,
                 };
               }
             });

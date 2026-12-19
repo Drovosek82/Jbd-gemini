@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { esp32WifiService, MeshNodeInfo, getNodeWebUrl } from '../lib/esp32WifiService';
 import { bleManager } from '../lib/bleManager';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
+import { appSettings } from '../lib/appSettings';
 import { langManager, translations } from '../lib/i18n';
 import { useEnergySource } from '../lib/useEnergySource';
 import { SourceBadge } from './SourceBadge';
@@ -9,6 +10,7 @@ import { EnergyFlow } from './EnergyFlow';
 import { BatteryIcon } from './BatteryIcon';
 import { PowerChart } from './PowerChart';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
+import { InfoTip } from './InfoTip';
 import {
   Zap,
   Activity,
@@ -20,28 +22,58 @@ import {
   ShieldAlert,
   ArrowUpCircle,
   ExternalLink,
+  Bluetooth,
+  Wifi,
+  Cloud,
+  Sparkles,
+  CheckCircle2,
+  OctagonAlert,
+  Clock,
+  WifiOff,
 } from 'lucide-react';
 
 interface FleetDashboardProps {
   onSelectBms: (deviceName: string) => void;
   onOpenConnectModal?: () => void;
+  onOpenConnectWithTab?: (tab: 'ble' | 'wifi' | 'cloud' | 'demo') => void;
   onOpenFirmwareUpdates?: () => void;
+  onOpenAlerts?: () => void;
+}
+
+interface LastKnownSnapshot {
+  avgVoltage: number;
+  totalCurrentA: number;
+  totalPowerW: number;
+  aggSoc: number;
+  maxTempC: number | null;
+  totalRemainingAh: number;
+  totalCapacityAh: number;
 }
 
 export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   onSelectBms,
   onOpenConnectModal,
+  onOpenConnectWithTab,
   onOpenFirmwareUpdates,
+  onOpenAlerts,
 }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [, setFwTick] = useState(0);
+  const [, setMetaTick] = useState(0);
+  const lastKnownRef = useRef<LastKnownSnapshot | null>(null);
 
   useEffect(() => {
-    return firmwareUpdates.subscribe(() => setFwTick((v) => v + 1));
+    const u1 = firmwareUpdates.subscribe(() => setMetaTick((v) => v + 1));
+    const u2 = appSettings.subscribe(() => setMetaTick((v) => v + 1));
+    return () => {
+      u1();
+      u2();
+    };
   }, []);
 
   const lang = langManager.lang;
+  const uk = lang === 'uk';
   const t = translations[lang].fleetHome;
+  const expertMode = appSettings.expertMode;
 
   const {
     sourceKind,
@@ -63,7 +95,49 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     refreshNow,
   } = useEnergySource();
 
-  const isOffline = sourceKind === 'offline' || sourceKind === 'mqtt_offline';
+  // Remember last valid telemetry snapshot so stale MQTT state shows dimmed last values instead of zeros
+  const isLive =
+    sourceKind === 'demo' ||
+    sourceKind === 'mqtt_online' ||
+    sourceKind === 'wifi' ||
+    sourceKind === 'ble';
+
+  if (isLive && (avgVoltage > 0 || totalCapacityAh > 0 || aggSoc > 0)) {
+    lastKnownRef.current = {
+      avgVoltage,
+      totalCurrentA,
+      totalPowerW,
+      aggSoc,
+      maxTempC,
+      totalRemainingAh,
+      totalCapacityAh,
+    };
+  }
+
+  const isTrulyOffline = sourceKind === 'offline';
+  const isStale = sourceKind === 'mqtt_offline';
+  const hasLastKnown = isStale && lastKnownRef.current !== null;
+
+  const displayAvgVoltage = hasLastKnown ? lastKnownRef.current!.avgVoltage : avgVoltage;
+  const displayCurrentA = hasLastKnown ? lastKnownRef.current!.totalCurrentA : totalCurrentA;
+  const displayPowerW = hasLastKnown ? lastKnownRef.current!.totalPowerW : totalPowerW;
+  const displaySoc = hasLastKnown ? lastKnownRef.current!.aggSoc : aggSoc;
+  const displayMaxTempC = hasLastKnown ? lastKnownRef.current!.maxTempC : maxTempC;
+  const displayRemainingAh = hasLastKnown ? lastKnownRef.current!.totalRemainingAh : totalRemainingAh;
+  const displayCapacityAh = hasLastKnown ? lastKnownRef.current!.totalCapacityAh : totalCapacityAh;
+
+  const openConnect = (tab?: 'ble' | 'wifi' | 'cloud' | 'demo') => {
+    if (tab && onOpenConnectWithTab) {
+      onOpenConnectWithTab(tab);
+    } else if (onOpenConnectModal) {
+      onOpenConnectModal();
+    }
+  };
+
+  const handleStartDemo = () => {
+    bleManager.toggleSimulationMode(true);
+    esp32WifiService.startDemoFleet();
+  };
 
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
@@ -92,22 +166,143 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     await mosfet.applyMosfet(mosfet.chargeEnabled, nextDsg);
   };
 
-  const batCountWord =
-    activeBatteryCount === 1 ? t.batterySingle : t.batteriesCount;
+  const staleAgeLabel = (() => {
+    if (secondsAgo === null) return uk ? 'давно' : 'a while ago';
+    if (secondsAgo < 60) return uk ? `${secondsAgo} с тому` : `${secondsAgo}s ago`;
+    const mins = Math.max(1, Math.round(secondsAgo / 60));
+    return uk ? `${mins} хв тому` : `${mins} min ago`;
+  })();
+
+  const batCountWord = activeBatteryCount === 1 ? t.batterySingle : t.batteriesCount;
   const subtitleText =
     secondsAgo !== null
-      ? `${activeBatteryCount} ${batCountWord} · ${t.updatedAgo} ${secondsAgo} ${t.secAgo}`
+      ? `${activeBatteryCount} ${batCountWord} · ${t.updatedAgo} ${staleAgeLabel}`
       : `${activeBatteryCount} ${batCountWord} · ${t.waitingData}`;
 
-  const currentDirectionLabel = isOffline
+  const currentDirectionLabel = isTrulyOffline
     ? '—'
-    : totalCurrentA > 0.3
+    : displayCurrentA > 0.3
     ? t.metrics.charging
-    : totalCurrentA < -0.3
+    : displayCurrentA < -0.3
     ? t.metrics.discharging
     : t.metrics.idle;
 
+  // Build prioritized 1-line plain-language verdict
+  const verdict = (() => {
+    const tempWarnThreshold = bleManager.thresholds?.tempHigh ?? 45;
+
+    if (warnings.idConflicts.length > 0) {
+      return {
+        level: 'red' as const,
+        text: uk
+          ? 'Потрібна дія: конфлікт номерів батарей у мережі'
+          : 'Action needed: duplicate battery IDs detected',
+      };
+    }
+    if (warnings.activeProtections.length > 0) {
+      return {
+        level: 'red' as const,
+        text: uk
+          ? `Потрібна дія: спрацював захист (${warnings.activeProtections[0]})`
+          : `Action needed: protection triggered (${warnings.activeProtections[0]})`,
+      };
+    }
+    if (warnings.highTempC !== null) {
+      // Find warmest online battery ID
+      let warmestId: number | null = null;
+      let warmestTemp = -Infinity;
+      for (const n of nodes) {
+        if (!n.online || !n.bmsConnected || !n.temperatures?.length) continue;
+        const maxT = Math.max(...n.temperatures.filter((v) => v > -100 && v < 140));
+        if (maxT > warmestTemp) {
+          warmestTemp = maxT;
+          warmestId = n.id;
+        }
+      }
+      const tempVal = Math.round(warnings.highTempC);
+      return {
+        level: 'yellow' as const,
+        text: uk
+          ? warmestId
+            ? `Увага: батарея №${warmestId} гріється (${tempVal} °C)`
+            : `Увага: підвищена температура батареї (${tempVal} °C)`
+          : warmestId
+          ? `Attention: battery #${warmestId} is warm (${tempVal} °C)`
+          : `Attention: elevated battery temperature (${tempVal} °C)`,
+      };
+    }
+    if (warnings.noBmsCount > 0) {
+      const ids = warnings.noBmsIds.map((id) => `№${id}`).join(', ');
+      return {
+        level: 'yellow' as const,
+        text: uk
+          ? `Увага: немає зв’язку з батареєю (${ids})`
+          : `Attention: no BMS link on ${ids}`,
+      };
+    }
+    if (warnings.offlineCount > 0) {
+      const ids = warnings.offlineIds.map((id) => `№${id}`).join(', ');
+      return {
+        level: 'yellow' as const,
+        text: uk
+          ? `Увага: частина батарей не відповідає (${ids})`
+          : `Attention: some batteries are offline (${ids})`,
+      };
+    }
+    if (displaySoc > 0 && displaySoc <= 20) {
+      return {
+        level: 'yellow' as const,
+        text: uk
+          ? `Увага: низький заряд батарей (${Math.round(displaySoc)}%) — бажано підзарядити`
+          : `Attention: low battery charge (${Math.round(displaySoc)}%) — consider recharging`,
+      };
+    }
+    if (displayMaxTempC !== null && displayMaxTempC >= tempWarnThreshold) {
+      return {
+        level: 'yellow' as const,
+        text: uk
+          ? `Увага: температура досягла ${Math.round(displayMaxTempC)} °C`
+          : `Attention: temperature reached ${Math.round(displayMaxTempC)} °C`,
+      };
+    }
+
+    // Green OK verdict with runtime estimate when discharging
+    const socPct = Math.round(displaySoc || 0);
+    if (displayCurrentA < -0.5 && displayRemainingAh > 0) {
+      const hrs = displayRemainingAh / Math.abs(displayCurrentA);
+      const hrsRounded = hrs >= 10 ? Math.round(hrs) : Math.max(0.5, Math.round(hrs * 2) / 2);
+      const etaText =
+        hrs >= 99
+          ? uk ? 'більше доби' : 'over a day'
+          : uk ? `≈ ${hrsRounded} год` : `≈ ${hrsRounded} h`;
+      return {
+        level: 'green' as const,
+        text: uk
+          ? `Усе гаразд: батареї на ${socPct}%, вистачить ще на ${etaText}`
+          : `All good: batteries at ${socPct}%, about ${etaText} left`,
+      };
+    }
+    if (displayCurrentA > 0.5) {
+      return {
+        level: 'green' as const,
+        text: uk
+          ? `Усе гаразд: батареї на ${socPct}%, зараз іде заряджання`
+          : `All good: batteries at ${socPct}%, currently charging`,
+      };
+    }
+    return {
+      level: 'green' as const,
+      text: uk
+        ? `Усе гаразд: батареї на ${socPct}%, режим очікування`
+        : `All good: batteries at ${socPct}%, standing by`,
+    };
+  })();
+
   const warningParts: string[] = [];
+  if (warnings.idConflicts.length > 0) {
+    const macs = warnings.idConflicts.map((c) => c.mac).join(', ');
+    warningParts.push(`${t.warnings.idConflict} (MAC ${macs})`);
+  }
   if (warnings.noBmsCount > 0) {
     warningParts.push(
       `${t.warnings.noBmsNodes}: ${warnings.noBmsIds.map((id) => `#${id}`).join(', ')}`
@@ -125,12 +320,165 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     warningParts.push(`${t.warnings.protectionActive}: ${warnings.activeProtections.join(', ')}`);
   }
   const selectedNodeWebUrl = getNodeWebUrl(selectedNode?.ip);
-
   const tempWarnThreshold = bleManager.thresholds?.tempHigh ?? 45;
+
+  // ── EMPTY STATE WHEN COMPLETELY DISCONNECTED (no data yet, not demo) ──
+  if (isTrulyOffline) {
+    return (
+      <div className="space-y-5">
+        <header className="jbd-card rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 shadow-lg flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border"
+              style={{
+                backgroundColor: 'rgba(34, 211, 238, 0.12)',
+                borderColor: 'rgba(34, 211, 238, 0.35)',
+                color: 'var(--accent-cyan)',
+              }}
+            >
+              <Zap className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2
+                  className="text-base sm:text-lg font-extrabold tracking-tight leading-tight truncate"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {t.title}
+                </h2>
+                {expertMode && (
+                  <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold border border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300">
+                    {uk ? 'Експертний режим' : 'Expert mode'}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                {uk ? 'Підключіть систему, щоб побачити стан батарей' : 'Connect your system to view battery status'}
+              </p>
+            </div>
+          </div>
+          <SourceBadge kind={sourceKind} onClick={() => openConnect()} />
+        </header>
+
+        <section
+          className="jbd-card rounded-3xl p-5 sm:p-8 shadow-xl space-y-6 max-w-2xl mx-auto"
+          aria-labelledby="empty-state-heading"
+        >
+          <div className="text-center space-y-2">
+            <div
+              className="w-14 h-14 rounded-2xl mx-auto flex items-center justify-center border"
+              style={{
+                backgroundColor: 'var(--bg-card-alt)',
+                borderColor: 'var(--border-card)',
+                color: 'var(--text-muted)',
+              }}
+            >
+              <WifiOff className="w-7 h-7" aria-hidden="true" />
+            </div>
+            <h3
+              id="empty-state-heading"
+              className="text-xl sm:text-2xl font-extrabold"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {uk ? 'Немає з’єднання' : 'No connection'}
+            </h3>
+            <p className="text-sm leading-relaxed max-w-md mx-auto" style={{ color: 'var(--text-muted)' }}>
+              {uk
+                ? 'Виберіть зручний спосіб підключення до батарей або спробуйте режим ознайомлення без пристрою.'
+                : 'Choose how to connect to your batteries, or explore the app with demo data.'}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3">
+            <button
+              type="button"
+              onClick={() => openConnect('ble')}
+              className="w-full min-h-[68px] p-4 rounded-2xl border text-left flex items-center gap-4 transition-all cursor-pointer hover:border-cyan-500/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+              style={{
+                backgroundColor: 'var(--bg-card-alt)',
+                borderColor: 'var(--border-card)',
+              }}
+            >
+              <div className="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-600 dark:text-cyan-400 shrink-0">
+                <Bluetooth className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                  Bluetooth
+                </div>
+                <div className="text-xs leading-snug mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  {uk
+                    ? 'Пряме підключення поруч із батареєю (до 3–5 м).'
+                    : 'Direct connection when standing next to the battery (3–5 m).'}
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openConnect('wifi')}
+              className="w-full min-h-[68px] p-4 rounded-2xl border text-left flex items-center gap-4 transition-all cursor-pointer hover:border-cyan-500/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
+              style={{
+                backgroundColor: 'var(--bg-card-alt)',
+                borderColor: 'var(--border-card)',
+              }}
+            >
+              <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/35 flex items-center justify-center text-sky-600 dark:text-sky-400 shrink-0">
+                <Wifi className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                  Wi-Fi
+                </div>
+                <div className="text-xs leading-snug mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  {uk
+                    ? 'З’єднання з хабом або вузлом у домашній мережі (2,4 ГГц).'
+                    : 'Connect to the Hub or Node on your home Wi-Fi (2.4 GHz).'}
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openConnect('cloud')}
+              className="w-full min-h-[68px] p-4 rounded-2xl border text-left flex items-center gap-4 transition-all cursor-pointer hover:border-emerald-500/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              style={{
+                backgroundColor: 'var(--bg-card-alt)',
+                borderColor: 'var(--border-card)',
+              }}
+            >
+              <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
+                <Cloud className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {uk ? 'Хмара (MQTT)' : 'Cloud (MQTT)'}
+                </div>
+                <div className="text-xs leading-snug mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  {uk
+                    ? 'Перегляд стану батарей через інтернет звідки завгодно.'
+                    : 'Monitor your batteries over the internet from anywhere.'}
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleStartDemo}
+            className="w-full min-h-[52px] px-5 py-3.5 rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm sm:text-base shadow-lg flex items-center justify-center gap-2 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+          >
+            <Sparkles className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>{uk ? 'Спробувати демо без пристрою' : 'Try demo without a device'}</span>
+          </button>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      {/* 1. HEADER: Logo + «JBD BMS», «N батарей · оновлено X с тому», SourceBadge */}
+      {/* 1. HEADER */}
       <header className="jbd-card rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 shadow-lg flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div
@@ -141,15 +489,22 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
               color: 'var(--accent-cyan)',
             }}
           >
-            <Zap className="w-5 h-5" />
+            <Zap className="w-5 h-5" aria-hidden="true" />
           </div>
           <div className="min-w-0">
-            <h2
-              className="text-base sm:text-lg font-extrabold tracking-tight leading-tight truncate"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {t.title}
-            </h2>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2
+                className="text-base sm:text-lg font-extrabold tracking-tight leading-tight truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {t.title}
+              </h2>
+              {expertMode && (
+                <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold border border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                  {uk ? 'Експертний режим' : 'Expert mode'}
+                </span>
+              )}
+            </div>
             <p
               className="text-xs tabular-nums truncate mt-0.5"
               style={{ color: 'var(--text-muted)' }}
@@ -160,14 +515,14 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <SourceBadge kind={sourceKind} onClick={onOpenConnectModal} />
+          <SourceBadge kind={sourceKind} onClick={() => openConnect()} />
           {sourceKind === 'wifi' && (
             <button
               type="button"
               onClick={handleManualRefresh}
               disabled={isRefreshing}
               aria-label={t.flow.refreshBtn}
-              className="p-2 rounded-xl border transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-50"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-50"
               style={{
                 backgroundColor: 'var(--bg-card-alt)',
                 borderColor: 'var(--border-card)',
@@ -180,38 +535,92 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         </div>
       </header>
 
+      {/* STALE DATA BANNER (preserves dimmed last-known readings) */}
+      {isStale && (
+        <div
+          role="alert"
+          className="rounded-2xl border p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 bg-amber-500/10 border-amber-500/45 text-amber-900 dark:text-amber-100"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Clock className="w-5 h-5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            <div className="text-xs sm:text-sm font-bold leading-snug">
+              {uk
+                ? `Дані застаріли (${staleAgeLabel}). Показано останні відомі значення.`
+                : `Data is stale (${staleAgeLabel}). Showing last known values.`}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => openConnect('cloud')}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer shrink-0"
+          >
+            {uk ? 'Перевірити з’єднання' : 'Check connection'}
+          </button>
+        </div>
+      )}
+
+      {/* ONE-LINE TOP VERDICT (Green / Yellow / Red with icon + text) */}
+      {!isStale && (
+        <button
+          type="button"
+          onClick={() => {
+            if (verdict.level !== 'green' && onOpenAlerts) onOpenAlerts();
+          }}
+          className={`w-full min-h-[48px] rounded-2xl border px-4 py-3 flex items-center gap-3 text-left transition-opacity ${
+            verdict.level === 'red'
+              ? 'bg-rose-500/12 border-rose-500/50 text-rose-900 dark:text-rose-100 cursor-pointer hover:opacity-90'
+              : verdict.level === 'yellow'
+              ? 'bg-amber-500/12 border-amber-500/50 text-amber-900 dark:text-amber-100 cursor-pointer hover:opacity-90'
+              : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-900 dark:text-emerald-100 cursor-default'
+          }`}
+          role={verdict.level === 'green' ? 'status' : 'alert'}
+        >
+          {verdict.level === 'red' ? (
+            <OctagonAlert className="w-5 h-5 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+          ) : verdict.level === 'yellow' ? (
+            <AlertTriangle className="w-5 h-5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+          )}
+          <span className="text-xs sm:text-sm font-bold leading-snug flex-1 min-w-0">
+            {verdict.text}
+          </span>
+        </button>
+      )}
+
       {/* Responsive 2-column layout on >=768px (md:) */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-5 items-start">
-        {/* LEFT COLUMN (md: 7 cols): EnergyFlow + 3 Metric Tiles + Warning Banner + Battery Bank */}
+      <div className={`grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-5 items-start ${isStale ? 'opacity-70' : ''}`}>
+        {/* LEFT COLUMN */}
         <div className="md:col-span-7 space-y-4 sm:space-y-5">
           {/* 2. ENERGY FLOW DIAGRAM */}
           <EnergyFlow
-            soc={aggSoc}
-            totalPowerW={totalPowerW}
-            totalCurrentA={totalCurrentA}
-            remainingAh={totalRemainingAh}
-            nominalAh={totalCapacityAh}
-            isOffline={isOffline}
+            soc={displaySoc}
+            totalPowerW={displayPowerW}
+            totalCurrentA={displayCurrentA}
+            remainingAh={displayRemainingAh}
+            nominalAh={displayCapacityAh}
+            isOffline={isStale && !hasLastKnown}
           />
 
-          {/* 3. THREE METRIC TILES: Voltage, Current, Max Temperature */}
+          {/* 3. THREE METRIC TILES */}
           <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
             {/* Voltage */}
             <div className="jbd-card rounded-2xl p-3 sm:p-4 shadow-md min-w-0">
               <div className="flex items-center justify-between gap-1 mb-1.5">
                 <span
-                  className="text-[11px] sm:text-xs font-medium truncate"
+                  className="text-[11px] sm:text-xs font-medium truncate inline-flex items-center gap-1"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   {t.metrics.voltage}
+                  <InfoTip term="soc" className="hidden sm:inline-flex" />
                 </span>
-                <Zap className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-cyan)' }} />
+                <Zap className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-cyan)' }} aria-hidden="true" />
               </div>
               <div
                 className="text-lg sm:text-2xl font-extrabold tabular-nums truncate"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {isOffline || avgVoltage <= 0 ? '—' : `${avgVoltage.toFixed(1)} ${t.metrics.voltUnit}`}
+                {displayAvgVoltage <= 0 ? '—' : `${displayAvgVoltage.toFixed(1)} ${t.metrics.voltUnit}`}
               </div>
             </div>
 
@@ -226,11 +635,12 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 </span>
                 <Activity
                   className="w-4 h-4 shrink-0"
+                  aria-hidden="true"
                   style={{
                     color:
-                      totalCurrentA > 0.3
+                      displayCurrentA > 0.3
                         ? 'var(--accent-emerald)'
-                        : totalCurrentA < -0.3
+                        : displayCurrentA < -0.3
                         ? 'var(--accent-cyan)'
                         : 'var(--text-muted)',
                   }}
@@ -240,7 +650,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 className="text-lg sm:text-2xl font-extrabold tabular-nums truncate"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {isOffline ? '—' : `${totalCurrentA >= 0 ? '+' : '−'}${Math.abs(totalCurrentA).toFixed(1)} ${t.metrics.ampUnit}`}
+                {`${displayCurrentA >= 0 ? '+' : '−'}${Math.abs(displayCurrentA).toFixed(1)} ${t.metrics.ampUnit}`}
               </div>
               <div
                 className="text-[10px] sm:text-[11px] font-medium truncate mt-0.5"
@@ -261,9 +671,10 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 </span>
                 <Thermometer
                   className="w-4 h-4 shrink-0"
+                  aria-hidden="true"
                   style={{
                     color:
-                      maxTempC !== null && maxTempC >= tempWarnThreshold
+                      displayMaxTempC !== null && displayMaxTempC >= tempWarnThreshold
                         ? 'var(--accent-amber)'
                         : 'var(--accent-emerald)',
                   }}
@@ -273,17 +684,17 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 className="text-lg sm:text-2xl font-extrabold tabular-nums truncate"
                 style={{
                   color:
-                    maxTempC !== null && maxTempC >= tempWarnThreshold
+                    displayMaxTempC !== null && displayMaxTempC >= tempWarnThreshold
                       ? 'var(--accent-amber)'
                       : 'var(--text-primary)',
                 }}
               >
-                {isOffline || maxTempC === null ? '—' : `${maxTempC.toFixed(1)} °C`}
+                {displayMaxTempC === null ? '—' : `${displayMaxTempC.toFixed(1)} °C`}
               </div>
             </div>
           </div>
 
-          {/* 3.5 FIRMWARE UPDATE BANNER (hidden when up to date or dismissed for current version) */}
+          {/* 3.5 DEVICE UPDATE BANNER */}
           {(() => {
             const visibleUpdates = firmwareUpdates.getVisibleBannerUpdates();
             const n = visibleUpdates.length;
@@ -311,6 +722,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   <ArrowUpCircle
                     className="w-5 h-5 shrink-0"
                     style={{ color: 'var(--accent-cyan)' }}
+                    aria-hidden="true"
                   />
                   <span
                     className="text-xs sm:text-sm font-bold leading-snug"
@@ -324,7 +736,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                     <button
                       type="button"
                       onClick={onOpenFirmwareUpdates}
-                      className="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition-colors cursor-pointer"
+                      className="min-h-[44px] px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition-colors cursor-pointer"
                     >
                       {t.fwUpdate.viewBtn}
                     </button>
@@ -332,7 +744,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => firmwareUpdates.dismissCurrentUpdates()}
-                    className="px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer hover:opacity-80"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer hover:opacity-80"
                     style={{
                       borderColor: 'var(--border-card)',
                       color: 'var(--text-muted)',
@@ -348,7 +760,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
           {/* Live Hub / Node OTA Status Banner */}
           <HubOtaStatusBanner />
 
-          {/* 4. YELLOW WARNING BANNER (hidden when no warnings) */}
+          {/* 4. DETAILED WARNING BANNER */}
           {warnings.hasAny && (
             <div
               role="alert"
@@ -361,6 +773,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
               <AlertTriangle
                 className="w-5 h-5 shrink-0 mt-0.5"
                 style={{ color: 'var(--accent-amber)' }}
+                aria-hidden="true"
               />
               <div className="text-xs sm:text-sm min-w-0">
                 <div className="font-bold" style={{ color: 'var(--accent-amber)' }}>
@@ -373,7 +786,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
             </div>
           )}
 
-          {/* 5. BATTERY BANK (5 per row) */}
+          {/* 5. BATTERY BANK */}
           <section className="jbd-card rounded-2xl p-3.5 sm:p-5 shadow-lg">
             <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
               <h3 className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
@@ -385,30 +798,42 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
             </div>
 
             <div className="grid grid-cols-5 gap-1.5 sm:gap-2.5">
-              {nodes.slice(0, 10).map((node) => (
-                <BatteryIcon
-                  key={node.id}
-                  node={node}
-                  isSelected={selectedNodeId === node.id}
-                  onSelect={handleSelectNode}
-                  tempWarningThreshold={tempWarnThreshold}
-                />
-              ))}
+              {[...nodes]
+                .sort((a, b) => {
+                  const aHub = a.local || a.id === 1 ? 0 : 1;
+                  const bHub = b.local || b.id === 1 ? 0 : 1;
+                  if (aHub !== bHub) return aHub - bHub;
+                  return a.id - b.id;
+                })
+                .slice(0, 10)
+                .map((node) => (
+                  <BatteryIcon
+                    key={node.id}
+                    node={node}
+                    isSelected={selectedNodeId === node.id}
+                    onSelect={handleSelectNode}
+                    tempWarningThreshold={tempWarnThreshold}
+                  />
+                ))}
             </div>
           </section>
         </div>
 
-        {/* RIGHT COLUMN (md: 5 cols): 24h Power Chart + MOSFET Controls */}
+        {/* RIGHT COLUMN */}
         <div className="md:col-span-5 space-y-4 sm:space-y-5">
           {/* 6. 24H POWER CHART */}
           <PowerChart points={powerSeries} />
 
-          {/* 7. MOSFET CONTROLS */}
+          {/* 7. CHARGE / DISCHARGE SWITCHES */}
           <section className="jbd-card rounded-2xl p-4 sm:p-5 shadow-lg">
             <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
               <div>
-                <h3 className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {t.controls.title}
+                <h3
+                  className="text-sm sm:text-base font-bold inline-flex items-center gap-1.5"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <span>{t.controls.title}</span>
+                  <InfoTip term="mosfet" />
                 </h3>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
                   {t.controls.subtitle} ({t.controls.targetNode} #{selectedNodeId}
@@ -420,14 +845,14 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   href={selectedNodeWebUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors hover:brightness-110 shrink-0"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors hover:brightness-110 shrink-0"
                   style={{
                     backgroundColor: 'rgba(34, 211, 238, 0.10)',
                     borderColor: 'rgba(34, 211, 238, 0.35)',
                     color: 'var(--accent-cyan)',
                   }}
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{selectedNode?.ip}</span>
                 </a>
               )}
@@ -439,9 +864,10 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 type="button"
                 role="switch"
                 aria-checked={mosfet.chargeEnabled}
+                aria-label={`${t.controls.chargeTitle}: ${mosfet.chargeEnabled ? t.controls.enabled : t.controls.disabled}`}
                 disabled={!mosfet.canControl || mosfet.busy}
                 onClick={handleToggleCharge}
-                className="p-3.5 sm:p-4 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                className="min-h-[108px] p-3.5 sm:p-4 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                 style={{
                   backgroundColor: mosfet.chargeEnabled
                     ? 'rgba(52, 211, 153, 0.10)'
@@ -461,12 +887,12 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                       color: mosfet.chargeEnabled ? 'var(--accent-emerald)' : 'var(--text-muted)',
                     }}
                   >
-                    <BatteryCharging className="w-5 h-5" />
+                    <BatteryCharging className="w-5 h-5" aria-hidden="true" />
                   </div>
                   <span
                     className="w-11 h-6 rounded-full p-0.5 transition-colors flex items-center shrink-0"
                     style={{
-                      backgroundColor: mosfet.chargeEnabled ? '#34d399' : '#334155',
+                      backgroundColor: mosfet.chargeEnabled ? '#10b981' : '#64748b',
                       justifyContent: mosfet.chargeEnabled ? 'flex-end' : 'flex-start',
                     }}
                   >
@@ -491,9 +917,10 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 type="button"
                 role="switch"
                 aria-checked={mosfet.dischargeEnabled}
+                aria-label={`${t.controls.dischargeTitle}: ${mosfet.dischargeEnabled ? t.controls.enabled : t.controls.disabled}`}
                 disabled={!mosfet.canControl || mosfet.busy}
                 onClick={handleToggleDischarge}
-                className="p-3.5 sm:p-4 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                className="min-h-[108px] p-3.5 sm:p-4 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                 style={{
                   backgroundColor: mosfet.dischargeEnabled
                     ? 'rgba(34, 211, 238, 0.10)'
@@ -513,12 +940,12 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                       color: mosfet.dischargeEnabled ? 'var(--accent-cyan)' : 'var(--text-muted)',
                     }}
                   >
-                    <Power className="w-5 h-5" />
+                    <Power className="w-5 h-5" aria-hidden="true" />
                   </div>
                   <span
                     className="w-11 h-6 rounded-full p-0.5 transition-colors flex items-center shrink-0"
                     style={{
-                      backgroundColor: mosfet.dischargeEnabled ? '#22d3ee' : '#334155',
+                      backgroundColor: mosfet.dischargeEnabled ? '#0891b2' : '#64748b',
                       justifyContent: mosfet.dischargeEnabled ? 'flex-end' : 'flex-start',
                     }}
                   >
@@ -548,7 +975,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   color: 'var(--text-muted)',
                 }}
               >
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent-amber)' }} />
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
                 <span>{mosfet.disabledReason}</span>
               </div>
             )}

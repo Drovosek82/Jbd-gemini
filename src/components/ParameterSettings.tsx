@@ -17,7 +17,9 @@ import {
   Cpu,
   Zap,
   Sliders,
+  RotateCcw,
 } from 'lucide-react';
+import { InfoTip } from './InfoTip';
 
 type SettingsTab = 'errors' | 'capacity' | 'cell' | 'pack' | 'temp' | 'config';
 
@@ -65,7 +67,25 @@ export const ParameterSettings: React.FC = () => {
     };
   }, []);
 
-  const t = translations[langManager.lang].parametersPage;
+  const lang = langManager.lang;
+  const uk = lang === 'uk';
+  const t = translations[lang].parametersPage;
+
+  const handleRestoreDefaults = () => {
+    const rawChem = params.chemistry;
+    const chem: 'LiFePO4' | 'Li-ion' | 'LTO' =
+      rawChem === 'Li-ion' || rawChem === 'LTO' ? rawChem : 'LiFePO4';
+    const sCount = params.cell_cnt || params.cellCount || 16;
+    bleManager.applyChemistryPreset(chem, sCount);
+    setParams({ ...bleManager.parameters });
+    setErrorMsg('');
+    setStatusMsg(
+      uk
+        ? `Повернуто заводські значення для ${chem} ${sCount}S. Натисніть «Записати», щоб застосувати на батареї.`
+        : `Restored factory defaults for ${chem} ${sCount}S. Press "Write" to apply them to the battery.`
+    );
+    setTimeout(() => setStatusMsg(''), 4500);
+  };
 
   const handleChange = <K extends keyof BmsParameters>(key: K, value: BmsParameters[K]) => {
     setParams((prev) => ({
@@ -214,6 +234,7 @@ export const ParameterSettings: React.FC = () => {
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <Settings className="w-5 h-5 text-cyan-400" />
               <span>{t.title}</span>
+              <InfoTip term="eeprom" />
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               {t.channelMode} <span className="text-cyan-400 font-mono">{modeLabel}</span> · {t.factoryModeSuffix}
@@ -245,12 +266,21 @@ export const ParameterSettings: React.FC = () => {
             </button>
 
             <button
+              type="button"
+              onClick={handleRestoreDefaults}
+              className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/40 flex items-center space-x-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{uk ? 'Повернути заводські значення' : 'Restore factory defaults'}</span>
+            </button>
+
+            <button
               id="btn-save-params"
               onClick={() => {
                 setErrorMsg('');
                 setShowConfirmModal(true);
               }}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white flex items-center space-x-2 shadow-lg shadow-cyan-900/40"
+              className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white flex items-center space-x-2 shadow-lg shadow-cyan-900/40 cursor-pointer"
             >
               <Save className="w-4 h-4" />
               <span>{t.writeBtn}</span>
@@ -739,45 +769,123 @@ export const ParameterSettings: React.FC = () => {
         </div>
       )}
 
-      {/* Confirmation Modal */}
-      {showConfirmModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
-            <div className="flex items-center space-x-3 text-cyan-400">
-              <Save className="w-6 h-6" />
-              <h3 className="font-bold text-lg text-white">{t.confirmTitle}</h3>
-            </div>
+      {/* Confirmation Modal with before -> after diff & plain-language consequence */}
+      {showConfirmModal && (() => {
+        const orig = bleManager.parameters;
+        const diffFields: { key: keyof BmsParameters; label: string; unit: string }[] = [
+          { key: 'design_cap', label: t.designCap, unit: '×10 mAh' },
+          { key: 'cycle_cap', label: t.cycleCap, unit: '×10 mAh' },
+          { key: 'cell_cnt', label: t.cellCount, unit: 'S' },
+          { key: 'covp', label: t.covp, unit: 'mV' },
+          { key: 'covp_rel', label: t.covpRel, unit: 'mV' },
+          { key: 'cuvp', label: t.cuvp, unit: 'mV' },
+          { key: 'cuvp_rel', label: t.cuvpRel, unit: 'mV' },
+          { key: 'povp', label: t.povp, unit: '×10 mV' },
+          { key: 'puvp', label: t.puvp, unit: '×10 mV' },
+          { key: 'chgoc', label: t.chgoc, unit: '×10 mA' },
+          { key: 'dsgoc', label: t.dsgoc, unit: '×10 mA' },
+          { key: 'chgot', label: t.chgot, unit: '°C' },
+          { key: 'dsgot', label: t.dsgot, unit: '°C' },
+          { key: 'bal_start', label: t.balStart, unit: 'mV' },
+          { key: 'bal_window', label: t.balWindow, unit: 'mV' },
+          { key: 'cycle_cnt', label: t.cycleCount, unit: '' },
+          { key: 'func_config', label: t.funcConfigTitle, unit: 'bitmask' },
+          { key: 'ntc_config', label: t.ntcConfigTitle, unit: 'bitmask' },
+        ];
+        const diffs = diffFields.filter((f) => orig[f.key] !== params[f.key]);
 
-            <p className="text-xs text-slate-300 leading-relaxed">
-              {t.confirmDesc1}<code className="text-cyan-400">0x00</code>{t.confirmDesc2}<code className="text-cyan-400">0x00</code>{t.confirmDesc3}<code className="text-cyan-400">0x01</code>{t.confirmDesc4}
-            </p>
-
-            {errorMsg && (
-              <div className="text-xs text-rose-400 flex items-center space-x-1.5 bg-rose-500/10 border border-rose-500/30 p-2.5 rounded-xl">
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span>{errorMsg}</span>
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={t.confirmTitle}>
+            <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-center space-x-3 text-amber-400">
+                <AlertTriangle className="w-6 h-6 shrink-0" />
+                <h3 className="font-bold text-lg text-white">{t.confirmTitle}</h3>
               </div>
-            )}
 
-            <div className="flex justify-end space-x-3 pt-2">
-              <button
-                onClick={() => setShowConfirmModal(false)}
-                disabled={isSaving}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700"
-              >
-                {t.cancelBtn}
-              </button>
-              <button
-                onClick={handleConfirmWrite}
-                disabled={isSaving}
-                className="px-5 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white flex items-center space-x-1.5"
-              >
-                {isSaving ? t.writingBtn : t.confirmWriteBtn}
-              </button>
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 p-3 text-xs text-amber-200 leading-relaxed">
+                <strong className="block mb-0.5">{uk ? 'Що станеться:' : 'What will happen:'}</strong>
+                {uk
+                  ? 'Ці налаштування запишуться прямо в постійну пам’ять батареї (EEPROM). Якщо пороги захисту будуть неправильними, батарея може вимикатися завчасно або не захищати комірки.'
+                  : 'These settings will be written permanently into the battery controller (EEPROM). Wrong protection limits can cut power early or fail to protect cells.'}
+              </div>
+
+              {/* Before -> After table */}
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+                <div className="text-xs font-bold text-slate-200">
+                  {uk ? 'Зміни (було → стало)' : 'Changes (before → after)'}
+                </div>
+                {diffs.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    {uk ? 'Змін не виявлено — буде перезаписано поточні значення.' : 'No changed fields detected — current values will be rewritten.'}
+                  </p>
+                ) : (
+                  <div className="max-h-48 overflow-y-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                        <tr>
+                          <th className="py-1 pr-2">{uk ? 'Параметр' : 'Setting'}</th>
+                          <th className="py-1 px-2 text-right">{uk ? 'Було' : 'Before'}</th>
+                          <th className="py-1 pl-2 text-right">{uk ? 'Стало' : 'After'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="font-mono divide-y divide-slate-800/70">
+                        {diffs.map((d) => (
+                          <tr key={String(d.key)}>
+                            <td className="py-1.5 pr-2 font-sans text-slate-300">{d.label}</td>
+                            <td className="py-1.5 px-2 text-right text-slate-400">{String(orig[d.key] ?? '—')}</td>
+                            <td className="py-1.5 pl-2 text-right text-amber-300 font-bold">
+                              {String(params[d.key] ?? '—')} {d.unit}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {errorMsg && (
+                <div className="text-xs text-rose-300 flex items-center space-x-1.5 bg-rose-500/10 border border-rose-500/30 p-2.5 rounded-xl">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-between gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleRestoreDefaults();
+                    setShowConfirmModal(false);
+                  }}
+                  disabled={isSaving}
+                  className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold border border-amber-500/40 text-amber-300 hover:bg-amber-500/10 cursor-pointer"
+                >
+                  {uk ? 'Заводські' : 'Defaults'}
+                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmModal(false)}
+                    disabled={isSaving}
+                    className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
+                  >
+                    {t.cancelBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmWrite}
+                    disabled={isSaving}
+                    className="min-h-[44px] px-5 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white flex items-center space-x-1.5 cursor-pointer"
+                  >
+                    {isSaving ? t.writingBtn : t.confirmWriteBtn}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

@@ -4,6 +4,7 @@ import { esp32WifiService } from '../lib/esp32WifiService';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
+import { appSettings } from '../lib/appSettings';
 import {
   Bluetooth,
   BluetoothConnected,
@@ -11,7 +12,6 @@ import {
   RefreshCw,
   AlertTriangle,
   ShieldCheck,
-  Radio,
   Sun,
   Moon,
   Globe,
@@ -33,12 +33,14 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
     const unsubTheme = themeManager.subscribe(() => setTick((t) => t + 1));
     const unsubFw = firmwareUpdates.subscribe(() => setTick((t) => t + 1));
+    const unsubApp = appSettings.subscribe(() => setTick((t) => t + 1));
     return () => {
       unsubBle();
       unsubWifi();
       unsubLang();
       unsubTheme();
       unsubFw();
+      unsubApp();
     };
   }, []);
 
@@ -46,282 +48,182 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
   const isSim = bleManager.isSimulationMode;
   const bms = bleManager.bmsData;
   const lang = langManager.lang;
+  const uk = lang === 'uk';
   const t = translations[lang];
   const isDark = themeManager.theme === 'dark';
 
-  // Protection alarms check
   const activeAlarms = Object.values(bms.protection || {}).filter(Boolean).length;
-
-  // Unread notifications count
-  const unreadAlerts = bleManager.notifications.filter((n) => !n.isRead).length;
+  // ONLY unread critical (danger) and warning count in badge
+  const unreadCritWarn = bleManager.notifications.filter(
+    (n) => !n.isRead && (n.severity === 'danger' || n.severity === 'warning')
+  ).length;
   const fwUpdateCount = firmwareUpdates.getUpdateCount();
 
-  const tabItems = [
-    { id: 'fleet', label: t.tabs.fleet },
-    { id: 'dashboard', label: t.tabs.dashboard },
-    { id: 'cells', label: t.tabs.cells },
-    { id: 'charts', label: t.tabs.charts },
-    { id: 'notifications', label: t.tabs.notifications, badge: unreadAlerts },
-    { id: 'parameters', label: t.tabs.parameters },
-    { id: 'flasher', label: t.tabs.flasher, badge: fwUpdateCount },
-    { id: 'logs', label: t.tabs.logs },
-    { id: 'about', label: t.tabs.about },
+  // 5 primary navigation items matching mobile bottom bar
+  const navItems = [
+    { id: 'home', label: uk ? 'Головна' : 'Home', badge: 0 },
+    { id: 'batteries', label: uk ? 'Батареї' : 'Batteries', badge: 0 },
+    { id: 'charts', label: uk ? 'Графіки' : 'Charts', badge: 0 },
+    { id: 'alerts', label: uk ? 'Сповіщення' : 'Alerts', badge: unreadCritWarn },
+    { id: 'more', label: uk ? 'Ще' : 'More', badge: fwUpdateCount > 0 ? 0 : 0, dotLabel: fwUpdateCount > 0 ? (uk ? '!' : '!') : '' },
   ];
+
+  const isMoreActive = ['more', 'connection', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'about'].includes(activeTab);
 
   return (
     <header
       className="sticky top-0 z-40 backdrop-blur border-b transition-colors"
       style={{
-        backgroundColor: isDark ? 'rgba(13, 24, 48, 0.92)' : 'rgba(255, 255, 255, 0.92)',
+        backgroundColor: isDark ? 'rgba(13, 24, 48, 0.94)' : 'rgba(255, 255, 255, 0.94)',
         borderColor: 'var(--border-card)',
         color: 'var(--text-primary)',
       }}
     >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16 gap-2">
-          {/* Logo & Name */}
-          <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
-            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-white shadow-lg shadow-cyan-500/20 shrink-0">
-              <Cpu className="w-5 h-5 sm:w-6 sm:h-6" />
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+        <div className="flex items-center justify-between min-h-[60px] gap-2">
+          {/* Logo & Brand */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('home')}
+            className="flex items-center gap-2.5 min-w-0 min-h-[44px] text-left cursor-pointer"
+          >
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-white shadow-sm shrink-0">
+              <Cpu className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center space-x-1 sm:space-x-2">
-                <h1 className={`font-bold text-sm sm:text-base md:text-lg leading-none tracking-tight truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                  {t.appName}
-                </h1>
-                <span
-                  className={`text-[10px] sm:text-xs px-1.5 py-0.2 sm:px-2 sm:py-0.5 rounded-full font-mono font-medium border truncate max-w-[110px] sm:max-w-none ${
-                    isSim
-                      ? 'bg-amber-500/15 text-amber-400 border-amber-500/40'
-                      : isDark
-                      ? 'bg-slate-800 text-cyan-400 border-cyan-500/30'
-                      : 'bg-cyan-50 text-cyan-700 border-cyan-200'
-                  }`}
-                >
-                  {bms.hardwareName && !['Не підключено', 'Відключено', 'Disconnected'].includes(bms.hardwareName)
-                    ? bms.hardwareName
-                    : connState === 'disconnected' && !esp32WifiService.isConnected() && !isSim
-                    ? t.footer.disconnected
-                    : `${t.header.batteryLabel} #${esp32WifiService.selectedNodeId}`}
-                </span>
+              <div className="font-bold text-sm sm:text-base leading-tight tracking-tight truncate" style={{ color: 'var(--text-primary)' }}>
+                {t.appName}
               </div>
-              <p className={`text-[10px] sm:text-xs mt-0.5 truncate hidden xs:block ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              <div className="text-[11px] leading-tight truncate hidden sm:block" style={{ color: 'var(--text-muted)' }}>
                 {t.appSub}
-              </p>
+              </div>
             </div>
-          </div>
+          </button>
 
-          {/* Right Status & Actions */}
-          <div className="flex items-center space-x-1 sm:space-x-2 md:space-x-3 shrink-0">
-            {/* Alarm Badge */}
-            {activeAlarms > 0 ? (
-              <div className="flex items-center space-x-1 px-1.5 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/30 text-[10px] sm:text-xs font-semibold animate-pulse">
-                <AlertTriangle className="w-3 sm:w-3.5 h-3 sm:h-3.5" />
-                <span className="hidden sm:inline">
-                  {t.protectionActive} ({activeAlarms})
-                </span>
-                <span className="sm:hidden">{activeAlarms}</span>
-              </div>
-            ) : (
-              <div
-                className={`hidden md:flex items-center space-x-1 px-2.5 py-1 rounded-full border text-xs font-medium ${
-                  isDark ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                }`}
+          {/* Desktop 5-item navigation */}
+          <nav
+            aria-label={uk ? 'Головна навігація' : 'Main navigation'}
+            className="hidden md:flex items-center gap-1"
+          >
+            {navItems.map((tab) => {
+              const active = tab.id === 'more' ? isMoreActive : activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  id={`tab-${tab.id}`}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`min-h-[44px] px-3.5 py-2 text-sm font-semibold rounded-xl transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
+                    active
+                      ? isDark
+                        ? 'bg-cyan-600/20 text-cyan-300 border border-cyan-500/35'
+                        : 'bg-cyan-50 text-cyan-800 border border-cyan-300'
+                      : 'border border-transparent hover:bg-slate-500/10'
+                  }`}
+                  style={!active ? { color: 'var(--text-muted)' } : undefined}
+                >
+                  <span>{tab.label}</span>
+                  {tab.badge > 0 && (
+                    <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[11px] font-bold inline-flex items-center justify-center">
+                      {tab.badge}
+                    </span>
+                  )}
+                  {tab.id === 'more' && fwUpdateCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none">
+                      {uk ? 'є оновлення' : 'update'}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right Quick Actions (>=44x44 touch targets) */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {activeAlarms > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('alerts')}
+                aria-label={`${t.protectionActive}: ${activeAlarms}`}
+                className="min-h-[44px] px-2.5 rounded-xl bg-rose-600/15 text-rose-600 dark:text-rose-300 border border-rose-500/40 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{t.bmsOk}</span>
-              </div>
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{activeAlarms}</span>
+              </button>
             )}
 
-            {/* Mesh Network / Hub Status Button */}
-            <button
-              onClick={() => setActiveTab('fleet')}
-              title={t.header.networkTooltip}
-              className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
-                esp32WifiService.isDemoMode
-                  ? 'bg-amber-500/15 text-amber-400 border-amber-500/30 hover:bg-amber-500/25'
-                  : esp32WifiService.isConnected()
-                  ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30 hover:bg-cyan-500/20'
-                  : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
-              }`}
-            >
-              <Radio className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {esp32WifiService.isDemoMode
-                  ? `${t.demo.badge}: ${esp32WifiService.onlineCount}/10`
-                  : esp32WifiService.isConnected()
-                  ? `${t.header.networkLabel}: ${esp32WifiService.onlineCount}/10`
-                  : t.header.networkShort}
+            {activeAlarms === 0 && (connState === 'connected' || esp32WifiService.isConnected()) && (
+              <span className="hidden lg:inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg text-emerald-700 dark:text-emerald-400">
+                <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                <span>{uk ? 'Норма' : 'OK'}</span>
               </span>
-            </button>
+            )}
 
-            {/* Language Selector */}
             <button
+              type="button"
               onClick={() => langManager.toggleLanguage()}
-              title={t.theme.language}
-              className={`p-1.5 sm:px-2 sm:py-1 rounded-lg text-xs font-bold border flex items-center space-x-1 transition-all cursor-pointer ${
-                isDark
-                  ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-                  : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-              }`}
+              aria-label={uk ? 'Змінити мову (зараз українська)' : 'Switch language (currently English)'}
+              className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl border inline-flex items-center justify-center gap-1 text-xs font-bold cursor-pointer transition-colors"
+              style={{
+                backgroundColor: 'var(--bg-card-alt)',
+                borderColor: 'var(--border-card)',
+                color: 'var(--text-primary)',
+              }}
             >
-              <Globe className="w-3.5 h-3.5 text-cyan-500" />
+              <Globe className="w-4 h-4 text-cyan-500 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">{lang === 'uk' ? 'UA' : 'EN'}</span>
             </button>
 
-            {/* Light / Dark Theme Toggle */}
             <button
+              type="button"
               onClick={() => themeManager.toggleTheme()}
-              title={t.theme.toggleTheme}
-              className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
-                isDark
-                  ? 'bg-slate-800 border-slate-700 text-amber-400 hover:bg-slate-700'
-                  : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-              }`}
+              aria-label={isDark ? (uk ? 'Увімкнути світлу тему' : 'Switch to light theme') : (uk ? 'Увімкнути темну тему' : 'Switch to dark theme')}
+              className="min-h-[44px] min-w-[44px] rounded-xl border inline-flex items-center justify-center cursor-pointer transition-colors"
+              style={{
+                backgroundColor: 'var(--bg-card-alt)',
+                borderColor: 'var(--border-card)',
+                color: isDark ? '#fbbf24' : 'var(--accent-cyan)',
+              }}
             >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4 text-cyan-600" />}
+              {isDark ? <Sun className="w-4 h-4" aria-hidden="true" /> : <Moon className="w-4 h-4" aria-hidden="true" />}
             </button>
 
-            {/* Connection Button */}
             <button
               id="btn-ble-connect"
+              type="button"
               onClick={onOpenConnectModal}
-              className={`flex items-center space-x-1 sm:space-x-2 px-2 py-1.5 sm:px-3 sm:py-1.5 rounded-lg font-medium text-xs transition-all shadow-sm cursor-pointer ${
+              aria-label={uk ? 'Підключення до пристрою' : 'Connect to device'}
+              className={`min-h-[44px] px-3 rounded-xl font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                 isSim
-                  ? 'bg-amber-600 hover:bg-amber-500 text-white shadow-amber-900/40'
+                  ? 'bg-amber-600 hover:bg-amber-500 text-white'
                   : connState === 'connected' || esp32WifiService.isConnected()
-                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-900/40'
-                  : connState === 'reconnecting'
-                  ? 'bg-amber-600/90 hover:bg-amber-600 text-white animate-pulse border border-amber-400/40 shadow-amber-900/40'
-                  : connState === 'connecting' || esp32WifiService.status.state === 'connecting'
-                  ? 'bg-amber-600 text-white animate-pulse'
-                  : 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-cyan-900/40'
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  : 'bg-cyan-600 hover:bg-cyan-500 text-white'
               }`}
             >
               {isSim ? (
                 <>
-                  <Sparkles className="w-4 h-4 text-white shrink-0" />
-                  <span className="hidden sm:inline font-bold">{t.demo.badge}</span>
+                  <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">{t.demo.badge}</span>
                 </>
               ) : connState === 'connected' || esp32WifiService.isConnected() ? (
                 <>
-                  <BluetoothConnected className="w-4 h-4 text-white shrink-0" />
-                  <span className="hidden sm:inline">
-                    {esp32WifiService.isConnected() ? t.header.hubConnected : t.connected}
-                  </span>
+                  <BluetoothConnected className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">{uk ? 'Підключено' : 'Connected'}</span>
                 </>
-              ) : connState === 'reconnecting' ? (
+              ) : connState === 'connecting' || connState === 'reconnecting' || esp32WifiService.status.state === 'connecting' ? (
                 <>
-                  <RefreshCw className="w-4 h-4 animate-spin text-amber-200 shrink-0" />
-                  <span className="hidden md:inline">{t.reconnecting}</span>
-                </>
-              ) : connState === 'connecting' || esp32WifiService.status.state === 'connecting' ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin text-white shrink-0" />
-                  <span className="hidden sm:inline">{t.connecting}</span>
+                  <RefreshCw className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">{uk ? 'Пошук…' : 'Connecting…'}</span>
                 </>
               ) : (
                 <>
-                  <Bluetooth className="w-4 h-4 text-white shrink-0" />
-                  <span className="hidden sm:inline">{t.connectBle}</span>
+                  <Bluetooth className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">{uk ? 'Підключити' : 'Connect'}</span>
                 </>
               )}
             </button>
           </div>
-        </div>
-
-        {/* 10-Battery Quick Switcher Bar (shown on detail tabs, hidden on redesigned Home tab) */}
-        {activeTab !== 'fleet' && (
-          <div
-            className="border-t py-1.5 flex items-center justify-between gap-2 overflow-x-auto scrollbar-none text-xs"
-            style={{ borderColor: 'var(--border-card)' }}
-          >
-            {/* Summary */}
-            <div className="flex items-center space-x-2 shrink-0 pr-2 border-r" style={{ borderColor: 'var(--border-card)' }}>
-              <span className="text-[10px] uppercase font-bold" style={{ color: 'var(--text-muted)' }}>
-                {t.header.networkLabel}:
-              </span>
-              <span className="font-mono font-bold text-cyan-400 text-xs tabular-nums">
-                {Math.abs(esp32WifiService.totalPower)} W
-              </span>
-              <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                ({esp32WifiService.onlineCount}/10)
-              </span>
-            </div>
-
-            {/* 10 Battery Pills */}
-            <div className="flex items-center space-x-1.5 overflow-x-auto">
-              {esp32WifiService.nodesList.map((node) => {
-                const isSelected = esp32WifiService.selectedNodeId === node.id;
-                return (
-                  <button
-                    key={node.id}
-                    type="button"
-                    onClick={() => {
-                      esp32WifiService.selectNode(node.id);
-                    }}
-                    title={`${node.name}: ${
-                      node.online ? `${node.voltage.toFixed(2)}V, ${node.soc}%, ${node.power}W` : t.header.offlineLabel
-                    }`}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-mono flex items-center space-x-1.5 transition-all shrink-0 cursor-pointer ${
-                      isSelected
-                        ? 'bg-cyan-600 text-white font-bold shadow-sm ring-1 ring-cyan-400'
-                        : isDark
-                        ? 'bg-slate-800/70 hover:bg-slate-800 text-slate-300 border border-slate-700/60'
-                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        node.online
-                          ? isSelected
-                            ? 'bg-white'
-                            : 'bg-emerald-400 animate-pulse'
-                          : 'bg-slate-500'
-                      }`}
-                    />
-                    <span>#{node.id}</span>
-                    {node.online && (
-                      <span className="opacity-90 font-sans text-[10px]">
-                        {node.soc}%
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Desktop Navigation */}
-        <div
-          className="hidden md:flex space-x-1 border-t pt-2 pb-1 overflow-x-auto scrollbar-none"
-          style={{ borderColor: 'var(--border-card)' }}
-        >
-          {tabItems.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              id={`tab-${tab.id}`}
-              onClick={() => setActiveTab(tab.id)}
-              className={`px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap flex items-center space-x-1.5 cursor-pointer ${
-                activeTab === tab.id
-                  ? isDark
-                    ? 'bg-cyan-600/20 text-cyan-400 border border-cyan-500/30 font-semibold'
-                    : 'bg-cyan-50 text-cyan-700 border border-cyan-300 font-semibold shadow-xs'
-                  : isDark
-                  ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <span>{tab.label}</span>
-              {tab.badge ? (
-                <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold">
-                  {tab.badge}
-                </span>
-              ) : null}
-            </button>
-          ))}
         </div>
       </div>
     </header>

@@ -33,6 +33,8 @@ import {
 import { provisionBoardOverSerial, SerialPongInfo, SerialProvisionError } from '../lib/serialProvisioning';
 import { espWebFlasher, FirmwareRole, isWebSerialSupported } from '../lib/espWebFlasher';
 import { langManager } from '../lib/i18n';
+import { getFriendlyError } from '../lib/friendlyErrors';
+import { ErrorHint } from './ErrorHint';
 import { EmqxSetupGuide } from './EmqxSetupGuide';
 
 export type OnboardingMode = 'local' | 'mqtt';
@@ -194,7 +196,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       ? {
           mqtt_host: sanitizeMqttHost(mqttHost),
           mqtt_port: Math.min(65535, Math.max(1, Number(mqttTlsPort) || 8883)),
-          mqtt_user: mqttHubUser.trim() || 'BMS-HUB',
+          mqtt_user: mqttHubUser.trim(),
           mqtt_pass: mqttHubPass,
           mqtt_prefix: sanitizeMqttPrefix(mqttPrefix) || DEFAULT_MQTT_PREFIX,
         }
@@ -528,6 +530,18 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           </button>
         </div>
 
+        {selectedRole === 'node' && (
+          <div className={`rounded-xl border p-3.5 text-xs leading-relaxed ${
+            isDark
+              ? 'bg-cyan-950/30 border-cyan-800/50 text-cyan-200'
+              : 'bg-cyan-50 border-cyan-200 text-cyan-900'
+          }`}>
+            {uk
+              ? 'ID вузла задається у веб-інтерфейсі самого вузла (вкладка ESP-NOW). Доступні значення: 2–10 (за замовчуванням 2). ID 1 зарезервовано для локальної батареї хаба.'
+              : 'Set the Node ID in the Node web interface (ESP-NOW tab). Allowed range: 2–10 (default 2). ID 1 is reserved for the Hub’s local battery.'}
+          </div>
+        )}
+
         {/* Home Wi-Fi Form */}
         <div className={`rounded-xl border p-4 space-y-3 ${subtleClass}`}>
           <h3 className="text-xs font-bold uppercase tracking-wide opacity-80">
@@ -641,7 +655,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-semibold opacity-80 mb-1">
-                  {uk ? 'Пароль хаба (BMS-HUB)' : 'Hub password (BMS-HUB)'}
+                  {uk ? 'Пароль хаба (для плати)' : 'Hub password (for board)'}
                 </label>
                 <div className="relative">
                   <input
@@ -841,10 +855,19 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         )}
 
         {provError && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 p-3 text-xs flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{provError}</span>
-          </div>
+          <ErrorHint
+            error={getFriendlyError({
+              domain: provTransport === 'ble' ? 'ble' : 'usb',
+              rawError: provError,
+              errorCode: provResult?.errorCode,
+              errorText: provResult?.errorText,
+              lang: langManager.lang,
+            })}
+            onRetry={() => {
+              if (provTransport === 'ble') startBleProvisioning();
+              else startUsbProvisioning(false);
+            }}
+          />
         )}
 
         {boardLogs.length > 0 && (

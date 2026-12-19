@@ -14,7 +14,9 @@ import {
 } from 'lucide-react';
 import { DEFAULT_MQTT_ADMIN_USER, mqttCloudService, MqttCommandResult } from '../lib/mqttCloudService';
 import { esp32WifiService } from '../lib/esp32WifiService';
+import { appSettings } from '../lib/appSettings';
 import { langManager } from '../lib/i18n';
+import { InfoTip } from './InfoTip';
 
 interface MqttCloudControlPanelProps {
   isDark: boolean;
@@ -79,10 +81,12 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
     const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
     const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
+    const unsubSettings = appSettings.subscribe(() => setTick((t) => t + 1));
     return () => {
       unsubMqtt();
       unsubLang();
       unsubWifi();
+      unsubSettings();
     };
   }, []);
 
@@ -120,8 +124,8 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   const handleMosfetToggle = async (nextChg: boolean, nextDsg: boolean) => {
     if (!isCtrlConn || !allowMosfet || !nodeOnline) return;
     const msg = uk
-      ? `Вузол ${selectedNode}: змінити MOSFET на CHG=${nextChg ? 'УВІМК' : 'ВИМК'}, DSG=${nextDsg ? 'УВІМК' : 'ВИМК'}?`
-      : `Node ${selectedNode}: set MOSFET to CHG=${nextChg ? 'ON' : 'OFF'}, DSG=${nextDsg ? 'ON' : 'OFF'}?`;
+      ? `Вузол ${selectedNode}: перемкнути ключі заряду/розряду — Заряд: ${nextChg ? 'УВІМК' : 'ВИМК'}, Розряд: ${nextDsg ? 'УВІМК' : 'ВИМК'}?`
+      : `Node ${selectedNode}: change charge/discharge switches — Charge: ${nextChg ? 'ON' : 'OFF'}, Discharge: ${nextDsg ? 'ON' : 'OFF'}?`;
     if (!window.confirm(msg)) return;
 
     // JBD 0xE1 mask is inverted: bit0=1 disables CHG, bit1=1 disables DSG
@@ -231,12 +235,31 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
     setEepromBusy(false);
   };
 
+  if (!appSettings.expertMode) {
+    return (
+      <div className={`rounded-2xl border p-5 flex items-start gap-3 ${cardClass}`}>
+        <Lock className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="space-y-1 text-xs leading-relaxed">
+          <div className="font-bold text-sm">
+            {uk ? 'Віддалене керування приховано' : 'Remote control is hidden'}
+          </div>
+          <p className="opacity-80">
+            {uk
+              ? 'Для безпеки віддалене керування ключами заряду/розряду та запис у пам’ять BMS доступні лише в експертному режимі. Увімкніть його у розділі «Ще → Додатково → Експерт».'
+              : 'For safety, remote charge/discharge switch control and BMS memory writes are available only in Expert mode. Enable it in "More → Advanced → Expert".'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-base font-bold flex items-center gap-2">
           <Sliders className="w-4 h-4 text-amber-400" />
-          <span>{uk ? 'Керування (MOSFET та EEPROM)' : 'Control (MOSFET & EEPROM)'}</span>
+          <span>{uk ? 'Віддалене керування (ключі заряду/розряду та EEPROM)' : 'Remote control (switches & EEPROM)'}</span>
+          <InfoTip term="eeprom" />
         </h3>
         <span
           className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
@@ -267,7 +290,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             type="text"
             value={ctrlUser}
             onChange={(e) => setCtrlUser(e.target.value)}
-            placeholder={uk ? `Логін керування (напр. ${DEFAULT_MQTT_ADMIN_USER})` : `Control username (e.g. ${DEFAULT_MQTT_ADMIN_USER})`}
+            placeholder={uk ? `Логін керування (напр. ${DEFAULT_MQTT_ADMIN_USER || 'admin_user'})` : `Control username (e.g. ${DEFAULT_MQTT_ADMIN_USER || 'admin_user'})`}
             autoComplete="off"
             className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
           />
@@ -361,7 +384,8 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-sm font-bold flex items-center gap-2">
             <Power className="w-4 h-4 text-cyan-400" />
-            <span>MOSFET (Charge / Discharge)</span>
+            <span>{uk ? 'Ключі заряду/розряду' : 'Charge / discharge switches'}</span>
+            <InfoTip term="mosfet" />
           </h4>
           {nodeOnline && (
             <span className="text-[11px] font-mono opacity-80">
@@ -375,8 +399,8 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>
               {uk
-                ? 'На платі вимкнено «Дозволити віддалене керування MOSFET» — кнопки неактивні.'
-                : 'Remote MOSFET control is disabled on the hub — buttons are disabled.'}
+                ? 'На платі вимкнено дозвіл на віддалене керування ключами заряду/розряду — кнопки неактивні.'
+                : 'Remote charge/discharge switch control is disabled on the hub — buttons are disabled.'}
             </span>
           </p>
         )}
@@ -420,7 +444,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             {mosResult.ok && mosResult.verified ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
             <span>
               {mosResult.ok && mosResult.verified
-                ? (uk ? 'MOSFET перемкнено й підтверджено телеметрією.' : 'MOSFET updated and confirmed by telemetry.')
+                ? (uk ? 'Ключі заряду/розряду перемкнено й підтверджено телеметрією.' : 'Switches updated and confirmed by telemetry.')
                 : mosResult.ok
                 ? (uk ? `Команду виконано, але стан ще не підтверджено (${mosResult.error || 'unconfirmed'}).` : `Command sent, state not yet confirmed (${mosResult.error || 'unconfirmed'}).`)
                 : (uk ? `Помилка: ${mosResult.error}` : `Error: ${mosResult.error}`)}

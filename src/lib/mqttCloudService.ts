@@ -95,11 +95,11 @@ export const DEFAULT_MQTT_HOST =
 export const DEFAULT_MQTT_WS_PORT =
   Number(viteEnv.VITE_MQTT_WS_PORT) || 8084;
 export const DEFAULT_MQTT_READONLY_USER =
-  viteEnv.VITE_MQTT_READONLY_USER?.trim() || 'JBD-Viver';
+  viteEnv.VITE_MQTT_READONLY_USER?.trim() || '';
 export const DEFAULT_MQTT_ADMIN_USER =
-  viteEnv.VITE_MQTT_ADMIN_USER?.trim() || 'JBD-ADMIN';
+  viteEnv.VITE_MQTT_ADMIN_USER?.trim() || '';
 export const DEFAULT_MQTT_PREFIX =
-  viteEnv.VITE_MQTT_PREFIX?.trim() || 'jbd/hub1';
+  viteEnv.VITE_MQTT_PREFIX?.trim() || '';
 
 class MqttCloudService {
   public config: MqttCloudConfig = {
@@ -272,9 +272,9 @@ class MqttCloudService {
       this.notify();
     });
 
-    client.on('message', (topic: string, payload: Uint8Array) => {
+    client.on('message', (topic: string, payload: Uint8Array, packet: any) => {
       const text = new TextDecoder('utf-8').decode(payload);
-      this.handleMessage(topic, text);
+      this.handleMessage(topic, text, Boolean(packet?.retain));
     });
 
     client.on('error', (err) => {
@@ -305,14 +305,88 @@ class MqttCloudService {
     this.notify();
   }
 
-  private handleMessage(topic: string, text: string) {
+  private markAllNodesOffline() {
+    esp32WifiService.onlineCount = 0;
+    esp32WifiService.nodesList = esp32WifiService.nodesList.map((n) => ({
+      ...n,
+      online: false,
+    }));
+    esp32WifiService.notifyExternal();
+  }
+
+  private applyNodesFromState(d: any, hubIsOnline: boolean) {
+    if (!Array.isArray(d.nodes)) return;
+    const mapped: MeshNodeInfo[] = d.nodes.slice(0, 10).map((n: any, idx: number) => {
+      const id = Number(n.id || idx + 1);
+      const rawOnline = id === 1 && n.local ? true : Boolean(n.online);
+      return {
+        id,
+        name: String(n.name || `Battery-${idx + 1}`),
+        online: hubIsOnline ? rawOnline : false,
+        bmsConnected: Boolean(n.bmsConnected),
+        lastSeenSec: Number(n.lastSeenSec ?? 9999),
+        voltage: Number(n.voltage || 0),
+        current: Number(n.current || 0),
+        soc: Number(n.soc || 0),
+        power: Number(n.power || 0),
+        capacityRemaining: Number(n.capacityRemaining || 0),
+        capacityTotal: Number(n.capacityTotal || 100),
+        cellCount: Number(n.cellCount || 16),
+        fetStatus: typeof n.fetStatus === 'number' ? n.fetStatus : undefined,
+        temperatures: Array.isArray(n.temperatures) ? n.temperatures : [],
+        cellVoltages: Array.isArray(n.cellVoltages) ? n.cellVoltages : [],
+        imageKey: n.imageKey,
+        version: n.version,
+        chip: n.chip,
+        ip: typeof n.ip === 'string' ? n.ip.trim() : '',
+        local: Boolean(n.local) || id === 1,
+      };
+    });
+    mapped.sort((a, b) => a.id - b.id);
+    esp32WifiService.nodesList = mapped;
+    esp32WifiService.onlineCount = hubIsOnline
+      ? mapped.filter((n) => n.online).length
+      : 0;
+
+    if (hubIsOnline) {
+      const active =
+        mapped.find((n) => n.id === esp32WifiService.selectedNodeId) ||
+        mapped.find((n) => n.online);
+      if (active && active.online) {
+        bleManager.updateFromExternalTelemetry({
+          device_name: active.name,
+          total_voltage: active.voltage,
+          current: active.current,
+          power: active.power,
+          soc: active.soc,
+          temperatures: active.temperatures || [],
+          cell_voltages: active.cellVoltages || [],
+          remaining_capacity: active.capacityRemaining,
+          nominal_capacity: active.capacityTotal,
+          cycle_count: 0,
+          created_at: new Date().toISOString(),
+          isOnline: true,
+        });
+      }
+    }
+  }
+
+  private handleMessage(topic: string, text: string, isRetained: boolean = false) {
     const prefix = sanitizeMqttPrefix(this.config.prefix);
 
     if (topic === `${prefix}/status`) {
       const norm = text.trim().toLowerCase();
-      this.hubStatus = norm === 'online' ? 'online' : 'offline';
       if (norm === 'online') {
+        this.hubStatus = 'online';
         this.lastUpdateMs = Date.now();
+        // If a retained state arrived just before status='online', apply node online flags now
+        if (this.lastState) {
+          this.applyNodesFromState(this.lastState, true);
+          esp32WifiService.notifyExternal();
+        }
+      } else {
+        this.hubStatus = 'offline';
+        this.markAllNodesOffline();
       }
       this.notify();
       return;
@@ -386,8 +460,13 @@ class MqttCloudService {
       try {
         const d = JSON.parse(text);
         this.lastState = d;
-        this.lastUpdateMs = Date.now();
-        this.hubStatus = 'online';
+        // Only live (non-retained) state updates prove the hub is currently online.
+        // A retained state delivered on subscribe must NEVER override status='offline'.
+        if (!isRetained) {
+          this.lastUpdateMs = Date.now();
+          this.hubStatus = 'online';
+        }
+        const hubIsOnline = !isRetained || this.hubStatus === 'online';
         if (typeof d.fwVersion === 'string') this.fwVersion = d.fwVersion;
         if (typeof d.imageKey === 'string') this.hubImageKey = d.imageKey;
         if (typeof d.allowMosfet === 'boolean') this.allowMosfet = d.allowMosfet;
@@ -421,56 +500,28 @@ class MqttCloudService {
         esp32WifiService.isDemoMode = false;
         esp32WifiService.hubRole = Number(d.role || 3);
         esp32WifiService.hubChannel = Number(d.channel || 6);
-        esp32WifiService.onlineCount = Number(d.onlineCount || 0);
+        esp32WifiService.onlineCount = hubIsOnline ? Number(d.onlineCount || 0) : 0;
         esp32WifiService.totalPower = Number(d.totalPower || 0);
         esp32WifiService.totalCapacityAh = Number(d.totalCapacityAh || 0);
         esp32WifiService.remainingCapacityAh = Number(d.remainingCapacityAh || 0);
-        esp32WifiService.status.lastFetchTime = new Date().toLocaleTimeString(
-          langManager.lang === 'uk' ? 'uk-UA' : 'en-GB'
-        );
-
-        if (Array.isArray(d.nodes)) {
-          const mapped: MeshNodeInfo[] = d.nodes.slice(0, 10).map((n: any, idx: number) => ({
-            id: Number(n.id || idx + 1),
-            name: String(n.name || `Battery-${idx + 1}`),
-            online: Boolean(n.online),
-            bmsConnected: Boolean(n.bmsConnected),
-            lastSeenSec: Number(n.lastSeenSec ?? 9999),
-            voltage: Number(n.voltage || 0),
-            current: Number(n.current || 0),
-            soc: Number(n.soc || 0),
-            power: Number(n.power || 0),
-            capacityRemaining: Number(n.capacityRemaining || 0),
-            capacityTotal: Number(n.capacityTotal || 100),
-            cellCount: Number(n.cellCount || 16),
-            fetStatus: typeof n.fetStatus === 'number' ? n.fetStatus : undefined,
-            temperatures: Array.isArray(n.temperatures) ? n.temperatures : [],
-            cellVoltages: Array.isArray(n.cellVoltages) ? n.cellVoltages : [],
-            imageKey: n.imageKey,
-            version: n.version,
-            chip: n.chip,
-            ip: typeof n.ip === 'string' ? n.ip.trim() : '',
-          }));
-          esp32WifiService.nodesList = mapped;
-
-          const active = mapped.find((n) => n.id === esp32WifiService.selectedNodeId) || mapped.find((n) => n.online);
-          if (active && active.online) {
-            bleManager.updateFromExternalTelemetry({
-              device_name: active.name,
-              total_voltage: active.voltage,
-              current: active.current,
-              power: active.power,
-              soc: active.soc,
-              temperatures: active.temperatures || [],
-              cell_voltages: active.cellVoltages || [],
-              remaining_capacity: active.capacityRemaining,
-              nominal_capacity: active.capacityTotal,
-              cycle_count: 0,
-              created_at: new Date().toISOString(),
-              isOnline: true,
-            });
-          }
+        if (!isRetained) {
+          esp32WifiService.status.lastFetchTime = new Date().toLocaleTimeString(
+            langManager.lang === 'uk' ? 'uk-UA' : 'en-GB'
+          );
         }
+
+        if (Array.isArray(d.idConflicts)) {
+          esp32WifiService.idConflicts = d.idConflicts
+            .filter((c: any) => c && typeof c.mac === 'string' && c.mac.trim())
+            .map((c: any) => ({
+              mac: String(c.mac).trim(),
+              ageSec: typeof c.ageSec === 'number' ? c.ageSec : undefined,
+            }));
+        } else {
+          esp32WifiService.idConflicts = [];
+        }
+
+        this.applyNodesFromState(d, hubIsOnline);
         esp32WifiService.notifyExternal();
       } catch {
         // ignore malformed json

@@ -3,6 +3,7 @@ import { Loader2, CheckCircle2, XCircle, X, Clock } from 'lucide-react';
 import { mqttCloudService, MqttNodeOtaStatus } from '../lib/mqttCloudService';
 import { esp32WifiService } from '../lib/esp32WifiService';
 import { langManager } from '../lib/i18n';
+import { getFriendlyError } from '../lib/friendlyErrors';
 
 export function formatOtaError(err: string | undefined, lang: 'uk' | 'en'): string {
   const code = (err || '').trim();
@@ -15,6 +16,9 @@ export function formatOtaError(err: string | undefined, lang: 'uk' | 'en'): stri
     ota_in_progress: uk ? 'Інше оновлення OTA вже виконується на хабі' : 'Another OTA update is already in progress on Hub',
     hub_offline: uk ? 'Хаб не підключений до Wi-Fi або MQTT' : 'Hub is offline from Wi-Fi or MQTT',
     invalid_node: uk ? 'Невірний номер вузла' : 'Invalid node ID',
+    hub_battery_update_with_hub: uk
+      ? 'Це батарея хаба, оновлюється разом із хабом'
+      : 'This is the Hub battery; it updates together with the Hub',
     node_offline: uk ? 'Вузол зараз офлайн' : 'Target node is offline',
     unknown_image_key: uk ? 'Невідомий тип прошивки вузла (оновіть вузол вручну)' : 'Unknown node firmware imageKey (update manually once)',
     manifest_https_begin_failed: uk ? 'Хаб не зміг відкрити запит до manifest.json' : 'Hub failed to start HTTPS request for manifest.json',
@@ -31,6 +35,9 @@ export function formatOtaError(err: string | undefined, lang: 'uk' | 'en'): stri
     total_timeout: uk ? 'Перевищено загальний ліміт часу OTA (10 хв)' : 'Total OTA timeout exceeded (10 min)',
   };
 
+  if (/це батарея хаба|hub battery/i.test(code)) {
+    return map.hub_battery_update_with_hub;
+  }
   if (map[code]) return `${map[code]} (${code})`;
   if (code.startsWith('manifest_http_')) {
     const c = code.replace('manifest_http_', '');
@@ -257,6 +264,21 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
           {formatNodeOtaStage(nodeOta, lang)}
         </p>
 
+        {isErr && (() => {
+          const hint = getFriendlyError({
+            domain: 'ota',
+            errorCode: nodeOta.error,
+            rawError: nodeOta.error,
+            lang,
+          });
+          return (
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+              <strong style={{ color: 'var(--text-primary)' }}>{uk ? 'Що робити: ' : 'What to do: '}</strong>
+              {hint.whatToDo}
+            </p>
+          );
+        })()}
+
         {!isErr && (
           <div className="grid grid-cols-4 gap-1.5 pt-0.5">
             {steps.map((label, i) => {
@@ -371,6 +393,20 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
           {hubMsg}
         </p>
       )}
+
+      {isErr && (() => {
+        const hint = getFriendlyError({
+          domain: 'ota',
+          rawError: hubMsg,
+          lang,
+        });
+        return (
+          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            <strong style={{ color: 'var(--text-primary)' }}>{uk ? 'Що робити: ' : 'What to do: '}</strong>
+            {hint.whatToDo}
+          </p>
+        );
+      })()}
 
       {!hubFinished && (
         <div className="w-full h-2 rounded-full bg-slate-800/70 overflow-hidden">

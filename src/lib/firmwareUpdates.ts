@@ -242,6 +242,7 @@ class FirmwareUpdatesService {
       if (rawDevices) {
         const parsed = JSON.parse(rawDevices);
         if (parsed && typeof parsed === 'object') {
+          delete parsed['node_1'];
           this.savedDevices = parsed as Record<string, SavedFirmwareDevice>;
         }
       }
@@ -400,6 +401,7 @@ class FirmwareUpdatesService {
     const wifiOrMqttActive = wifiConn || mqttCloudService.connectionState === 'connected';
     if (wifiOrMqttActive) {
       for (const n of esp32WifiService.nodesList) {
+        if (n.local || n.id === 1) continue;
         if (!n.online && !n.imageKey && n.lastSeenSec >= 9999) continue;
         const devId = `node_${n.id}`;
         const prev = this.savedDevices[devId];
@@ -593,6 +595,7 @@ class FirmwareUpdatesService {
 
     // 1. Seed with saved local devices first
     for (const saved of Object.values(this.savedDevices)) {
+      if (saved.id === 'node_1' || saved.nodeId === 1) continue;
       const ev = this.evaluateVersion(saved.imageKey, saved.version);
       map.set(saved.id, {
         id: saved.id,
@@ -666,6 +669,7 @@ class FirmwareUpdatesService {
       // 3. Overlay live Nodes
       if (wifiConn || mqttConn) {
         for (const n of esp32WifiService.nodesList) {
+          if (n.local || n.id === 1) continue;
           if (!n.online && !n.imageKey && n.lastSeenSec >= 9999) continue;
           const devId = `node_${n.id}`;
           const existingNode = map.get(devId);

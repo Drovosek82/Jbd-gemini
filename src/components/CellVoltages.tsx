@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { langManager, translations } from '../lib/i18n';
 import { Layers, Zap, Scale, Award, Info } from 'lucide-react';
+import { InfoTip } from './InfoTip';
 
 export const CellVoltages: React.FC = () => {
   const [, setTick] = useState(0);
@@ -61,7 +62,10 @@ export const CellVoltages: React.FC = () => {
         {/* Delta Voltage */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-lg flex items-center justify-between">
           <div>
-            <div className="text-xs text-slate-400 font-medium">{t.deltaTitle}</div>
+            <div className="text-xs text-slate-400 font-medium inline-flex items-center gap-1">
+              <span>{t.deltaTitle}</span>
+              <InfoTip term="deltaV" />
+            </div>
             <div
               className={`text-2xl font-extrabold font-mono mt-1 ${
                 bms.deltaVoltage <= 15
@@ -85,7 +89,10 @@ export const CellVoltages: React.FC = () => {
         {/* Balancing Status */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 shadow-lg flex items-center justify-between">
           <div>
-            <div className="text-xs text-slate-400 font-medium">{t.balancingTitle}</div>
+            <div className="text-xs text-slate-400 font-medium inline-flex items-center gap-1">
+              <span>{t.balancingTitle}</span>
+              <InfoTip term="balance" />
+            </div>
             <div className="text-xl font-bold font-mono text-white mt-1">
               {balancingCells.length > 0 ? (
                 <span className="text-amber-400 flex items-center gap-1">

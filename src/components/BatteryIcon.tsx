@@ -164,9 +164,23 @@ export const BatteryIcon: React.FC<BatteryIconProps> = ({
         >
           {isOnline && !isNoBms ? `${socClamped}%` : '—'}
         </div>
-        <div className="text-[10px] font-semibold tabular-nums" style={{ color: 'var(--text-muted)' }}>
-          {t.nodeShort}
-          {node.id}
+        <div className="flex items-center justify-center gap-1 text-[10px] font-semibold tabular-nums" style={{ color: 'var(--text-muted)' }}>
+          <span>
+            {t.nodeShort}
+            {node.id}
+          </span>
+          {(node.local || node.id === 1) && (
+            <span
+              className="px-1 py-0.2 rounded text-[8px] font-bold uppercase tracking-tight leading-tight border"
+              style={{
+                backgroundColor: 'rgba(34, 211, 238, 0.14)',
+                borderColor: 'rgba(34, 211, 238, 0.4)',
+                color: 'var(--accent-cyan)',
+              }}
+            >
+              {t.hubBadge}
+            </span>
+          )}
         </div>
         <div
           className="text-[9px] sm:text-[10px] font-medium truncate"
