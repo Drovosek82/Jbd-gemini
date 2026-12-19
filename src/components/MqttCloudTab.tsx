@@ -191,8 +191,25 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
               <> · FW: {mqttCloudService.fwVersion}</>
             )}
           </p>
-          {mqttCloudService.connectionState === 'error' && mqttCloudService.lastError && (
+          {isConn && (
+            <p className="text-[11px] font-mono opacity-65 break-all">
+              {uk ? 'Підписка' : 'Sub'}: {mqttCloudService.subscribedFilter || `${cleanPrefix}/#`}
+              {' · '}
+              {uk ? 'Повідомлень' : 'Msgs'}: {mqttCloudService.rxCount}
+              {mqttCloudService.lastStatusRaw ? ` · status=${mqttCloudService.lastStatusRaw}` : ''}
+              {mqttCloudService.lastStateRxMs > 0
+                ? ` · state=${new Date(mqttCloudService.lastStateRxMs).toLocaleTimeString(uk ? 'uk-UA' : 'en-GB')}`
+                : (uk ? ' · state=немає' : ' · state=none')}
+            </p>
+          )}
+          {mqttCloudService.lastError && (
             <p className="text-xs text-rose-400 font-medium">{mqttCloudService.lastError}</p>
+          )}
+          {mqttCloudService.lastParseError && (
+            <p className="text-xs text-amber-400 font-medium">
+              {uk ? 'Помилка JSON /state: ' : 'JSON /state error: '}
+              {mqttCloudService.lastParseError}
+            </p>
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">

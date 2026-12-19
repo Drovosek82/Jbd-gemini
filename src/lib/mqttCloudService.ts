@@ -65,6 +65,8 @@ export function buildMqttWssUrl(host: string, wsPort?: number): string {
 export function sanitizeMqttPrefix(raw: string): string {
   let s = raw.trim().replace(/\s+/g, '');
   while (s.endsWith('/')) s = s.slice(0, -1);
+  if (s.endsWith('/#')) s = s.slice(0, -2);
+  while (s.endsWith('/')) s = s.slice(0, -1);
   return s;
 }
 
@@ -128,6 +130,12 @@ class MqttCloudService {
   public dismissedNodeOtaSig: string = '';
   public dismissedHubOtaSig: string = '';
   public lastState: any = null;
+  public rxCount: number = 0;
+  public lastRxTopic: string = '';
+  public lastStatusRaw: string = '';
+  public lastStateRxMs: number = 0;
+  public lastParseError: string = '';
+  public subscribedFilter: string = '';
 
   // Separate Control account state (ONLY in page memory — NEVER persisted to localStorage!)
   public ctrlState: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
@@ -136,6 +144,8 @@ class MqttCloudService {
 
   private client: MqttClient | null = null;
   private ctrlClient: MqttClient | null = null;
+  private lastStateUptimeSec: number | null = null;
+  private lastStateRaw: string = '';
   private pendingWaiters: Map<string, (res: MqttCommandResult) => void> = new Map();
   private listeners: Set<() => void> = new Set();
 
@@ -261,23 +271,36 @@ class MqttCloudService {
     this.client = client;
 
     client.on('connect', () => {
+      if (this.client !== client) return;
       this.connectionState = 'connected';
       this.lastError = null;
-      client.subscribe(`${prefix}/#`, { qos: 0 }, (err) => {
+      const filter = `${prefix}/#`;
+      this.subscribedFilter = filter;
+      client.subscribe(filter, { qos: 0 }, (err, granted) => {
         if (err) {
           this.lastError = err.message;
+        } else if (Array.isArray(granted) && granted.some((g) => g.qos === 128)) {
+          this.lastError =
+            langManager.lang === 'uk'
+              ? `Брокер заборонив підписку на ${filter} (перевірте ACL у EMQX).`
+              : `Broker denied subscribe permission for ${filter} (check EMQX ACL).`;
         }
         this.notify();
       });
       this.notify();
     });
 
-    client.on('message', (topic: string, payload: Uint8Array, packet: any) => {
-      const text = new TextDecoder('utf-8').decode(payload);
+    client.on('message', (topic: string, payload: Uint8Array | string, packet: any) => {
+      if (this.client !== client) return;
+      const text =
+        typeof payload === 'string'
+          ? payload
+          : new TextDecoder('utf-8').decode(payload);
       this.handleMessage(topic, text, Boolean(packet?.retain));
     });
 
     client.on('error', (err) => {
+      if (this.client !== client) return;
       this.connectionState = 'error';
       this.lastError = err.message || 'MQTT connection error';
       this.notify();
@@ -302,6 +325,16 @@ class MqttCloudService {
     }
     this.connectionState = 'disconnected';
     this.hubStatus = 'unknown';
+    this.lastUpdateMs = 0;
+    this.lastState = null;
+    this.lastStateUptimeSec = null;
+    this.lastStateRaw = '';
+    this.rxCount = 0;
+    this.lastRxTopic = '';
+    this.lastStatusRaw = '';
+    this.lastStateRxMs = 0;
+    this.lastParseError = '';
+    this.subscribedFilter = '';
     this.notify();
   }
 
@@ -373,9 +406,12 @@ class MqttCloudService {
 
   private handleMessage(topic: string, text: string, isRetained: boolean = false) {
     const prefix = sanitizeMqttPrefix(this.config.prefix);
+    this.rxCount += 1;
+    this.lastRxTopic = topic;
 
     if (topic === `${prefix}/status`) {
       const norm = text.trim().toLowerCase();
+      this.lastStatusRaw = norm || text.trim();
       if (norm === 'online') {
         this.hubStatus = 'online';
         this.lastUpdateMs = Date.now();
@@ -459,14 +495,39 @@ class MqttCloudService {
     if (topic === `${prefix}/state`) {
       try {
         const d = JSON.parse(text);
+        this.lastParseError = '';
+        this.lastStateRxMs = Date.now();
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        const pktTs = typeof d.ts === 'number' && d.ts > 1700000000 ? d.ts : null;
+        const pktUptime = typeof d.uptimeSec === 'number' ? d.uptimeSec : null;
+        const isUptimeAdvancing =
+          pktUptime !== null &&
+          this.lastStateUptimeSec !== null &&
+          pktUptime !== this.lastStateUptimeSec;
+        const isPayloadChanged =
+          this.lastStateRaw !== '' && text !== this.lastStateRaw;
+        const isTsFresh = pktTs !== null && Math.abs(nowSec - pktTs) <= 60;
+
         this.lastState = d;
-        // Only live (non-retained) state updates prove the hub is currently online.
-        // A retained state delivered on subscribe must NEVER override status='offline'.
-        if (!isRetained) {
+        this.lastStateUptimeSec = pktUptime;
+        this.lastStateRaw = text;
+
+        // Non-retained packets are always live.
+        // Brokers that forward retained=true on live updates (e.g. retain-as-published)
+        // are also treated as live if uptime/payload advances or if status is not 'offline' and ts is fresh.
+        // A stale retained state delivered on subscribe still NEVER overrides status='offline'.
+        const isFreshLiveState =
+          !isRetained ||
+          isUptimeAdvancing ||
+          isPayloadChanged ||
+          (this.hubStatus !== 'offline' && isTsFresh);
+
+        if (isFreshLiveState) {
           this.lastUpdateMs = Date.now();
           this.hubStatus = 'online';
         }
-        const hubIsOnline = !isRetained || this.hubStatus === 'online';
+        const hubIsOnline = isFreshLiveState || this.hubStatus === 'online';
         if (typeof d.fwVersion === 'string') this.fwVersion = d.fwVersion;
         if (typeof d.imageKey === 'string') this.hubImageKey = d.imageKey;
         if (typeof d.allowMosfet === 'boolean') this.allowMosfet = d.allowMosfet;
@@ -504,7 +565,7 @@ class MqttCloudService {
         esp32WifiService.totalPower = Number(d.totalPower || 0);
         esp32WifiService.totalCapacityAh = Number(d.totalCapacityAh || 0);
         esp32WifiService.remainingCapacityAh = Number(d.remainingCapacityAh || 0);
-        if (!isRetained) {
+        if (isFreshLiveState) {
           esp32WifiService.status.lastFetchTime = new Date().toLocaleTimeString(
             langManager.lang === 'uk' ? 'uk-UA' : 'en-GB'
           );
@@ -523,8 +584,8 @@ class MqttCloudService {
 
         this.applyNodesFromState(d, hubIsOnline);
         esp32WifiService.notifyExternal();
-      } catch {
-        // ignore malformed json
+      } catch (err: any) {
+        this.lastParseError = err?.message || 'Invalid JSON in /state';
       }
       this.notify();
     }
