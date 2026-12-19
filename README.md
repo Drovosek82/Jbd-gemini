@@ -1,6 +1,12 @@
-# JBD Smart BMS Monitor (ESP32-S3 / ESP32-C3)
+# JBD Smart BMS Monitor
 
-Веб-додаток для моніторингу та налаштування JBD Smart BMS через Bluetooth (BLE), керування розподіленою мережею до 10 батарей через ESP-NOW Mesh, прошивки плат ESP32-S3/C3 по USB і Wi-Fi (OTA) та віддаленого моніторингу через **MQTT Cloud (EMQX Cloud)**.
+Веб-додаток для моніторингу й налаштування JBD Smart BMS через Bluetooth (BLE), керування до 10 батарей через ESP-NOW Mesh, прошивки ESP32-S3/C3 по USB або OTA та віддаленого моніторингу через **MQTT Cloud (EMQX Cloud)**.
+
+## Веб-додаток
+
+**Відкрити: [JBD BMS Bluetooth Monitor](https://jbd-bms-bluetooth-monitor.ai.studio)**
+
+Додаток працює у браузері та підтримує BLE-підключення, Wi-Fi-підключення до плат ESP32, хмарний перегляд через MQTT, прошивку USB і оновлення прошивки OTA.
 
 ## Віддалений моніторинг через MQTT (замість ESPTunnel)
 
