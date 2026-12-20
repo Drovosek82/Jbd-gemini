@@ -11,6 +11,8 @@ Role markers supported (nestable):
 
 import argparse
 import gzip
+import json
+import os
 import re
 from pathlib import Path
 
@@ -80,15 +82,32 @@ def strip_roles(html: str, target_role: str) -> str:
     return result
 
 
-def resolve_language(html: str, lang: str) -> str:
+def sanitize_app_url(raw: str) -> str:
+    s = (raw or "").strip()
+    while s.endswith("/"):
+        s = s[:-1]
+    if not s:
+        return ""
+    if not re.match(r"^https?://", s, flags=re.IGNORECASE):
+        raise ValueError(f"APP_URL must start with http:// or https://, got: {s!r}")
+    if re.search(r"\s", s):
+        raise ValueError(f"APP_URL must not contain whitespace: {s!r}")
+    return s
+
+
+def resolve_language(html: str, lang: str, app_url: str = "") -> str:
     idx = 0 if lang == "uk" else 1
     out = TOKEN_RE.sub(lambda m: m.group(idx + 1), html)
     out = out.replace("__LANG__", lang)
+    safe_app_url_js = json.dumps(app_url)[1:-1]
+    out = out.replace("__APP_URL__", safe_app_url_js)
     leftover = re.search(r"\{\{[\s\S]*?\|\|[\s\S]*?\}\}", out)
     if leftover:
         raise ValueError(f"Unresolved i18n token found: {leftover.group(0)[:80]}")
     if "__LANG__" in out:
         raise ValueError("Unresolved __LANG__ placeholder found")
+    if "__APP_URL__" in out:
+        raise ValueError("Unresolved __APP_URL__ placeholder found")
     return out
 
 
@@ -179,11 +198,17 @@ def main() -> None:
         default="uk",
         help="Target firmware UI language (uk or en)",
     )
+    parser.add_argument(
+        "--app-url",
+        default=os.environ.get("APP_URL", ""),
+        help="Optional web app URL baked into Hub page for the Open App with MQTT settings link",
+    )
     args = parser.parse_args()
 
+    app_url = sanitize_app_url(args.app_url)
     raw_html = SRC_HTML.read_text(encoding="utf-8")
     role_html = strip_roles(raw_html, args.role)
-    resolved_html = resolve_language(role_html, args.lang)
+    resolved_html = resolve_language(role_html, args.lang, app_url=app_url)
     minified_html = minify_html(resolved_html)
 
     if args.lang == "en":

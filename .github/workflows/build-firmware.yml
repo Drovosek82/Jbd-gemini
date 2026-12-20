@@ -125,7 +125,7 @@ jobs:
 
       - name: Generate HTML (${{ matrix.role }}, ${{ matrix.lang }}) & Compile ${{ matrix.name }}
         run: |
-          python3 firmware/generate_html.py --role "${{ matrix.role }}" --lang "${{ matrix.lang }}"
+          python3 firmware/generate_html.py --role "${{ matrix.role }}" --lang "${{ matrix.lang }}" --app-url "${{ vars.APP_URL }}"
 
           mkdir -p build_output
           cp firmware/main.cpp firmware/firmware.ino

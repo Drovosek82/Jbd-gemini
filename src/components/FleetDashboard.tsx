@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { esp32WifiService, MeshNodeInfo, getNodeWebUrl } from '../lib/esp32WifiService';
 import { bleManager } from '../lib/bleManager';
+import { getMissingMqttFieldsMessage, mqttCloudService } from '../lib/mqttCloudService';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { appSettings } from '../lib/appSettings';
 import { langManager, translations } from '../lib/i18n';
@@ -35,7 +36,10 @@ import {
 interface FleetDashboardProps {
   onSelectBms: (deviceName: string) => void;
   onOpenConnectModal?: () => void;
-  onOpenConnectWithTab?: (tab: 'ble' | 'wifi' | 'cloud' | 'demo') => void;
+  onOpenConnectWithTab?: (
+    tab: 'ble' | 'wifi' | 'cloud' | 'demo',
+    opts?: { notice?: string; highlightMissing?: boolean; isHashPrefill?: boolean }
+  ) => void;
   onOpenFirmwareUpdates?: () => void;
   onOpenAlerts?: () => void;
 }
@@ -126,9 +130,12 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   const displayRemainingAh = hasLastKnown ? lastKnownRef.current!.totalRemainingAh : totalRemainingAh;
   const displayCapacityAh = hasLastKnown ? lastKnownRef.current!.totalCapacityAh : totalCapacityAh;
 
-  const openConnect = (tab?: 'ble' | 'wifi' | 'cloud' | 'demo') => {
+  const openConnect = (
+    tab?: 'ble' | 'wifi' | 'cloud' | 'demo',
+    opts?: { notice?: string; highlightMissing?: boolean; isHashPrefill?: boolean }
+  ) => {
     if (tab && onOpenConnectWithTab) {
-      onOpenConnectWithTab(tab);
+      onOpenConnectWithTab(tab, opts);
     } else if (onOpenConnectModal) {
       onOpenConnectModal();
     }
@@ -551,7 +558,14 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => openConnect('cloud')}
+            onClick={() => {
+              const missing = getMissingMqttFieldsMessage(mqttCloudService.config, uk);
+              if (missing) {
+                openConnect('cloud', { notice: missing.message, highlightMissing: true });
+              } else {
+                openConnect('cloud');
+              }
+            }}
             className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer shrink-0"
           >
             {uk ? 'Перевірити з’єднання' : 'Check connection'}

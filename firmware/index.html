@@ -153,6 +153,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .field label{display:block;font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px;margin-bottom:5px}
 .field input,.field select{width:100%;background:var(--sur2);border:1px solid var(--brd);color:var(--txt);font-family:inherit;font-size:12px;padding:8px 10px;border-radius:8px;outline:none}
 .field input:focus,.field select:focus{border-color:var(--ac)}
+.field input.invalid{border-color:var(--err);box-shadow:0 0 0 2px rgba(248,113,113,.22)}
+.ferr{font-size:10px;color:var(--err);margin-top:3px;display:none}
 .frow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .fpin{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
 @media(max-width:480px){.frow{grid-template-columns:1fr}}
@@ -879,7 +881,8 @@ function gNav(id, el) {
     <div class="frow">
       <div class="field">
         <label>{{Host брокера (EMQX Cloud)||Broker Host (EMQX Cloud)}}</label>
-        <input id="mHost" type="text" placeholder="your-broker.example.com">
+        <input id="mHost" type="text" placeholder="your-broker.example.com" oninput="updateOpenAppMqttLink()">
+        <div class="ferr" id="mHostErr"></div>
       </div>
       <div class="field">
         <label>{{Порт TLS||TLS Port}}</label>
@@ -898,7 +901,13 @@ function gNav(id, el) {
     </div>
     <div class="field">
       <label>{{Префікс теми (за замовчуванням jbd/hub1)||Topic prefix (default jbd/hub1)}}</label>
-      <input id="mPrefix" type="text" placeholder="jbd/hub1">
+      <input id="mPrefix" type="text" placeholder="jbd/hub1" oninput="updateOpenAppMqttLink()">
+      <div class="ferr" id="mPrefixErr"></div>
+    </div>
+    <div class="field">
+      <label>{{Адреса веб-додатка (APP_URL)||Web App URL (APP_URL)}}</label>
+      <input id="mAppUrl" type="url" placeholder="https://your-app.example.com" oninput="updateOpenAppMqttLink()">
+      <div class="ferr" id="mAppUrlErr"></div>
     </div>
     <div class="frow" style="margin-top:6px">
       <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mAllowMosfet"> {{Дозволити віддалене керування MOSFET||Allow remote MOSFET control}}</label>
@@ -908,9 +917,11 @@ function gNav(id, el) {
       <label style="font-size:11px;display:flex;align-items:center;gap:6px;color:var(--warn)"><input type="checkbox" id="mAllowEeprom"> {{Дозволити віддалений запис в EEPROM BMS||Allow remote BMS EEPROM write}}</label>
     </div>
     <div class="hint" style="margin-top:6px">{{TLS-перевірка сертифіката (ISRG Root X1 + DigiCert Global Root G2) увімкнена завжди. Усі дозволи віддаленого керування за замовчуванням вимкнені.||TLS certificate verification (ISRG Root X1 + DigiCert Global Root G2) is always enforced. All remote control permissions are off by default.}}</div>
+    <div class="hint" style="margin-top:4px">{{Посилання нижче передає у додаток лише host, wsPort (8084) і префікс — БЕЗ логіна й пароля.||The link below passes only host, wsPort (8084), and prefix to the app — NO login or password.}}</div>
     <hr class="hr">
     <div class="btns">
       <button class="bac2" onclick="saveCloudConfig()">💾 {{Зберегти хмару і мережу||Save Cloud &amp; Mesh}}</button>
+      <a id="mOpenAppLink" href="#" target="_blank" rel="noopener noreferrer" onclick="return handleOpenAppMqttLink(event)" style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;border:1px solid var(--ac);color:var(--ac);font-size:11px;padding:8px 13px;border-radius:8px;cursor:pointer">↗ {{Відкрити додаток із цими налаштуваннями||Open app with these settings}}</a>
       <button onclick="loadCloudConfig()">⟳ {{Оновити||Refresh}}</button>
     </div>
   </div>
@@ -1720,6 +1731,10 @@ function loadCloudConfig() {
         passEl.placeholder = d.hasPass ? '{{Збережено (залиште порожнім, щоб не змінювати)||Saved (leave blank to keep unchanged)}}' : '{{Введіть пароль MQTT||Enter MQTT password}}';
       }
       if (document.getElementById('mPrefix')) document.getElementById('mPrefix').value = d.mqttPrefix || '';
+      if (document.getElementById('mAppUrl')) {
+        const appVal = (d.appUrl && d.appUrl.trim()) ? d.appUrl.trim() : BUILD_APP_URL;
+        document.getElementById('mAppUrl').value = appVal || '';
+      }
       if (document.getElementById('mAllowMosfet')) document.getElementById('mAllowMosfet').checked = !!d.allowMosfet;
       if (document.getElementById('mAllowOta')) document.getElementById('mAllowOta').checked = !!d.allowOta;
       if (document.getElementById('mAllowEeprom')) document.getElementById('mAllowEeprom').checked = !!d.allowEeprom;
@@ -1740,15 +1755,122 @@ function loadCloudConfig() {
           eh.textContent = '';
         }
       }
+      if (typeof updateOpenAppMqttLink === 'function') updateOpenAppMqttLink();
       /*/ROLE:hub*/
     })
     .catch(() => {})
     .finally(() => {
       /*ROLE:hub*/
       if (typeof applyMqttHashAutofill === 'function') applyMqttHashAutofill();
+      if (typeof updateOpenAppMqttLink === 'function') updateOpenAppMqttLink();
       /*/ROLE:hub*/
     });
 }
+
+/*ROLE:hub*/
+const BUILD_APP_URL = "__APP_URL__";
+
+function encodeBase64Utf8(str) {
+  if (typeof TextEncoder !== 'undefined') {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+  return btoa(unescape(encodeURIComponent(str)));
+}
+
+function validateHubMqttFields(requireNonEmpty) {
+  const hEl = document.getElementById('mHost');
+  const pEl = document.getElementById('mPrefix');
+  const hErr = document.getElementById('mHostErr');
+  const pErr = document.getElementById('mPrefixErr');
+  const host = hEl ? hEl.value.trim() : '';
+  const prefix = pEl ? pEl.value.trim() : '';
+  let firstErr = '';
+
+  let hostMsg = '';
+  if (!host && requireNonEmpty) {
+    hostMsg = '{{Не вказано host брокера (потрібно ввести один раз)||Broker host is not specified (needs to be entered once)}}';
+  } else if (host && (/:\/\//i.test(host) || host.indexOf('/') >= 0 || host.indexOf('\\') >= 0 || /\s/.test(host))) {
+    hostMsg = '{{Вкажіть host без протоколу (https://, wss://) і слешів (/)||Enter host without protocol (https://, wss://) or slashes (/)}}';
+  }
+  if (hEl) hEl.classList.toggle('invalid', !!hostMsg);
+  if (hErr) { hErr.textContent = hostMsg; hErr.style.display = hostMsg ? 'block' : 'none'; }
+  if (hostMsg && !firstErr) firstErr = hostMsg;
+
+  let prefixMsg = '';
+  if (!prefix && requireNonEmpty) {
+    prefixMsg = '{{Не вказано префікс теми||Topic prefix is not specified}}';
+  } else if (prefix && (prefix.indexOf('#') >= 0 || prefix.indexOf('+') >= 0 || /\s/.test(prefix))) {
+    prefixMsg = '{{Префікс теми не повинен містити # або +||Topic prefix must not contain # or +}}';
+  }
+  if (pEl) pEl.classList.toggle('invalid', !!prefixMsg);
+  if (pErr) { pErr.textContent = prefixMsg; pErr.style.display = prefixMsg ? 'block' : 'none'; }
+  if (prefixMsg && !firstErr) firstErr = prefixMsg;
+
+  return firstErr;
+}
+
+function getHubAppBaseUrl() {
+  const el = document.getElementById('mAppUrl');
+  let u = el ? el.value.trim() : '';
+  if (!u && BUILD_APP_URL) u = BUILD_APP_URL.trim();
+  while (u.endsWith('/')) u = u.slice(0, -1);
+  if (u && !/^https?:\/\//i.test(u)) return '';
+  return u;
+}
+
+function updateOpenAppMqttLink() {
+  validateHubMqttFields(false);
+  const link = document.getElementById('mOpenAppLink');
+  if (!link) return;
+  const appUrl = getHubAppBaseUrl();
+  const hEl = document.getElementById('mHost');
+  const pEl = document.getElementById('mPrefix');
+  const host = hEl ? hEl.value.trim() : '';
+  const prefix = pEl ? pEl.value.trim() : '';
+  const aEl = document.getElementById('mAppUrl');
+  const aErr = document.getElementById('mAppUrlErr');
+  if (aEl && aEl.value.trim() && !/^https?:\/\//i.test(aEl.value.trim())) {
+    aEl.classList.add('invalid');
+    if (aErr) { aErr.textContent = '{{Адреса додатка повинна починатися з http:// або https://||App URL must start with http:// or https://}}'; aErr.style.display = 'block'; }
+  } else {
+    if (aEl) aEl.classList.remove('invalid');
+    if (aErr) { aErr.textContent = ''; aErr.style.display = 'none'; }
+  }
+  if (!appUrl || !host || !prefix || validateHubMqttFields(true)) {
+    link.href = '#';
+    return;
+  }
+  const cleanPrefix = prefix.replace(/\/+$/, '');
+  const payload = JSON.stringify({ host: host, wsPort: 8084, prefix: cleanPrefix });
+  const encoded = encodeURIComponent(encodeBase64Utf8(payload));
+  link.href = appUrl + '/#mqtt=' + encoded;
+}
+
+function handleOpenAppMqttLink(ev) {
+  const err = validateHubMqttFields(true);
+  if (err) {
+    if (ev) ev.preventDefault();
+    toast(err, 'er');
+    return false;
+  }
+  const aEl = document.getElementById('mAppUrl');
+  const aErr = document.getElementById('mAppUrlErr');
+  const appUrl = getHubAppBaseUrl();
+  if (!appUrl) {
+    if (ev) ev.preventDefault();
+    const msg = '{{Вкажіть адресу веб-додатка (APP_URL), наприклад https://...||Enter the web app URL (APP_URL), e.g. https://...}}';
+    if (aEl) { aEl.classList.add('invalid'); aEl.focus(); }
+    if (aErr) { aErr.textContent = msg; aErr.style.display = 'block'; }
+    toast(msg, 'er');
+    return false;
+  }
+  updateOpenAppMqttLink();
+  return true;
+}
+/*/ROLE:hub*/
 
 function saveCloudConfig() {
   const payload = {
@@ -1771,11 +1893,25 @@ function saveCloudConfig() {
   if (nnEl) payload.nodeName = nnEl.value.trim();
   /*/ROLE:hub,node*/
   /*ROLE:hub*/
-  if (document.getElementById('mEnabled')) payload.mqttEnabled = document.getElementById('mEnabled').checked;
+  const enChecked = !!(document.getElementById('mEnabled') && document.getElementById('mEnabled').checked);
+  const mqttErr = validateHubMqttFields(enChecked);
+  if (mqttErr) {
+    toast(mqttErr, 'er');
+    return;
+  }
+  if (document.getElementById('mEnabled')) payload.mqttEnabled = enChecked;
   if (document.getElementById('mHost')) payload.mqttHost = document.getElementById('mHost').value.trim();
   if (document.getElementById('mPort')) payload.mqttPort = parseInt(document.getElementById('mPort').value || '8883', 10);
   if (document.getElementById('mUser')) payload.mqttUser = document.getElementById('mUser').value.trim();
   if (document.getElementById('mPrefix')) payload.mqttPrefix = document.getElementById('mPrefix').value.trim();
+  if (document.getElementById('mAppUrl')) {
+    const rawAppUrl = document.getElementById('mAppUrl').value.trim();
+    if (rawAppUrl && !/^https?:\/\//i.test(rawAppUrl)) {
+      toast('{{Адреса додатка повинна починатися з http:// або https://||App URL must start with http:// or https://}}', 'er');
+      return;
+    }
+    payload.appUrl = rawAppUrl;
+  }
   if (document.getElementById('mAllowMosfet')) payload.allowMosfet = document.getElementById('mAllowMosfet').checked;
   if (document.getElementById('mAllowOta')) payload.allowOta = document.getElementById('mAllowOta').checked;
   if (document.getElementById('mAllowEeprom')) payload.allowEeprom = document.getElementById('mAllowEeprom').checked;

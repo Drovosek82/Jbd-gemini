@@ -19,9 +19,12 @@ import {
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
   buildMqttWssUrl,
+  getMissingMqttFieldsMessage,
   mqttCloudService,
   sanitizeMqttHost,
   sanitizeMqttPrefix,
+  validateMqttHostInput,
+  validateMqttPrefixInput,
   validateMqttWsPort,
 } from '../lib/mqttCloudService';
 import {
@@ -80,6 +83,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   // Pre-flash WSS test state
   const [wssTest, setWssTest] = useState<'idle' | 'checking' | 'ok' | 'offline' | 'fail'>('idle');
   const [wssTestDetail, setWssTestDetail] = useState('');
+  const [wssHighlightMissing, setWssHighlightMissing] = useState(false);
 
   // Provisioning state (USB Web Serial first, BLE fallback)
   const [provTransport, setProvTransport] = useState<'none' | 'usb' | 'ble'>('none');
@@ -151,18 +155,44 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   }
 
   const handleTestWss = async () => {
+    const missing = getMissingMqttFieldsMessage(
+      { host: mqttHost, prefix: mqttPrefix, username: mqttReadUser },
+      uk
+    );
+    if (missing) {
+      setWssHighlightMissing(true);
+      setWssTest('fail');
+      setWssTestDetail(missing.message);
+      return;
+    }
+    const hostErr = validateMqttHostInput(mqttHost, uk);
+    if (hostErr) {
+      setWssHighlightMissing(true);
+      setWssTest('fail');
+      setWssTestDetail(hostErr);
+      return;
+    }
+    const prefixErr = validateMqttPrefixInput(mqttPrefix, uk);
+    if (prefixErr) {
+      setWssHighlightMissing(true);
+      setWssTest('fail');
+      setWssTestDetail(prefixErr);
+      return;
+    }
     const cleanHost = sanitizeMqttHost(mqttHost);
     const cleanPrefix = sanitizeMqttPrefix(mqttPrefix);
     const rawPortNum = Number(mqttWsPort);
     const portToUse = mqttWsPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : rawPortNum;
     const wsErr = validateMqttWsPort(portToUse, uk);
     if (wsErr) {
+      setWssHighlightMissing(true);
       setWssTest('fail');
       setWssTestDetail(wsErr);
       return;
     }
     const portNum = Math.min(65535, Math.max(1, Math.floor(portToUse)));
 
+    setWssHighlightMissing(false);
     setWssTest('checking');
     setWssTestDetail('');
     const res = await mqttCloudService.testConnection({
@@ -183,9 +213,15 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     }
   };
 
+  const mqttHostFmtErr = mqttHost.trim() ? validateMqttHostInput(mqttHost, uk) : null;
+  const mqttPrefixFmtErr = mqttPrefix.trim() ? validateMqttPrefixInput(mqttPrefix, uk) : null;
   const canProvision =
     wifiSsid.trim().length > 0 &&
-    (mode === 'local' || (sanitizeMqttHost(mqttHost).length > 0 && sanitizeMqttPrefix(mqttPrefix).length > 0));
+    (mode === 'local' ||
+      (sanitizeMqttHost(mqttHost).length > 0 &&
+        !mqttHostFmtErr &&
+        sanitizeMqttPrefix(mqttPrefix).length > 0 &&
+        !mqttPrefixFmtErr));
 
   const buildProvisionPayload = (): ProvisionPayload => ({
     cmd: 'provision',
@@ -595,9 +631,15 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 <input
                   type="text"
                   value={mqttHost}
+                  aria-invalid={Boolean(mqttHostFmtErr) || (wssHighlightMissing && !mqttHost.trim()) || undefined}
                   onChange={(e) => setMqttHost(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${
+                    mqttHostFmtErr || (wssHighlightMissing && !mqttHost.trim())
+                      ? 'border-rose-500 ring-2 ring-rose-500/25 focus:border-rose-500'
+                      : inputClass
+                  }`}
                 />
+                {mqttHostFmtErr && <p className="text-[11px] text-rose-500 font-medium mt-1">{mqttHostFmtErr}</p>}
               </div>
               <div>
                 <label className="block text-xs font-semibold opacity-80 mb-1">TLS Port</label>
@@ -684,8 +726,13 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 <input
                   type="text"
                   value={mqttReadUser}
+                  aria-invalid={(wssHighlightMissing && !mqttReadUser.trim()) || undefined}
                   onChange={(e) => setMqttReadUser(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${
+                    wssHighlightMissing && !mqttReadUser.trim()
+                      ? 'border-rose-500 ring-2 ring-rose-500/25 focus:border-rose-500'
+                      : inputClass
+                  }`}
                 />
               </div>
               <div>
@@ -707,9 +754,15 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 <input
                   type="text"
                   value={mqttPrefix}
+                  aria-invalid={Boolean(mqttPrefixFmtErr) || (wssHighlightMissing && !mqttPrefix.trim()) || undefined}
                   onChange={(e) => setMqttPrefix(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
+                  className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${
+                    mqttPrefixFmtErr || (wssHighlightMissing && !mqttPrefix.trim())
+                      ? 'border-rose-500 ring-2 ring-rose-500/25 focus:border-rose-500'
+                      : inputClass
+                  }`}
                 />
+                {mqttPrefixFmtErr && <p className="text-[11px] text-rose-500 font-medium mt-1">{mqttPrefixFmtErr}</p>}
               </div>
             </div>
 
@@ -717,7 +770,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               <button
                 type="button"
                 onClick={handleTestWss}
-                disabled={wssTest === 'checking' || !sanitizeMqttHost(mqttHost)}
+                disabled={wssTest === 'checking'}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${wssTest === 'checking' ? 'animate-spin' : ''}`} />

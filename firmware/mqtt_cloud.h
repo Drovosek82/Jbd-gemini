@@ -6,6 +6,9 @@
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
 
 // ─── Default EMQX Cloud Settings (used when NVS is empty) ──
+#ifndef DEFAULT_APP_URL
+#define DEFAULT_APP_URL ""
+#endif
 static const char* DEFAULT_MQTT_HOST   = "";
 static const uint16_t DEFAULT_MQTT_PORT = 8883;
 static const char* DEFAULT_MQTT_USER   = "";
@@ -19,6 +22,7 @@ inline uint16_t mqttPort = DEFAULT_MQTT_PORT;
 inline String mqttUser = DEFAULT_MQTT_USER;
 inline String mqttPass = "";
 inline String mqttPrefix = DEFAULT_MQTT_PREFIX;
+inline String mqttAppUrl = DEFAULT_APP_URL;
 inline bool mqttAllowMosfet = false;
 inline bool mqttAllowOta = false;
 inline bool mqttAllowEeprom = false;
@@ -47,6 +51,7 @@ inline void loadMqttConfig() {
   mqttUser        = p.getString("user", DEFAULT_MQTT_USER);
   mqttPass        = p.getString("pass", "");
   mqttPrefix      = p.getString("prefix", DEFAULT_MQTT_PREFIX);
+  mqttAppUrl      = p.getString("app_url", DEFAULT_APP_URL);
   mqttAllowMosfet = p.getBool("allow_mos", false);
   mqttAllowOta    = p.getBool("allow_ota", false);
   mqttAllowEeprom = p.getBool("allow_eep", false);
@@ -55,10 +60,13 @@ inline void loadMqttConfig() {
   mqttHost.trim();
   mqttUser.trim();
   mqttPrefix.trim();
+  mqttAppUrl.trim();
   while (mqttPrefix.endsWith("/")) mqttPrefix.remove(mqttPrefix.length() - 1);
+  while (mqttAppUrl.endsWith("/")) mqttAppUrl.remove(mqttAppUrl.length() - 1);
   if (mqttHost.length() == 0) mqttHost = DEFAULT_MQTT_HOST;
   if (mqttUser.length() == 0) mqttUser = DEFAULT_MQTT_USER;
   if (mqttPrefix.length() == 0) mqttPrefix = defaultMqttPrefix();
+  if (mqttAppUrl.length() == 0) mqttAppUrl = DEFAULT_APP_URL;
   if (mqttPort == 0) mqttPort = DEFAULT_MQTT_PORT;
 }
 
@@ -72,7 +80,9 @@ inline bool saveMqttConfig(
   const String& prefix,
   bool allowMosfet,
   bool allowOta,
-  bool allowEeprom = false
+  bool allowEeprom = false,
+  bool updateAppUrl = false,
+  const String& appUrl = ""
 ) {
   String cleanHost = host;
   cleanHost.trim();
@@ -81,6 +91,9 @@ inline bool saveMqttConfig(
   while (cleanPrefix.endsWith("/")) cleanPrefix.remove(cleanPrefix.length() - 1);
   if (cleanPrefix.length() == 0) cleanPrefix = defaultMqttPrefix();
   if (port == 0) port = 8883;
+  String cleanAppUrl = appUrl;
+  cleanAppUrl.trim();
+  while (cleanAppUrl.endsWith("/")) cleanAppUrl.remove(cleanAppUrl.length() - 1);
 
   Preferences p;
   p.begin("mqtt_cfg", false);
@@ -95,6 +108,9 @@ inline bool saveMqttConfig(
   p.putBool("allow_mos", allowMosfet);
   p.putBool("allow_ota", allowOta);
   p.putBool("allow_eep", allowEeprom);
+  if (updateAppUrl) {
+    p.putString("app_url", cleanAppUrl);
+  }
   p.end();
 
   mqttEnabled     = enabled;
@@ -106,6 +122,7 @@ inline bool saveMqttConfig(
   mqttAllowMosfet = allowMosfet;
   mqttAllowOta    = allowOta;
   mqttAllowEeprom = allowEeprom;
+  if (updateAppUrl) mqttAppUrl = cleanAppUrl;
   return true;
 }
 
@@ -1370,6 +1387,7 @@ inline uint16_t mqttPort = 8883;
 inline String mqttUser = "";
 inline String mqttPass = "";
 inline String mqttPrefix = "";
+inline String mqttAppUrl = "";
 inline bool mqttAllowMosfet = false;
 inline bool mqttAllowOta = false;
 inline bool mqttAllowEeprom = false;

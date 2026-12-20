@@ -713,6 +713,7 @@ inline void handleApiCloud() {
     doc["mqttUser"] = mqttUser;
     doc["hasPass"] = (mqttPass.length() > 0);
     doc["mqttPrefix"] = mqttPrefix;
+    doc["appUrl"] = mqttAppUrl;
     doc["allowMosfet"] = mqttAllowMosfet;
     doc["allowOta"] = mqttAllowOta;
     doc["allowEeprom"] = mqttAllowEeprom;
@@ -779,8 +780,8 @@ inline void handleApiCloud() {
 
   bool touchesMqtt = doc.containsKey("mqttEnabled") || doc.containsKey("mqttHost") || doc.containsKey("mqttPort") ||
                      doc.containsKey("mqttUser") || doc.containsKey("mqttPass") || doc.containsKey("clearPass") ||
-                     doc.containsKey("mqttPrefix") || doc.containsKey("allowMosfet") || doc.containsKey("allowOta") ||
-                     doc.containsKey("allowEeprom");
+                     doc.containsKey("mqttPrefix") || doc.containsKey("appUrl") || doc.containsKey("allowMosfet") ||
+                     doc.containsKey("allowOta") || doc.containsKey("allowEeprom");
 
   if (touchesMqtt) {
 #if !defined(FW_ROLE_HUB) || defined(BOARD_C3)
@@ -801,8 +802,16 @@ inline void handleApiCloud() {
     bool allowMos    = doc.containsKey("allowMosfet") ? doc["allowMosfet"].as<bool>() : mqttAllowMosfet;
     bool allowOta    = doc.containsKey("allowOta") ? doc["allowOta"].as<bool>() : mqttAllowOta;
     bool allowEep    = doc.containsKey("allowEeprom") ? doc["allowEeprom"].as<bool>() : mqttAllowEeprom;
+    bool updateAppUrl = doc.containsKey("appUrl");
+    String appUrl    = updateAppUrl ? doc["appUrl"].as<String>() : mqttAppUrl;
+    appUrl.trim();
+    while (appUrl.endsWith("/")) appUrl.remove(appUrl.length() - 1);
+    if (updateAppUrl && appUrl.length() > 0 && !appUrl.startsWith("http://") && !appUrl.startsWith("https://")) {
+      appUrl = "";
+      updateAppUrl = false;
+    }
 
-    saveMqttConfig(en, host, port, user, pass, updatePass, prefix, allowMos, allowOta, allowEep);
+    saveMqttConfig(en, host, port, user, pass, updatePass, prefix, allowMos, allowOta, allowEep, updateAppUrl, appUrl);
     if (!restartRequired) {
       resetMqttConnection();
     }

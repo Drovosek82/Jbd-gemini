@@ -10,8 +10,12 @@ import {
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
   buildMqttWssUrl,
+  getMissingMqttFieldsMessage,
   mqttCloudService,
   sanitizeMqttHost,
+  sanitizeMqttPrefix,
+  validateMqttHostInput,
+  validateMqttPrefixInput,
   validateMqttWsPort,
 } from '../lib/mqttCloudService';
 import {
@@ -33,16 +37,25 @@ interface BleConnectModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialTab?: 'ble' | 'wifi' | 'cloud' | 'demo';
+  initialNotice?: string | null;
+  initialHighlightMissing?: boolean;
+  isHashPrefill?: boolean;
 }
 
 export const BleConnectModal: React.FC<BleConnectModalProps> = ({
   isOpen,
   onClose,
   initialTab = 'ble',
+  initialNotice = null,
+  initialHighlightMissing = false,
+  isHashPrefill = false,
 }) => {
   const [activeTab, setActiveTab] = useState<'ble' | 'wifi' | 'cloud' | 'demo'>(initialTab);
   const [isConnecting, setIsConnecting] = useState(false);
   const [errorInfo, setErrorInfo] = useState<{ domain: ErrorDomain; raw: string; retry: () => void } | null>(null);
+  const [mqttValidationMsg, setMqttValidationMsg] = useState<string | null>(null);
+  const [highlightMissing, setHighlightMissing] = useState(false);
+  const [prefillBanner, setPrefillBanner] = useState<string | null>(null);
 
   // Wi-Fi Local State
   const [customIp, setCustomIp] = useState(esp32WifiService.status.activeIp || '192.168.4.1');
@@ -62,8 +75,26 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
     if (isOpen) {
       setActiveTab(initialTab);
       setErrorInfo(null);
+      setMqttHost(mqttCloudService.config.host || DEFAULT_MQTT_HOST);
+      setMqttPort(String(mqttCloudService.config.wsPort || DEFAULT_MQTT_WS_PORT));
+      setMqttUser(mqttCloudService.config.username || DEFAULT_MQTT_READONLY_USER);
+      setMqttPass(mqttCloudService.config.password);
+      setMqttPrefix(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
+      if (isHashPrefill && initialNotice) {
+        setPrefillBanner(initialNotice);
+        setMqttValidationMsg(null);
+        setHighlightMissing(false);
+      } else if (initialHighlightMissing && initialNotice) {
+        setMqttValidationMsg(initialNotice);
+        setHighlightMissing(true);
+        setPrefillBanner(null);
+      } else {
+        setMqttValidationMsg(initialNotice);
+        setHighlightMissing(false);
+        setPrefillBanner(null);
+      }
     }
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, initialNotice, initialHighlightMissing, isHashPrefill]);
 
   useEffect(() => {
     const unsubWifi = esp32WifiService.subscribe(() => {
@@ -128,32 +159,49 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
   const handleConnectMqtt = async () => {
     const rawPortNum = Number(mqttPort);
     const portToUse = mqttPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : rawPortNum;
-    if (!sanitizeMqttHost(mqttHost) || !mqttPrefix.trim()) {
-      setErrorInfo({
-        domain: 'mqtt',
-        raw: t.cloudValidationError,
-        retry: handleConnectMqtt,
-      });
+    const missing = getMissingMqttFieldsMessage(
+      { host: mqttHost, prefix: mqttPrefix, username: mqttUser },
+      uk
+    );
+    if (missing) {
+      setErrorInfo(null);
+      setHighlightMissing(true);
+      setMqttValidationMsg(missing.message);
+      return;
+    }
+    const hostErr = validateMqttHostInput(mqttHost, uk);
+    if (hostErr) {
+      setErrorInfo(null);
+      setHighlightMissing(true);
+      setMqttValidationMsg(hostErr);
+      return;
+    }
+    const prefixErr = validateMqttPrefixInput(mqttPrefix, uk);
+    if (prefixErr) {
+      setErrorInfo(null);
+      setHighlightMissing(true);
+      setMqttValidationMsg(prefixErr);
       return;
     }
     const wsPortErr = validateMqttWsPort(portToUse, uk);
     if (wsPortErr) {
-      setErrorInfo({
-        domain: 'mqtt',
-        raw: wsPortErr,
-        retry: handleConnectMqtt,
-      });
+      setErrorInfo(null);
+      setHighlightMissing(true);
+      setMqttValidationMsg(wsPortErr);
       return;
     }
     setIsConnecting(true);
     setErrorInfo(null);
+    setMqttValidationMsg(null);
+    setHighlightMissing(false);
+    mqttCloudService.clearHashPrefillNotice();
     try {
       mqttCloudService.connect({
-        host: mqttHost.trim(),
+        host: sanitizeMqttHost(mqttHost),
         wsPort: Math.floor(portToUse),
         username: mqttUser.trim(),
         password: mqttPass,
-        prefix: mqttPrefix.trim(),
+        prefix: sanitizeMqttPrefix(mqttPrefix),
       });
       onClose();
     } catch (e: any) {
@@ -420,7 +468,18 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
         )}
 
         {/* TAB 3: MQTT Cloud (WSS) */}
-        {activeTab === 'cloud' && (
+        {activeTab === 'cloud' && (() => {
+          const liveHostErr = mqttHost.trim() ? validateMqttHostInput(mqttHost, uk) : null;
+          const livePrefixErr = mqttPrefix.trim() ? validateMqttPrefixInput(mqttPrefix, uk) : null;
+          const hostInvalid = Boolean(liveHostErr) || (highlightMissing && !mqttHost.trim());
+          const prefixInvalid = Boolean(livePrefixErr) || (highlightMissing && !mqttPrefix.trim());
+          const userInvalid = highlightMissing && !mqttUser.trim();
+          const portToUse = mqttPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : Number(mqttPort);
+          const wsErr = validateMqttWsPort(portToUse, uk);
+          const cleanHost = !liveHostErr ? sanitizeMqttHost(mqttHost) : '';
+          const invalidBorder = { borderColor: '#f43f5e', boxShadow: '0 0 0 2px rgba(244,63,94,0.22)' };
+          const prefillRing = { borderColor: '#06b6d4', boxShadow: '0 0 0 2px rgba(6,182,212,0.20)' };
+          return (
           <div className="space-y-4">
             <div className="jbd-card-alt rounded-2xl p-4 space-y-3">
               <div className="flex items-center space-x-2 text-cyan-600 dark:text-cyan-400 text-sm font-semibold">
@@ -431,6 +490,20 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                 {t.cloudDescPrefix}{DEFAULT_MQTT_WS_PORT}{t.cloudDescSuffix}
               </p>
 
+              {prefillBanner && (
+                <div role="status" className="p-3 bg-cyan-500/12 border border-cyan-500/40 rounded-xl flex items-start space-x-2 text-cyan-900 dark:text-cyan-200 text-xs font-medium">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-cyan-500" aria-hidden="true" />
+                  <span>{prefillBanner}</span>
+                </div>
+              )}
+
+              {mqttValidationMsg && (
+                <div role="alert" className="p-3 bg-rose-500/12 border border-rose-500/45 rounded-xl flex items-start space-x-2 text-rose-800 dark:text-rose-200 text-xs font-semibold">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" aria-hidden="true" />
+                  <span>{mqttValidationMsg}</span>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
                 <div className="sm:col-span-2">
                   <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
@@ -439,15 +512,28 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                   <input
                     type="text"
                     value={mqttHost}
-                    onChange={(e) => setMqttHost(e.target.value)}
+                    aria-invalid={hostInvalid || undefined}
+                    onChange={(e) => {
+                      setMqttHost(e.target.value);
+                      if (mqttValidationMsg) setMqttValidationMsg(null);
+                    }}
                     placeholder={DEFAULT_MQTT_HOST || 'broker.example.com'}
                     className={inputCls}
                     style={{
                       backgroundColor: 'var(--bg-card)',
                       borderColor: 'var(--border-card)',
                       color: 'var(--text-primary)',
+                      ...(hostInvalid ? invalidBorder : {}),
                     }}
                   />
+                  {liveHostErr && (
+                    <p className="text-[11px] text-rose-500 font-medium mt-1">{liveHostErr}</p>
+                  )}
+                  {!liveHostErr && highlightMissing && !mqttHost.trim() && (
+                    <p className="text-[11px] text-rose-500 font-medium mt-1">
+                      {uk ? 'Не вказано host брокера (потрібно ввести один раз)' : 'Broker host is not specified (needs to be entered once)'}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
@@ -456,6 +542,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                   <input
                     type="number"
                     value={mqttPort}
+                    aria-invalid={Boolean(wsErr) || undefined}
                     onChange={(e) => setMqttPort(e.target.value)}
                     placeholder={String(DEFAULT_MQTT_WS_PORT)}
                     className={inputCls}
@@ -463,31 +550,21 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                       backgroundColor: 'var(--bg-card)',
                       borderColor: 'var(--border-card)',
                       color: 'var(--text-primary)',
+                      ...(wsErr ? invalidBorder : {}),
                     }}
                   />
                 </div>
               </div>
-              {(() => {
-                const portToUse = mqttPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : Number(mqttPort);
-                const wsErr = validateMqttWsPort(portToUse, uk);
-                const cleanHost = sanitizeMqttHost(mqttHost);
-                if (wsErr) {
-                  return (
-                    <div className="p-2.5 bg-amber-500/10 border border-amber-500/35 rounded-xl flex items-start space-x-2 text-amber-800 dark:text-amber-300 text-xs">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                      <span>{wsErr}</span>
-                    </div>
-                  );
-                }
-                if (cleanHost) {
-                  return (
-                    <p className="text-[11px] font-mono break-all" style={{ color: 'var(--text-muted)' }}>
-                      URL: <span className="text-cyan-600 dark:text-cyan-400">{buildMqttWssUrl(cleanHost, portToUse)}</span>
-                    </p>
-                  );
-                }
-                return null;
-              })()}
+              {wsErr ? (
+                <div className="p-2.5 bg-amber-500/10 border border-amber-500/35 rounded-xl flex items-start space-x-2 text-amber-800 dark:text-amber-300 text-xs">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{wsErr}</span>
+                </div>
+              ) : cleanHost ? (
+                <p className="text-[11px] font-mono break-all" style={{ color: 'var(--text-muted)' }}>
+                  URL: <span className="text-cyan-600 dark:text-cyan-400">{buildMqttWssUrl(cleanHost, portToUse)}</span>
+                </p>
+              ) : null}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
@@ -496,15 +573,25 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                   <input
                     type="text"
                     value={mqttUser}
-                    onChange={(e) => setMqttUser(e.target.value)}
+                    aria-invalid={userInvalid || undefined}
+                    onChange={(e) => {
+                      setMqttUser(e.target.value);
+                      if (mqttValidationMsg) setMqttValidationMsg(null);
+                    }}
                     placeholder={DEFAULT_MQTT_READONLY_USER || 'viewer_user'}
                     className={inputCls}
                     style={{
                       backgroundColor: 'var(--bg-card)',
                       borderColor: 'var(--border-card)',
                       color: 'var(--text-primary)',
+                      ...(userInvalid ? invalidBorder : prefillBanner && !mqttUser.trim() ? prefillRing : {}),
                     }}
                   />
+                  {userInvalid && (
+                    <p className="text-[11px] text-rose-500 font-medium mt-1">
+                      {uk ? 'Введіть логін додатка' : 'Enter app username'}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
@@ -521,6 +608,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                         backgroundColor: 'var(--bg-card)',
                         borderColor: 'var(--border-card)',
                         color: 'var(--text-primary)',
+                        ...(prefillBanner && !mqttPass ? prefillRing : {}),
                       }}
                     />
                     <Lock className="w-4 h-4 absolute right-3 top-3" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
@@ -534,15 +622,28 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                 <input
                   type="text"
                   value={mqttPrefix}
-                  onChange={(e) => setMqttPrefix(e.target.value)}
+                  aria-invalid={prefixInvalid || undefined}
+                  onChange={(e) => {
+                    setMqttPrefix(e.target.value);
+                    if (mqttValidationMsg) setMqttValidationMsg(null);
+                  }}
                   placeholder={DEFAULT_MQTT_PREFIX || 'jbd/my-hub'}
                   className={inputCls}
                   style={{
                     backgroundColor: 'var(--bg-card)',
                     borderColor: 'var(--border-card)',
                     color: 'var(--text-primary)',
+                    ...(prefixInvalid ? invalidBorder : {}),
                   }}
                 />
+                {livePrefixErr && (
+                  <p className="text-[11px] text-rose-500 font-medium mt-1">{livePrefixErr}</p>
+                )}
+                {!livePrefixErr && highlightMissing && !mqttPrefix.trim() && (
+                  <p className="text-[11px] text-rose-500 font-medium mt-1">
+                    {uk ? 'Не вказано префікс теми' : 'Topic prefix is not specified'}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -565,7 +666,8 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
               )}
             </button>
           </div>
-        )}
+          );
+        })()}
 
         {/* TAB 4: Demo / Simulation */}
         {activeTab === 'demo' && (

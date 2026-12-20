@@ -17,9 +17,12 @@ import {
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
   buildMqttWssUrl,
+  getMissingMqttFieldsMessage,
   mqttCloudService,
   sanitizeMqttHost,
   sanitizeMqttPrefix,
+  validateMqttHostInput,
+  validateMqttPrefixInput,
   validateMqttWsPort,
 } from '../lib/mqttCloudService';
 import { langManager } from '../lib/i18n';
@@ -59,6 +62,8 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
 
   const [testState, setTestState] = useState<'idle' | 'checking' | 'ok' | 'offline' | 'fail'>('idle');
   const [testDetail, setTestDetail] = useState<string>('');
+  const [highlightMissing, setHighlightMissing] = useState(false);
+  const [formValidationMsg, setFormValidationMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
@@ -82,14 +87,61 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
     ? 'bg-slate-950 border-slate-700 text-slate-100 placeholder-slate-500 focus:border-cyan-500'
     : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400 focus:border-cyan-600';
 
-  const cleanHost = sanitizeMqttHost(host);
-  const cleanPrefix = sanitizeMqttPrefix(prefix);
+  const liveHostErr = host.trim() ? validateMqttHostInput(host, uk) : null;
+  const livePrefixErr = prefix.trim() ? validateMqttPrefixInput(prefix, uk) : null;
+  const cleanHost = !liveHostErr ? sanitizeMqttHost(host) : '';
+  const cleanPrefix = !livePrefixErr ? sanitizeMqttPrefix(prefix) : '';
   const rawPortNum = Number(wsPort);
   const portNum = Number.isFinite(rawPortNum) && rawPortNum >= 1 && rawPortNum <= 65535
     ? Math.floor(rawPortNum)
     : DEFAULT_MQTT_WS_PORT;
   const wsPortError = validateMqttWsPort(wsPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : rawPortNum, uk);
   const wssPreviewUrl = cleanHost && !wsPortError ? buildMqttWssUrl(cleanHost, portNum) : '';
+
+  const hostInvalid = Boolean(liveHostErr) || (highlightMissing && !host.trim());
+  const prefixInvalid = Boolean(livePrefixErr) || (highlightMissing && !prefix.trim());
+  const userInvalid = highlightMissing && !username.trim();
+  const invalidInputClass = 'border-rose-500 ring-2 ring-rose-500/25 focus:border-rose-500';
+  const prefillInputClass = mqttCloudService.hashPrefillNoticeActive
+    ? 'border-cyan-500/70 ring-2 ring-cyan-500/20'
+    : '';
+
+  const validateBeforeAction = (): boolean => {
+    const missing = getMissingMqttFieldsMessage({ host, prefix, username }, uk);
+    if (missing) {
+      setHighlightMissing(true);
+      setFormValidationMsg(missing.message);
+      setTestState('idle');
+      setTestDetail('');
+      return false;
+    }
+    const hostErr = validateMqttHostInput(host, uk);
+    if (hostErr) {
+      setHighlightMissing(true);
+      setFormValidationMsg(hostErr);
+      setTestState('idle');
+      setTestDetail('');
+      return false;
+    }
+    const prefixErr = validateMqttPrefixInput(prefix, uk);
+    if (prefixErr) {
+      setHighlightMissing(true);
+      setFormValidationMsg(prefixErr);
+      setTestState('idle');
+      setTestDetail('');
+      return false;
+    }
+    if (wsPortError) {
+      setHighlightMissing(true);
+      setFormValidationMsg(wsPortError);
+      setTestState('fail');
+      setTestDetail(wsPortError);
+      return false;
+    }
+    setHighlightMissing(false);
+    setFormValidationMsg(null);
+    return true;
+  };
 
   const persistCurrent = () => {
     mqttCloudService.saveConfig({
@@ -102,11 +154,8 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   };
 
   const handleSaveAndConnect = () => {
-    if (wsPortError) {
-      setTestState('fail');
-      setTestDetail(wsPortError);
-      return;
-    }
+    if (!validateBeforeAction()) return;
+    mqttCloudService.clearHashPrefillNotice();
     persistCurrent();
     mqttCloudService.connect({
       host: cleanHost,
@@ -118,11 +167,8 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   };
 
   const handleTest = async () => {
-    if (wsPortError) {
-      setTestState('fail');
-      setTestDetail(wsPortError);
-      return;
-    }
+    if (!validateBeforeAction()) return;
+    mqttCloudService.clearHashPrefillNotice();
     persistCurrent();
     setTestState('checking');
     setTestDetail('');
@@ -145,6 +191,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
 
   const handleClear = () => {
     mqttCloudService.clearSavedConfig();
+    mqttCloudService.clearHashPrefillNotice();
     setHost(DEFAULT_MQTT_HOST);
     setWsPort(String(DEFAULT_MQTT_WS_PORT));
     setUsername(DEFAULT_MQTT_READONLY_USER);
@@ -152,6 +199,8 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
     setPrefix(DEFAULT_MQTT_PREFIX);
     setTestState('idle');
     setTestDetail('');
+    setHighlightMissing(false);
+    setFormValidationMsg(null);
   };
 
   const handleOpenBoardWithMqtt = () => {
@@ -225,8 +274,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             <button
               type="button"
               onClick={handleSaveAndConnect}
-              disabled={!cleanHost || !cleanPrefix}
-              className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer"
             >
               {uk ? 'Підключитися' : 'Connect'}
             </button>
@@ -236,6 +284,22 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
 
       {/* Form */}
       <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
+        {mqttCloudService.hashPrefillNoticeActive && (
+          <div role="status" className="rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-cyan-800 dark:text-cyan-200 p-3 text-xs flex items-start gap-2 font-medium">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-cyan-500" />
+            <span>
+              {uk
+                ? `Налаштування брокера підставлено (host, порт ${portNum}, префікс). Введіть лише логін і пароль додатка.`
+                : `Broker settings prefilled (host, port ${portNum}, prefix). Enter only your app username and password.`}
+            </span>
+          </div>
+        )}
+        {formValidationMsg && (
+          <div role="alert" className="rounded-xl border border-rose-500/45 bg-rose-500/10 text-rose-700 dark:text-rose-200 p-3 text-xs flex items-start gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+            <span>{formValidationMsg}</span>
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="sm:col-span-2">
             <label className="block text-xs font-semibold opacity-80 mb-1">
@@ -244,10 +308,22 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             <input
               type="text"
               value={host}
-              onChange={(e) => setHost(e.target.value)}
+              aria-invalid={hostInvalid || undefined}
+              onChange={(e) => {
+                setHost(e.target.value);
+                if (formValidationMsg) setFormValidationMsg(null);
+              }}
               placeholder={DEFAULT_MQTT_HOST || 'broker.example.com'}
-              className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
+              className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${hostInvalid ? invalidInputClass : inputClass}`}
             />
+            {liveHostErr && (
+              <p className="text-[11px] text-rose-500 font-medium mt-1">{liveHostErr}</p>
+            )}
+            {!liveHostErr && highlightMissing && !host.trim() && (
+              <p className="text-[11px] text-rose-500 font-medium mt-1">
+                {uk ? 'Не вказано host брокера (потрібно ввести один раз)' : 'Broker host is not specified (needs to be entered once)'}
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold opacity-80 mb-1">
@@ -286,10 +362,21 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             <input
               type="text"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              aria-invalid={userInvalid || undefined}
+              onChange={(e) => {
+                setUsername(e.target.value);
+                if (formValidationMsg) setFormValidationMsg(null);
+              }}
               placeholder={DEFAULT_MQTT_READONLY_USER || 'viewer_user'}
-              className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
+              className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${
+                userInvalid ? invalidInputClass : `${inputClass} ${!username.trim() ? prefillInputClass : ''}`
+              }`}
             />
+            {userInvalid && (
+              <p className="text-[11px] text-rose-500 font-medium mt-1">
+                {uk ? 'Введіть логін додатка' : 'Enter app username'}
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold opacity-80 mb-1">
@@ -301,7 +388,9 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••"
-                className={`w-full px-3 py-2 pr-10 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
+                className={`w-full px-3 py-2 pr-10 rounded-xl border text-sm font-mono outline-none ${inputClass} ${
+                  !password ? prefillInputClass : ''
+                }`}
               />
               <button
                 type="button"
@@ -322,10 +411,22 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           <input
             type="text"
             value={prefix}
-            onChange={(e) => setPrefix(e.target.value)}
+            aria-invalid={prefixInvalid || undefined}
+            onChange={(e) => {
+              setPrefix(e.target.value);
+              if (formValidationMsg) setFormValidationMsg(null);
+            }}
             placeholder={DEFAULT_MQTT_PREFIX || 'jbd/my-hub'}
-            className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
+            className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${prefixInvalid ? invalidInputClass : inputClass}`}
           />
+          {livePrefixErr && (
+            <p className="text-[11px] text-rose-500 font-medium mt-1">{livePrefixErr}</p>
+          )}
+          {!livePrefixErr && highlightMissing && !prefix.trim() && (
+            <p className="text-[11px] text-rose-500 font-medium mt-1">
+              {uk ? 'Не вказано префікс теми' : 'Topic prefix is not specified'}
+            </p>
+          )}
         </div>
 
         <p className="text-xs opacity-70">
@@ -338,7 +439,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           <button
             type="button"
             onClick={handleTest}
-            disabled={!cleanHost || !cleanPrefix || testState === 'checking'}
+            disabled={testState === 'checking'}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${testState === 'checking' ? 'animate-spin' : ''}`} />

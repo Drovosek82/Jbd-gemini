@@ -48,6 +48,9 @@ export default function App() {
   const [flasherSubTabReq, setFlasherSubTabReq] = useState<{ tab: 'usb' | 'wifi' | 'nodes' | 'cloud'; seq: number } | null>(null);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [connectModalInitialTab, setConnectModalInitialTab] = useState<'ble' | 'wifi' | 'cloud' | 'demo'>('ble');
+  const [connectModalNotice, setConnectModalNotice] = useState<string | null>(null);
+  const [connectModalHighlightMissing, setConnectModalHighlightMissing] = useState(false);
+  const [connectModalIsHashPrefill, setConnectModalIsHashPrefill] = useState(false);
   const [, setTick] = useState(0);
 
   const setActiveTab = (raw: string) => {
@@ -94,8 +97,30 @@ export default function App() {
   const isDark = themeManager.theme === 'dark';
   const expert = appSettings.expertMode;
 
-  const openConnectModalWithTab = (tab: 'ble' | 'wifi' | 'cloud' | 'demo' = 'ble') => {
+  useEffect(() => {
+    const prefill = mqttCloudService.consumeHashPrefill();
+    if (prefill) {
+      const isUk = langManager.lang === 'uk';
+      setConnectModalInitialTab('cloud');
+      setConnectModalIsHashPrefill(true);
+      setConnectModalHighlightMissing(false);
+      setConnectModalNotice(
+        isUk
+          ? `Підставлено host, порт (${prefill.wsPort}) і префікс із посилання. Введіть лише логін і пароль додатка.`
+          : `Prefilled host, port (${prefill.wsPort}), and prefix from link. Enter only your app username and password.`
+      );
+      setIsConnectModalOpen(true);
+    }
+  }, []);
+
+  const openConnectModalWithTab = (
+    tab: 'ble' | 'wifi' | 'cloud' | 'demo' = 'ble',
+    opts?: { notice?: string; highlightMissing?: boolean; isHashPrefill?: boolean }
+  ) => {
     setConnectModalInitialTab(tab);
+    setConnectModalNotice(opts?.notice ?? null);
+    setConnectModalHighlightMissing(Boolean(opts?.highlightMissing));
+    setConnectModalIsHashPrefill(Boolean(opts?.isHashPrefill));
     setIsConnectModalOpen(true);
   };
 
@@ -157,7 +182,7 @@ export default function App() {
               setActiveTab('dashboard');
             }}
             onOpenConnectModal={() => openConnectModalWithTab('ble')}
-            onOpenConnectWithTab={(tab) => openConnectModalWithTab(tab)}
+            onOpenConnectWithTab={(tab, opts) => openConnectModalWithTab(tab, opts)}
             onOpenFirmwareUpdates={() => {
               setFlasherSubTabReq((prev) => ({ tab: 'wifi', seq: (prev?.seq || 0) + 1 }));
               setActiveTab('flasher');
@@ -286,7 +311,15 @@ export default function App() {
       <BleConnectModal
         isOpen={isConnectModalOpen}
         initialTab={connectModalInitialTab}
-        onClose={() => setIsConnectModalOpen(false)}
+        initialNotice={connectModalNotice}
+        initialHighlightMissing={connectModalHighlightMissing}
+        isHashPrefill={connectModalIsHashPrefill}
+        onClose={() => {
+          setIsConnectModalOpen(false);
+          setConnectModalNotice(null);
+          setConnectModalHighlightMissing(false);
+          setConnectModalIsHashPrefill(false);
+        }}
       />
 
       {/* Global Alert Toast Popups */}

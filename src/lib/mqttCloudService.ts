@@ -75,6 +75,95 @@ export function isTcpMqttPort(port: number): boolean {
   return p === 1883 || p === 8883;
 }
 
+export function validateMqttHostInput(raw: string, uk: boolean = langManager.lang === 'uk'): string | null {
+  const s = raw.trim();
+  if (!s) {
+    return uk
+      ? 'Не вказано host брокера (потрібно ввести один раз)'
+      : 'Broker host is not specified (needs to be entered once)';
+  }
+  if (/:\/\//i.test(s) || s.includes('/') || s.includes('\\')) {
+    return uk
+      ? 'Вкажіть host без протоколу (https://, wss://) і слешів (/)'
+      : 'Enter host without protocol (https://, wss://) or slashes (/)';
+  }
+  if (/\s/.test(s)) {
+    return uk
+      ? 'Host не повинен містити пробілів'
+      : 'Host must not contain spaces';
+  }
+  return null;
+}
+
+export function validateMqttPrefixInput(raw: string, uk: boolean = langManager.lang === 'uk'): string | null {
+  const s = raw.trim();
+  if (!s) {
+    return uk
+      ? 'Не вказано префікс теми'
+      : 'Topic prefix is not specified';
+  }
+  if (s.includes('#') || s.includes('+')) {
+    return uk
+      ? 'Префікс теми не повинен містити символи # або +'
+      : 'Topic prefix must not contain # or +';
+  }
+  if (/\s/.test(s)) {
+    return uk
+      ? 'Префікс теми не повинен містити пробілів'
+      : 'Topic prefix must not contain spaces';
+  }
+  return null;
+}
+
+export function validateMqttUserInput(raw: string, uk: boolean = langManager.lang === 'uk'): string | null {
+  if (!raw.trim()) {
+    return uk
+      ? 'Не вказано логін додатка'
+      : 'App username is not specified';
+  }
+  return null;
+}
+
+export interface MissingMqttFieldsInfo {
+  missingHost: boolean;
+  missingPrefix: boolean;
+  missingUser: boolean;
+  message: string;
+}
+
+export function getMissingMqttFieldsMessage(
+  cfg: Partial<MqttCloudConfig>,
+  uk: boolean = langManager.lang === 'uk'
+): MissingMqttFieldsInfo | null {
+  const missingHost = !String(cfg.host || '').trim();
+  const missingPrefix = !String(cfg.prefix || '').trim();
+  const missingUser = !String(cfg.username || '').trim();
+  if (!missingHost && !missingPrefix && !missingUser) return null;
+
+  if (missingHost) {
+    const extra: string[] = [];
+    if (missingPrefix) extra.push(uk ? 'префікс теми' : 'topic prefix');
+    if (missingUser) extra.push(uk ? 'логін додатка' : 'app username');
+    const base = uk
+      ? 'Не вказано host брокера (потрібно ввести один раз)'
+      : 'Broker host is not specified (needs to be entered once)';
+    const message = extra.length > 0
+      ? (uk ? `${base}. Також заповніть: ${extra.join(', ')}.` : `${base}. Also fill in: ${extra.join(', ')}.`)
+      : base;
+    return { missingHost, missingPrefix, missingUser, message };
+  }
+
+  const missing: string[] = [];
+  if (missingPrefix) missing.push(uk ? 'префікс теми' : 'topic prefix');
+  if (missingUser) missing.push(uk ? 'логін додатка' : 'app username');
+  const message = missingPrefix && !missingUser
+    ? (uk ? 'Не вказано префікс теми' : 'Topic prefix is not specified')
+    : !missingPrefix && missingUser
+    ? (uk ? 'Не вказано логін додатка' : 'App username is not specified')
+    : (uk ? `Не заповнено: ${missing.join(', ')}` : `Missing required fields: ${missing.join(', ')}`);
+  return { missingHost, missingPrefix, missingUser, message };
+}
+
 export function validateMqttWsPort(port: number, uk: boolean = langManager.lang === 'uk'): string | null {
   if (!Number.isFinite(port) || port < 1 || port > 65535) {
     return uk
@@ -87,6 +176,23 @@ export function validateMqttWsPort(port: number, uk: boolean = langManager.lang 
       : `Port ${Math.floor(port)} is TCP MQTT and cannot be used in the browser. Use a WebSocket (wss://) port: 8084, 8884, or 9001.`;
   }
   return null;
+}
+
+export interface MqttHashPrefill {
+  host?: string;
+  wsPort: number;
+  prefix?: string;
+}
+
+function decodeBase64Utf8(raw: string): string {
+  const b64 = decodeURIComponent(raw).replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (b64.length % 4)) % 4;
+  const bin = atob(b64 + '='.repeat(padLen));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
 }
 
 const viteEnv: Record<string, string | undefined> =
@@ -137,6 +243,9 @@ class MqttCloudService {
   public lastParseError: string = '';
   public subscribedFilter: string = '';
 
+  public pendingHashPrefill: MqttHashPrefill | null = null;
+  public hashPrefillNoticeActive: boolean = false;
+
   // Separate Control account state (ONLY in page memory — NEVER persisted to localStorage!)
   public ctrlState: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
   public ctrlError: string | null = null;
@@ -163,6 +272,87 @@ class MqttCloudService {
     } catch {
       // ignore storage errors
     }
+    this.applyHashPrefillFromUrl();
+  }
+
+  private applyHashPrefillFromUrl() {
+    if (typeof window === 'undefined') return;
+    const hash = window.location.hash || '';
+    if (!hash.startsWith('#mqtt=')) return;
+    const raw = hash.slice(6);
+    // Strip hash immediately so broker settings do not linger in the address bar/history
+    try {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } else {
+        window.location.hash = '';
+      }
+    } catch {
+      // ignore history errors
+    }
+    if (!raw || raw.length > 2048) return;
+    try {
+      const text = decodeBase64Utf8(raw);
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object') return;
+
+      const prefill: MqttHashPrefill = { wsPort: 8084 };
+      let appliedAny = false;
+
+      if (typeof parsed.host === 'string') {
+        const trimmedHost = parsed.host.trim();
+        if (trimmedHost.length > 0 && trimmedHost.length <= 253 && validateMqttHostInput(trimmedHost) === null) {
+          prefill.host = trimmedHost;
+          this.config.host = trimmedHost;
+          appliedAny = true;
+        }
+      }
+
+      const rawPort = Number(parsed.wsPort);
+      if (Number.isFinite(rawPort) && rawPort >= 1 && rawPort <= 65535 && !isTcpMqttPort(rawPort)) {
+        prefill.wsPort = Math.floor(rawPort);
+      } else {
+        prefill.wsPort = 8084;
+      }
+      this.config.wsPort = prefill.wsPort;
+
+      if (typeof parsed.prefix === 'string') {
+        let trimmedPrefix = parsed.prefix.trim();
+        while (trimmedPrefix.endsWith('/')) trimmedPrefix = trimmedPrefix.slice(0, -1);
+        if (trimmedPrefix.length > 0 && trimmedPrefix.length <= 128 && validateMqttPrefixInput(trimmedPrefix) === null) {
+          prefill.prefix = trimmedPrefix;
+          this.config.prefix = trimmedPrefix;
+          appliedAny = true;
+        }
+      }
+
+      // Explicitly NEVER import username or password from URL hash
+      if (!appliedAny) return;
+
+      try {
+        localStorage.setItem(LS_HOST, this.config.host);
+        localStorage.setItem(LS_PORT, String(this.config.wsPort));
+        localStorage.setItem(LS_PREFIX, this.config.prefix);
+      } catch {
+        // ignore storage errors
+      }
+      this.pendingHashPrefill = prefill;
+      this.hashPrefillNoticeActive = true;
+    } catch {
+      // ignore malformed #mqtt= hash
+    }
+  }
+
+  public consumeHashPrefill(): MqttHashPrefill | null {
+    const p = this.pendingHashPrefill;
+    this.pendingHashPrefill = null;
+    return p;
+  }
+
+  public clearHashPrefillNotice() {
+    if (!this.hashPrefillNoticeActive) return;
+    this.hashPrefillNoticeActive = false;
+    this.notify();
   }
 
   public subscribe(fn: () => void): () => void {
@@ -229,6 +419,35 @@ class MqttCloudService {
   }
 
   public connect(overrideCfg?: MqttCloudConfig) {
+    const rawCfg = overrideCfg || this.config;
+    const uk = langManager.lang === 'uk';
+    const missing = getMissingMqttFieldsMessage(rawCfg, uk);
+    if (missing) {
+      this.disconnect();
+      this.connectionState = 'error';
+      this.lastError = missing.message;
+      this.notify();
+      return;
+    }
+
+    const hostErr = validateMqttHostInput(rawCfg.host, uk);
+    if (hostErr) {
+      this.disconnect();
+      this.connectionState = 'error';
+      this.lastError = hostErr;
+      this.notify();
+      return;
+    }
+
+    const prefixErr = validateMqttPrefixInput(rawCfg.prefix, uk);
+    if (prefixErr) {
+      this.disconnect();
+      this.connectionState = 'error';
+      this.lastError = prefixErr;
+      this.notify();
+      return;
+    }
+
     if (overrideCfg) {
       this.saveConfig(overrideCfg);
     }
@@ -237,14 +456,6 @@ class MqttCloudService {
     const cfg = this.config;
     const prefix = sanitizeMqttPrefix(cfg.prefix);
     const host = sanitizeMqttHost(cfg.host);
-    if (!host || !prefix) {
-      this.connectionState = 'error';
-      this.lastError = langManager.lang === 'uk'
-        ? 'Потрібно вказати host брокера і префікс топіка.'
-        : 'Host and topic prefix are required';
-      this.notify();
-      return;
-    }
 
     const wsPortErr = validateMqttWsPort(cfg.wsPort || DEFAULT_MQTT_WS_PORT);
     if (wsPortErr) {
@@ -803,12 +1014,27 @@ class MqttCloudService {
 
   public testConnection(cfg: MqttCloudConfig): Promise<{ ok: boolean; status: string; error?: string }> {
     return new Promise((resolve) => {
-      const host = sanitizeMqttHost(cfg.host);
-      const prefix = sanitizeMqttPrefix(cfg.prefix);
-      if (!host || !prefix) {
-        resolve({ ok: false, status: 'invalid', error: 'Host or prefix is empty' });
+      const uk = langManager.lang === 'uk';
+      const missing = getMissingMqttFieldsMessage(cfg, uk);
+      if (missing) {
+        resolve({ ok: false, status: 'invalid', error: missing.message });
         return;
       }
+
+      const hostErr = validateMqttHostInput(cfg.host, uk);
+      if (hostErr) {
+        resolve({ ok: false, status: 'invalid_host', error: hostErr });
+        return;
+      }
+
+      const prefixErr = validateMqttPrefixInput(cfg.prefix, uk);
+      if (prefixErr) {
+        resolve({ ok: false, status: 'invalid_prefix', error: prefixErr });
+        return;
+      }
+
+      const host = sanitizeMqttHost(cfg.host);
+      const prefix = sanitizeMqttPrefix(cfg.prefix);
 
       const wsPortErr = validateMqttWsPort(cfg.wsPort || DEFAULT_MQTT_WS_PORT);
       if (wsPortErr) {
