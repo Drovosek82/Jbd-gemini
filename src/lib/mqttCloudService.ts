@@ -335,6 +335,7 @@ class MqttCloudService {
     this.lastStateRxMs = 0;
     this.lastParseError = '';
     this.subscribedFilter = '';
+    bleManager.handleSourceOffline();
     this.notify();
   }
 
@@ -344,6 +345,7 @@ class MqttCloudService {
       ...n,
       online: false,
     }));
+    bleManager.handleSourceOffline();
     esp32WifiService.notifyExternal();
   }
 
@@ -397,10 +399,16 @@ class MqttCloudService {
           remaining_capacity: active.capacityRemaining,
           nominal_capacity: active.capacityTotal,
           cycle_count: 0,
-          created_at: new Date().toISOString(),
+          created_at: new Date(this.lastUpdateMs || Date.now()).toISOString(),
           isOnline: true,
+          bmsConnected: Boolean(active.bmsConnected),
+          source: 'mqtt',
         });
+      } else {
+        bleManager.handleSourceOffline();
       }
+    } else {
+      bleManager.handleSourceOffline();
     }
   }
 

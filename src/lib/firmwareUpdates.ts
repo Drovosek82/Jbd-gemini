@@ -349,11 +349,9 @@ class FirmwareUpdatesService {
     let changed = false;
     const now = Date.now();
 
-    // 1. Hub (prefer Wi-Fi if connected, otherwise MQTT if online/has data)
+    // 1. Hub (prefer Wi-Fi if connected, otherwise MQTT if online and fresh)
     const wifiConn = esp32WifiService.isConnected();
-    const mqttActive =
-      mqttCloudService.connectionState === 'connected' ||
-      Boolean(mqttCloudService.fwVersion || mqttCloudService.hubImageKey);
+    const mqttActive = mqttCloudService.isHubOnline;
 
     const hubVer = wifiConn
       ? esp32WifiService.hubVersion
@@ -398,11 +396,11 @@ class FirmwareUpdatesService {
     }
 
     // 2. Mesh Nodes
-    const wifiOrMqttActive = wifiConn || mqttCloudService.connectionState === 'connected';
+    const wifiOrMqttActive = wifiConn || mqttActive;
     if (wifiOrMqttActive) {
       for (const n of esp32WifiService.nodesList) {
         if (n.local || n.id === 1) continue;
-        if (!n.online && !n.imageKey && n.lastSeenSec >= 9999) continue;
+        if (!n.online) continue;
         const devId = `node_${n.id}`;
         const prev = this.savedDevices[devId];
         const imgKey = n.imageKey || prev?.imageKey || '';
@@ -589,11 +587,12 @@ class FirmwareUpdatesService {
    */
   public getDevices(): DeviceFirmwareStatus[] {
     const map = new Map<string, DeviceFirmwareStatus>();
-    const wifiConn = esp32WifiService.isConnected();
-    const mqttConn = mqttCloudService.connectionState === 'connected';
     const isDemo = esp32WifiService.isDemoMode;
+    const wifiConn = !isDemo && esp32WifiService.isConnected();
+    const mqttLive = !isDemo && mqttCloudService.isHubOnline;
+    const mqttConn = !isDemo && mqttCloudService.connectionState === 'connected';
 
-    // 1. Seed with saved local devices first
+    // 1. Seed with saved local devices first (offline — NEVER flagged as 'update')
     for (const saved of Object.values(this.savedDevices)) {
       if (saved.id === 'node_1' || saved.nodeId === 1) continue;
       const ev = this.evaluateVersion(saved.imageKey, saved.version);
@@ -613,7 +612,7 @@ class FirmwareUpdatesService {
         notesLang: ev.notesLang,
         appUrl: ev.appUrl,
         appMd5: ev.appMd5,
-        status: ev.status,
+        status: ev.status === 'update' ? 'unknown' : ev.status,
         online: false,
         source: 'saved',
       });
@@ -621,6 +620,7 @@ class FirmwareUpdatesService {
 
     if (!isDemo) {
       // 2. Overlay live Hub
+      const hubOnline = wifiConn || mqttLive;
       const hubVer = wifiConn
         ? esp32WifiService.hubVersion
         : mqttConn || mqttCloudService.fwVersion
@@ -660,9 +660,9 @@ class FirmwareUpdatesService {
           notesLang: ev.notesLang,
           appUrl: ev.appUrl,
           appMd5: ev.appMd5,
-          status: ev.status,
-          online: wifiConn || (mqttConn && mqttCloudService.hubStatus === 'online'),
-          source: wifiConn ? 'wifi' : 'mqtt',
+          status: hubOnline ? ev.status : ev.status === 'update' ? 'unknown' : ev.status,
+          online: hubOnline,
+          source: hubOnline ? (wifiConn ? 'wifi' : 'mqtt') : 'saved',
         });
       }
 
@@ -676,6 +676,7 @@ class FirmwareUpdatesService {
           const effectiveKey = n.imageKey || existingNode?.imageKey || '';
           const effectiveVer = n.version || existingNode?.currentVersion || 'unknown';
           const ev = this.evaluateVersion(effectiveKey, effectiveVer);
+          const nodeOnline = (wifiConn || mqttLive) && Boolean(n.online);
           map.set(devId, {
             id: devId,
             nodeId: n.id,
@@ -692,9 +693,9 @@ class FirmwareUpdatesService {
             notesLang: ev.notesLang,
             appUrl: ev.appUrl,
             appMd5: ev.appMd5,
-            status: ev.status,
-            online: Boolean(n.online),
-            source: wifiConn ? 'wifi' : 'mqtt',
+            status: nodeOnline ? ev.status : ev.status === 'update' ? 'unknown' : ev.status,
+            online: nodeOnline,
+            source: nodeOnline ? (wifiConn ? 'wifi' : 'mqtt') : 'saved',
           });
         }
       }
@@ -711,7 +712,8 @@ class FirmwareUpdatesService {
   }
 
   public getUpdatableDevices(): DeviceFirmwareStatus[] {
-    return this.getDevices().filter((d) => d.status === 'update');
+    if (esp32WifiService.isDemoMode) return [];
+    return this.getDevices().filter((d) => d.online && d.status === 'update');
   }
 
   public getUpdateCount(): number {

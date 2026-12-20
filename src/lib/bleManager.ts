@@ -352,6 +352,13 @@ export class BmsBleManager {
   private lastAlertTimeMap: Map<string, number> = new Map();
   private handleDisconnectBound = this.handleDisconnect.bind(this);
   private isEepromBusy = false;
+  private lastBlePacketMs: number = 0;
+  private lastExternalSource: 'wifi' | 'mqtt' | null = null;
+  private lastExternalUpdateMs: number = 0;
+  private lastExternalNodeOnline: boolean = false;
+  private lastExternalBmsConnected: boolean = false;
+  private wasLiveSourceActive: boolean = false;
+  private offlineWatchTimer: any = null;
   private pendingFrameWaiter: {
     cmd: number;
     resolve: (frame: Uint8Array) => void;
@@ -362,6 +369,13 @@ export class BmsBleManager {
   constructor() {
     this.bmsData = createEmptyBmsData();
     this.loadStorage();
+    if (typeof window !== 'undefined') {
+      this.offlineWatchTimer = window.setInterval(() => {
+        if (this.wasLiveSourceActive && !this.hasAnyLiveSource()) {
+          this.handleSourceOffline();
+        }
+      }, 5000);
+    }
   }
 
   private loadStorage() {
@@ -373,7 +387,13 @@ export class BmsBleManager {
       }
       const savedNotifications = localStorage.getItem('jbd_bms_notifications');
       if (savedNotifications) {
-        this.notifications = JSON.parse(savedNotifications);
+        const parsed: AlertNotificationItem[] = JSON.parse(savedNotifications);
+        if (Array.isArray(parsed)) {
+          // Previously saved alerts are stale on cold start until live data arrives
+          this.notifications = parsed
+            .filter((n) => !n.isOfflineNotice)
+            .map((n) => ({ ...n, isStale: true }));
+        }
       }
       const savedHistory = localStorage.getItem('jbd_bms_history');
       if (savedHistory) {
@@ -435,6 +455,135 @@ export class BmsBleManager {
   public dismissToastAlert() {
     this.activeToastAlert = null;
     this.notify();
+  }
+
+  public hasAnyLiveSource(): boolean {
+    if (this.isSimulationMode) return false;
+    const now = Date.now();
+    if (this.connectionState === 'connected' && this.lastBlePacketMs > 0) {
+      return now - this.lastBlePacketMs <= 15000;
+    }
+    if (
+      this.lastExternalSource === 'mqtt' &&
+      this.lastExternalNodeOnline &&
+      this.lastExternalBmsConnected
+    ) {
+      return this.lastExternalUpdateMs > 0 && now - this.lastExternalUpdateMs <= 25000;
+    }
+    if (
+      this.lastExternalSource === 'wifi' &&
+      this.lastExternalNodeOnline &&
+      this.lastExternalBmsConnected
+    ) {
+      return this.lastExternalUpdateMs > 0 && now - this.lastExternalUpdateMs <= 15000;
+    }
+    return false;
+  }
+
+  public hasLiveValidTelemetry(): boolean {
+    if (!this.hasAnyLiveSource()) return false;
+    const d = this.bmsData;
+    if (!Number.isFinite(d.totalVoltage) || d.totalVoltage <= 0) return false;
+    if (
+      !Number.isFinite(d.cellCount) ||
+      d.cellCount <= 0 ||
+      !Array.isArray(d.cells) ||
+      d.cells.length === 0
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  public getUnreadLiveAlertCount(): number {
+    if (!this.hasAnyLiveSource()) return 0;
+    return this.notifications.filter(
+      (n) =>
+        !n.isRead &&
+        !n.isStale &&
+        n.origin !== 'system' &&
+        (n.severity === 'danger' || n.severity === 'warning')
+    ).length;
+  }
+
+  public handleSourceReconnected() {
+    if (this.wasLiveSourceActive) return;
+    this.wasLiveSourceActive = true;
+    const before = this.notifications.length;
+    this.notifications = this.notifications.filter(
+      (n) => !n.isOfflineNotice && !(n.isStale && !n.isRead)
+    );
+    if (this.activeToastAlert?.isOfflineNotice) {
+      this.activeToastAlert = null;
+    }
+    if (this.notifications.length !== before) {
+      try {
+        localStorage.setItem('jbd_bms_notifications', JSON.stringify(this.notifications.slice(0, 100)));
+      } catch (e) {}
+    }
+  }
+
+  public handleSourceOffline() {
+    const hadLive = this.wasLiveSourceActive;
+    this.wasLiveSourceActive = false;
+    this.lastBlePacketMs = 0;
+    this.lastExternalNodeOnline = false;
+    this.lastExternalBmsConnected = false;
+    this.lastExternalUpdateMs = 0;
+
+    let changed = false;
+    // Close active threshold toast created from live data
+    if (this.activeToastAlert && this.activeToastAlert.origin !== 'system') {
+      this.activeToastAlert = null;
+      changed = true;
+    }
+
+    // Automatically close active unread threshold alerts created from current live data
+    const nextList = this.notifications.map((n) => {
+      if (n.origin === 'live' && (!n.isRead || !n.isStale)) {
+        changed = true;
+        return { ...n, isRead: true, isStale: true };
+      }
+      return n;
+    });
+
+    // Replace with ONE neutral non-critical offline notice (no sound, no system notification)
+    const hasOfflineNotice = nextList.some((n) => n.isOfflineNotice);
+    if (hadLive && !hasOfflineNotice) {
+      const uk = langManager.lang === 'uk';
+      const locale = uk ? 'uk-UA' : 'en-GB';
+      const notice: AlertNotificationItem = {
+        id: `offline-${Date.now()}`,
+        timestamp: new Date().toLocaleTimeString(locale, {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+        isoTime: new Date().toISOString(),
+        paramKey: 'protection',
+        title: uk ? "Немає з'єднання з пристроєм" : 'No connection to device',
+        message: uk
+          ? 'Дані тимчасово недоступні. Сповіщення про пороги призупинено до відновлення зв’язку.'
+          : 'Data is temporarily unavailable. Threshold alerts are paused until connection is restored.',
+        currentValue: uk ? 'Офлайн' : 'Offline',
+        severity: 'info',
+        isRead: true,
+        origin: 'system',
+        isOfflineNotice: true,
+      };
+      this.notifications = [notice, ...nextList.slice(0, 99)];
+      this.activeToastAlert = notice;
+      changed = true;
+    } else {
+      this.notifications = nextList;
+    }
+
+    if (changed) {
+      try {
+        localStorage.setItem('jbd_bms_notifications', JSON.stringify(this.notifications.slice(0, 100)));
+      } catch (e) {}
+      this.notify();
+    }
   }
 
   public async requestBrowserNotificationPermission(): Promise<boolean> {
@@ -643,10 +792,12 @@ export class BmsBleManager {
     if (this.isUserInitiatedDisconnect || !this.autoReconnectEnabled) {
       this.connectionState = 'disconnected';
       this.device = null;
+      this.handleSourceOffline();
       this.addLog('info', '', uk ? 'Пристрій відключено користувачем.' : 'Device disconnected by user.');
       this.notify();
     } else {
       // Accidental disconnect detected! Launch auto-reconnect sequence
+      this.handleSourceOffline();
       this.addLog(
         'error',
         '',
@@ -663,24 +814,6 @@ export class BmsBleManager {
     this.stopAutoReconnectTimer();
     this.autoReconnectAttempts = 0;
     this.connectionState = 'reconnecting';
-
-    this.activeToastAlert = {
-      id: Math.random().toString(),
-      timestamp: new Date().toLocaleTimeString(uk ? 'uk-UA' : 'en-GB'),
-      isoTime: new Date().toISOString(),
-      paramKey: 'protection',
-      title: uk ? "Втрачено зв'язок по Bluetooth!" : 'Bluetooth connection lost!',
-      message: uk
-        ? `Випадковий розрив з'єднання з ${this.lastConnectedDeviceName || 'BMS'}. Спроба авто-перепідключення...`
-        : `Unexpected disconnect from ${this.lastConnectedDeviceName || 'BMS'}. Attempting auto-reconnect...`,
-      currentValue: uk ? 'Перепідключення' : 'Reconnecting',
-      severity: 'warning',
-      isRead: false,
-    };
-
-    if (this.thresholds.soundEnabled) {
-      playWarningBeep();
-    }
 
     this.addLog(
       'info',
@@ -718,24 +851,7 @@ export class BmsBleManager {
           : `[Auto-Reconnect] Failed to restore connection after ${this.maxAutoReconnectAttempts} attempts.`
       );
 
-      this.activeToastAlert = {
-        id: Math.random().toString(),
-        timestamp: new Date().toLocaleTimeString(uk ? 'uk-UA' : 'en-GB'),
-        isoTime: new Date().toISOString(),
-        paramKey: 'protection',
-        title: uk ? 'Помилка авто-перепідключення' : 'Auto-reconnect failed',
-        message: uk
-          ? `Не вдалося зв'язатися з ${this.lastConnectedDeviceName || 'BMS'}. Натисніть "Підключити" у верхньому меню.`
-          : `Could not reach ${this.lastConnectedDeviceName || 'BMS'}. Click "Connect" in the top bar.`,
-        currentValue: uk ? 'Перервано' : 'Aborted',
-        severity: 'danger',
-        isRead: false,
-      };
-
-      if (this.thresholds.soundEnabled) {
-        playDangerAlarm();
-      }
-
+      this.handleSourceOffline();
       this.notify();
       return;
     }
@@ -967,6 +1083,7 @@ export class BmsBleManager {
       hardwareName: name ?? fallback,
       lastUpdated: new Date(),
     };
+    this.handleSourceOffline();
     this.notify();
   }
 
@@ -983,23 +1100,35 @@ export class BmsBleManager {
     cycle_count: number;
     created_at: string;
     isOnline?: boolean;
+    bmsConnected?: boolean;
+    source?: 'wifi' | 'mqtt';
   }) {
     // If real Web Bluetooth hardware is connected, do not overwrite live BLE telemetry
     if (this.connectionState === 'connected' && !this.isSimulationMode) {
       return;
     }
 
-    // If device is offline - zero out all telemetry
-    if (rec.isOnline === false) {
+    const bmsOnline = rec.bmsConnected !== false;
+    // If device or BMS is offline - zero out all telemetry and close active threshold alerts
+    if (rec.isOnline === false || !bmsOnline) {
       const offlineText = langManager.lang === 'uk' ? 'Офлайн' : 'Offline';
       this.bmsData = {
         ...createEmptyBmsData(),
         hardwareName: `${rec.device_name || 'ESP32-BMS'} (${offlineText})`,
         lastUpdated: new Date(rec.created_at || Date.now()),
       };
+      this.lastExternalNodeOnline = Boolean(rec.isOnline);
+      this.lastExternalBmsConnected = false;
+      this.handleSourceOffline();
       this.notify();
       return;
     }
+
+    const src = rec.source || this.lastExternalSource || 'wifi';
+    const parsedTs = Date.parse(rec.created_at || '');
+    const tsMs = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : Date.now();
+    const maxAgeMs = src === 'mqtt' ? 25000 : 15000;
+    const isFresh = Date.now() - tsMs <= maxAgeMs;
 
     const cellVoltages = rec.cell_voltages || [];
     const cellCount = cellVoltages.length;
@@ -1046,8 +1175,16 @@ export class BmsBleManager {
       minCellIndex: minIdx + 1,
       deltaVoltage,
       hardwareName: rec.device_name || 'JBD-SP14S004',
-      lastUpdated: new Date(rec.created_at || Date.now()),
+      lastUpdated: new Date(tsMs),
     };
+
+    if (isFresh && this.bmsData.totalVoltage > 0 && cellCount > 0) {
+      this.handleSourceReconnected();
+    }
+    this.lastExternalSource = src;
+    this.lastExternalUpdateMs = tsMs;
+    this.lastExternalNodeOnline = true;
+    this.lastExternalBmsConnected = bmsOnline;
 
     this.recordTelemetryPoint();
     this.checkNotificationThresholds();
@@ -1462,6 +1599,10 @@ export class BmsBleManager {
         if (tempsDiag.length > 0) updated.temperatures = tempsDiag;
       }
       this.bmsData = { ...this.bmsData, ...updated };
+      this.lastBlePacketMs = Date.now();
+      if (this.bmsData.totalVoltage > 0 && this.bmsData.cellCount > 0) {
+        this.handleSourceReconnected();
+      }
       this.addLog(
         'rx',
         hexStr,
@@ -1618,6 +1759,11 @@ export class BmsBleManager {
   }
 
   private triggerNotification(item: Omit<AlertNotificationItem, 'id' | 'timestamp' | 'isoTime' | 'isRead'>) {
+    // Never fire threshold alerts, sounds, or browser notifications without live valid telemetry
+    if (!this.hasLiveValidTelemetry()) {
+      return;
+    }
+
     const now = Date.now();
     const cooldownKey = `${item.paramKey}_${item.severity}_${item.title}`;
     const lastTime = this.lastAlertTimeMap.get(cooldownKey) || 0;
@@ -1635,6 +1781,8 @@ export class BmsBleManager {
       timestamp: new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       isoTime: new Date().toISOString(),
       isRead: false,
+      origin: 'live',
+      isStale: false,
     };
 
     this.notifications = [fullItem, ...this.notifications.slice(0, 99)];
@@ -1671,6 +1819,7 @@ export class BmsBleManager {
   }
 
   public checkNotificationThresholds() {
+    if (!this.hasLiveValidTelemetry()) return;
     const d = this.bmsData;
     const t = this.thresholds;
     const uk = langManager.lang === 'uk';

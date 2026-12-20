@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { appSettings, FontScale } from '../lib/appSettings';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
+import { esp32WifiService } from '../lib/esp32WifiService';
+import { mqttCloudService } from '../lib/mqttCloudService';
 import { langManager } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { InfoTip } from './InfoTip';
@@ -34,11 +36,17 @@ export const MorePage: React.FC<MorePageProps> = ({ onNavigate }) => {
     const u2 = firmwareUpdates.subscribe(() => setTick((v) => v + 1));
     const u3 = langManager.subscribe(() => setTick((v) => v + 1));
     const u4 = themeManager.subscribe(() => setTick((v) => v + 1));
+    const u5 = esp32WifiService.subscribe(() => setTick((v) => v + 1));
+    const u6 = mqttCloudService.subscribe(() => setTick((v) => v + 1));
+    const freshTimer = window.setInterval(() => setTick((v) => v + 1), 5000);
     return () => {
       u1();
       u2();
       u3();
       u4();
+      u5();
+      u6();
+      window.clearInterval(freshTimer);
     };
   }, []);
 

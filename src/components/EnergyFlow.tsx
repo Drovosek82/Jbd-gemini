@@ -329,13 +329,16 @@ export const EnergyFlow: React.FC<EnergyFlowProps> = ({
             </text>
             <text
               x="527"
-              y="248"
+              y="247"
               textAnchor="middle"
               fill="#8da2bd"
-              fontSize="11"
+              fontSize="12"
               fontWeight="600"
             >
-              {t.house} · {t.batteryPowerLabel}
+              <tspan x="527" dy="0">{t.house}</tspan>
+              <tspan x="527" dy="14" fontSize="9.5" fontWeight="500" opacity="0.85">
+                {t.batteryPowerLabel}
+              </tspan>
             </text>
           </g>
 

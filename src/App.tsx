@@ -16,6 +16,7 @@ import { BleConnectModal } from './components/BleConnectModal';
 import { AlertToast } from './components/AlertToast';
 import { bleManager } from './lib/bleManager';
 import { esp32WifiService } from './lib/esp32WifiService';
+import { mqttCloudService } from './lib/mqttCloudService';
 import { firmwareUpdates } from './lib/firmwareUpdates';
 import { langManager, translations } from './lib/i18n';
 import { themeManager } from './lib/themeManager';
@@ -63,24 +64,28 @@ export default function App() {
 
   useEffect(() => {
     const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
+    const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
+    const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
     const unsubTheme = themeManager.subscribe(() => setTick((t) => t + 1));
     const unsubFw = firmwareUpdates.subscribe(() => setTick((t) => t + 1));
     const unsubApp = appSettings.subscribe(() => setTick((t) => t + 1));
+    const freshTimer = window.setInterval(() => setTick((t) => t + 1), 5000);
     return () => {
       unsubBle();
+      unsubWifi();
+      unsubMqtt();
       unsubLang();
       unsubTheme();
       unsubFw();
       unsubApp();
+      window.clearInterval(freshTimer);
     };
   }, []);
 
   const fwUpdateCount = firmwareUpdates.getUpdateCount();
-  // Bottom bar badge ONLY counts unread critical & warning alerts
-  const unreadCritWarn = bleManager.notifications.filter(
-    (n) => !n.isRead && (n.severity === 'danger' || n.severity === 'warning')
-  ).length;
+  // Bottom bar badge ONLY counts unread critical & warning alerts from live data
+  const unreadCritWarn = bleManager.getUnreadLiveAlertCount();
 
   const isSim = bleManager.isSimulationMode;
   const lang = langManager.lang;

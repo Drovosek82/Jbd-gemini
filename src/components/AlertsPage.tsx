@@ -10,6 +10,7 @@ import {
   Sliders,
 } from 'lucide-react';
 import { bleManager } from '../lib/bleManager';
+import { mqttCloudService } from '../lib/mqttCloudService';
 import { langManager } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { AlertNotificationItem, AlertSeverity } from '../types/bms';
@@ -19,6 +20,16 @@ interface AlertsPageProps {
 }
 
 function getAlertExplanation(item: AlertNotificationItem, uk: boolean): { meaning: string; action: string } {
+  if (item.isOfflineNotice) {
+    return {
+      meaning: uk
+        ? 'Зараз немає активного з’єднання з жодним пристроєм або дані застаріли.'
+        : 'There is currently no active connection to any device or data is stale.',
+      action: uk
+        ? 'Сповіщення про пороги призупинено. Підключіть Bluetooth, Wi-Fi або Хмару (MQTT), щоб бачити живий стан.'
+        : 'Threshold alerts are paused. Connect Bluetooth, Wi-Fi, or Cloud (MQTT) to resume live monitoring.',
+    };
+  }
   const hay = `${item.title} ${item.message} ${item.paramKey}`.toLowerCase();
 
   if (hay.includes('short') || hay.includes('коротк')) {
@@ -123,19 +134,22 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onOpenThresholds }) => {
     const u1 = bleManager.subscribe(() => setTick((v) => v + 1));
     const u2 = langManager.subscribe(() => setTick((v) => v + 1));
     const u3 = themeManager.subscribe(() => setTick((v) => v + 1));
+    const u4 = mqttCloudService.subscribe(() => setTick((v) => v + 1));
+    const freshTimer = window.setInterval(() => setTick((v) => v + 1), 5000);
     return () => {
       u1();
       u2();
       u3();
+      u4();
+      window.clearInterval(freshTimer);
     };
   }, []);
 
   const uk = langManager.lang === 'uk';
   const isDark = themeManager.theme === 'dark';
+  const hasLiveSource = bleManager.hasAnyLiveSource();
   const allAlerts = bleManager.notifications;
-  const unreadCritWarn = allAlerts.filter(
-    (n) => !n.isRead && (n.severity === 'danger' || n.severity === 'warning')
-  ).length;
+  const unreadCritWarn = bleManager.getUnreadLiveAlertCount();
 
   const groups: {
     key: AlertSeverity;
@@ -244,6 +258,30 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onOpenThresholds }) => {
         </div>
       </section>
 
+      {/* Single neutral notice when no device is connected */}
+      {!hasLiveSource && (
+        <div
+          className="rounded-2xl border p-4 flex items-start gap-3"
+          style={{
+            backgroundColor: 'var(--bg-card-alt)',
+            borderColor: 'var(--border-card)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <Info className="w-5 h-5 shrink-0 mt-0.5 text-slate-400" aria-hidden="true" />
+          <div className="space-y-0.5 text-xs sm:text-sm">
+            <p className="font-bold">
+              {uk ? "Немає з'єднання з пристроєм" : 'No connection to device'}
+            </p>
+            <p style={{ color: 'var(--text-muted)' }}>
+              {uk
+                ? 'Сповіщення про пороги заряду, напруги, температури й комірок вимкнені, поки немає живих даних.'
+                : 'Charge, voltage, temperature, and cell alerts are paused until live data is available.'}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Collapsible Groups */}
       {allAlerts.length === 0 ? (
         <div className="jbd-card rounded-2xl p-8 text-center space-y-2">
@@ -261,7 +299,9 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onOpenThresholds }) => {
         <div className="space-y-3">
           {groups.map((grp) => {
             const items = allAlerts.filter((n) => n.severity === grp.key);
-            const unreadCount = items.filter((n) => !n.isRead).length;
+            const unreadCount = hasLiveSource
+              ? items.filter((n) => !n.isRead && !n.isStale && n.origin !== 'system').length
+              : 0;
             const isOpen = openGroups[grp.key];
             const Icon = grp.icon;
 

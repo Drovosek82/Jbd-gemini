@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService } from '../lib/esp32WifiService';
+import { mqttCloudService } from '../lib/mqttCloudService';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
@@ -30,17 +31,21 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
   useEffect(() => {
     const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
     const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
+    const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
     const unsubTheme = themeManager.subscribe(() => setTick((t) => t + 1));
     const unsubFw = firmwareUpdates.subscribe(() => setTick((t) => t + 1));
     const unsubApp = appSettings.subscribe(() => setTick((t) => t + 1));
+    const freshTimer = window.setInterval(() => setTick((t) => t + 1), 5000);
     return () => {
       unsubBle();
       unsubWifi();
+      unsubMqtt();
       unsubLang();
       unsubTheme();
       unsubFw();
       unsubApp();
+      window.clearInterval(freshTimer);
     };
   }, []);
 
@@ -53,10 +58,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
   const isDark = themeManager.theme === 'dark';
 
   const activeAlarms = Object.values(bms.protection || {}).filter(Boolean).length;
-  // ONLY unread critical (danger) and warning count in badge
-  const unreadCritWarn = bleManager.notifications.filter(
-    (n) => !n.isRead && (n.severity === 'danger' || n.severity === 'warning')
-  ).length;
+  // ONLY unread critical (danger) and warning alerts from live data count in badge
+  const unreadCritWarn = bleManager.getUnreadLiveAlertCount();
   const fwUpdateCount = firmwareUpdates.getUpdateCount();
 
   // 5 primary navigation items matching mobile bottom bar

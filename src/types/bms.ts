@@ -232,4 +232,7 @@ export interface AlertNotificationItem {
   unit?: string;
   severity: AlertSeverity;
   isRead: boolean;
+  origin?: 'live' | 'system';
+  isStale?: boolean;
+  isOfflineNotice?: boolean;
 }

@@ -669,6 +669,8 @@ class Esp32WifiService {
         cycle_count: Number(payload.cycle_count || 0),
         created_at: new Date().toISOString(),
         isOnline: true,
+        bmsConnected: true,
+        source: 'wifi',
       });
 
       // Also update matching slot in nodesList
