@@ -197,26 +197,30 @@ export const ConnectionPage: React.FC<ConnectionPageProps> = ({
           </p>
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenMqttSetup || onOpenConnectModal}
-          className="jbd-card rounded-2xl p-5 text-left space-y-2 hover:border-emerald-500/60 transition-colors cursor-pointer min-h-[120px] flex flex-col justify-between"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
-              <Cloud className="w-5 h-5" />
+        <div className="relative jbd-card rounded-2xl hover:border-emerald-500/60 transition-colors min-h-[120px] flex">
+          <button
+            type="button"
+            onClick={onOpenMqttSetup || onOpenConnectModal}
+            className="w-full p-5 text-left space-y-2 cursor-pointer flex flex-col justify-between rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+          >
+            <div className="flex items-center gap-3 pr-8">
+              <div className="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                <Cloud className="w-5 h-5" />
+              </div>
+              <div className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                {uk ? 'Хмара (MQTT)' : 'Cloud (MQTT)'}
+              </div>
             </div>
-            <div className="text-base font-bold inline-flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
-              <span>{uk ? 'Хмара (MQTT)' : 'Cloud (MQTT)'}</span>
-              <InfoTip term="mqtt" />
-            </div>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+              {uk
+                ? 'Перегляд стану батарей через інтернет із будь-якого місця.'
+                : 'Check your batteries over the internet from anywhere.'}
+            </p>
+          </button>
+          <div className="absolute top-7 right-4">
+            <InfoTip term="mqtt" />
           </div>
-          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            {uk
-              ? 'Перегляд стану батарей через інтернет із будь-якого місця.'
-              : 'Check your batteries over the internet from anywhere.'}
-          </p>
-        </button>
+        </div>
 
         <button
           type="button"
