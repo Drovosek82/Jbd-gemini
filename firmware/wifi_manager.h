@@ -7,40 +7,174 @@
 inline Preferences preferences;
 
 #if !defined(FW_ROLE_REPEATER)
-// ─── BMS Config Functions (Preferences) ──────────────────
-inline bool saveBMSConfig(const String& mac) {
-  Serial.printf("[Config] Saving BMS MAC: %s\n", mac.c_str());
-  preferences.begin("bms_app", false);
-  bool success = preferences.putString("bms_mac", mac);
-  success &= preferences.putBool("has_bms", true);
+// ─── BMS Config Functions (Preferences, multi-slot) ──────
+inline bool saveBMSConfig(int slotIdx, const String& mac, const String& name, uint8_t virtualNodeId, uint8_t addrType) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  Serial.printf("[Config] Saving BMS slot %d: mac=%s name=%s vNodeId=%u addrType=%u\n",
+                slotIdx, mac.c_str(), name.c_str(), (unsigned)virtualNodeId, (unsigned)addrType);
+
+  char kMac[16], kName[16], kNid[16], kAtype[16];
+  snprintf(kMac, sizeof(kMac), "bms_mac_%d", slotIdx);
+  snprintf(kName, sizeof(kName), "bms_name_%d", slotIdx);
+  snprintf(kNid, sizeof(kNid), "bms_nid_%d", slotIdx);
+  snprintf(kAtype, sizeof(kAtype), "bms_atype_%d", slotIdx);
+
+  if (!preferences.begin("bms_app", false)) {
+    Serial.println("[Config] Failed to open NVS (bms_app) to save BMS slot");
+    return false;
+  }
+
+  bool success = true;
+  if (mac.length() > 0) {
+    success &= (preferences.putString(kMac, mac) == mac.length());
+  } else {
+    preferences.remove(kMac);
+  }
+  if (name.length() > 0) {
+    preferences.putString(kName, name);
+  } else {
+    preferences.remove(kName);
+  }
+  preferences.putUChar(kNid, virtualNodeId);
+  preferences.putUChar(kAtype, addrType);
+
+  if (slotIdx == 0) {
+    if (mac.length() > 0) {
+      preferences.putString("bms_mac", mac);
+      preferences.putString("name", name);
+      preferences.putBool("has_bms", true);
+    } else {
+      preferences.remove("bms_mac");
+      preferences.remove("has_bms");
+    }
+  }
   preferences.end();
-  delay(50);
+  delay(20);
 
   if (success) {
-    BMS_MAC = mac;
+    bmsSlots[slotIdx].mac = mac;
+    bmsSlots[slotIdx].name = name;
+    bmsSlots[slotIdx].virtualNodeId = virtualNodeId;
+    bmsSlots[slotIdx].addrType = addrType;
+    if (slotIdx == 0) {
+      BMS_MAC = mac;
+      BMS_NAME = name;
+    }
     return true;
   }
   return false;
 }
 
+inline bool saveBMSConfig(const String& mac) {
+  return saveBMSConfig(0, mac, bmsSlots[0].name, bmsSlots[0].virtualNodeId, bmsSlots[0].addrType);
+}
+
 inline void loadBMSConfig() {
-  preferences.begin("bms_app", true);
-  String mac = preferences.getString("bms_mac", "");
-  bool has_bms = preferences.getBool("has_bms", false);
+  if (!preferences.begin("bms_app", true)) return;
+
+  String legacyMac = preferences.getString("bms_mac", "");
+  String legacyName = preferences.getString("name", "");
+  bool hasLegacyFlag = preferences.getBool("has_bms", false);
+
+  bool migratedSlot0 = false;
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    char kMac[16], kName[16], kNid[16], kAtype[16];
+    snprintf(kMac, sizeof(kMac), "bms_mac_%d", i);
+    snprintf(kName, sizeof(kName), "bms_name_%d", i);
+    snprintf(kNid, sizeof(kNid), "bms_nid_%d", i);
+    snprintf(kAtype, sizeof(kAtype), "bms_atype_%d", i);
+
+    bool hasMacKey = preferences.isKey(kMac);
+    bool hasNidKey = preferences.isKey(kNid);
+
+    bmsSlots[i].mac = preferences.getString(kMac, "");
+    bmsSlots[i].name = preferences.getString(kName, "");
+    bmsSlots[i].addrType = preferences.getUChar(kAtype, 0);
+
+#if defined(FW_ROLE_HUB)
+    bmsSlots[i].virtualNodeId = 1;
+#else
+    if (hasNidKey) {
+      uint8_t v = preferences.getUChar(kNid, 0);
+      bmsSlots[i].virtualNodeId = (v >= 2 && v <= MESH_MAX_NODES) ? v : 0;
+    } else if (i == 0) {
+      bmsSlots[i].virtualNodeId = (nodeId >= 2 && nodeId <= MESH_MAX_NODES) ? nodeId : 0;
+      migratedSlot0 = true;
+    } else {
+      bmsSlots[i].virtualNodeId = 0;
+    }
+#endif
+
+    if (i == 0 && !hasMacKey && bmsSlots[0].mac.length() == 0 && hasLegacyFlag && legacyMac.length() > 0) {
+      bmsSlots[0].mac = legacyMac;
+      bmsSlots[0].name = legacyName.length() > 0 ? legacyName : String("JBD-BMS");
+      migratedSlot0 = true;
+    }
+  }
   preferences.end();
 
-  if (has_bms && mac.length() > 0) {
-    BMS_MAC = mac;
-    Serial.printf("[Config] Found saved BMS MAC: %s\n", BMS_MAC.c_str());
+#if defined(FW_ROLE_NODE)
+  // Guard against accidental duplicates loaded from NVS
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    uint8_t nid = bmsSlots[i].virtualNodeId;
+    if (nid == 0) continue;
+    for (int j = i + 1; j < MAX_LOCAL_BMS; j++) {
+      if (bmsSlots[j].virtualNodeId == nid) {
+        Serial.printf("[Config] Duplicate virtualNodeId=%u on slot %d, disabling slot %d\n",
+                      (unsigned)nid, j, j);
+        bmsSlots[j].virtualNodeId = 0;
+      }
+    }
+  }
+#endif
+
+  if (migratedSlot0) {
+    saveBMSConfig(0, bmsSlots[0].mac, bmsSlots[0].name, bmsSlots[0].virtualNodeId, bmsSlots[0].addrType);
+  }
+
+  BMS_MAC = bmsSlots[0].mac;
+  BMS_NAME = bmsSlots[0].name;
+
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    if (bmsSlots[i].mac.length() > 0 || bmsSlots[i].virtualNodeId >= 2) {
+      Serial.printf("[Config] Slot %d: mac=%s name=%s vNodeId=%u\n",
+                    i, bmsSlots[i].mac.c_str(), bmsSlots[i].name.c_str(),
+                    (unsigned)bmsSlots[i].virtualNodeId);
+    }
   }
 }
 
-inline void resetBMSConfig() {
-  preferences.begin("bms_app", false);
-  preferences.remove("bms_mac");
-  preferences.remove("has_bms");
-  preferences.end();
-  BMS_MAC = "";
+inline void resetBMSConfig(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
+  char kMac[16], kName[16], kNid[16], kAtype[16];
+  snprintf(kMac, sizeof(kMac), "bms_mac_%d", slotIdx);
+  snprintf(kName, sizeof(kName), "bms_name_%d", slotIdx);
+  snprintf(kNid, sizeof(kNid), "bms_nid_%d", slotIdx);
+  snprintf(kAtype, sizeof(kAtype), "bms_atype_%d", slotIdx);
+
+  if (preferences.begin("bms_app", false)) {
+    preferences.remove(kMac);
+    preferences.remove(kName);
+    preferences.remove(kNid);
+    preferences.remove(kAtype);
+    if (slotIdx == 0) {
+      preferences.remove("bms_mac");
+      preferences.remove("has_bms");
+    }
+    preferences.end();
+  }
+  bmsSlots[slotIdx].mac = "";
+  bmsSlots[slotIdx].name = "";
+  bmsSlots[slotIdx].addrType = 0;
+#if defined(FW_ROLE_HUB)
+  bmsSlots[slotIdx].virtualNodeId = 1;
+#else
+  bmsSlots[slotIdx].virtualNodeId = 0;
+#endif
+  if (slotIdx == 0) {
+    BMS_MAC = "";
+    BMS_NAME = "";
+  }
 }
 #endif
 
@@ -267,7 +401,10 @@ inline void initWiFiManager() {
 inline void scanWiFiNetworks(String networks[], int& count, int maxNetworks = 20) {
   count = 0;
 #if defined(FW_ROLE_NODE)
-  BLEDevice::getScan()->stop();
+  if (NimBLEDevice::getInitialized()) {
+    NimBLEScan* sc = NimBLEDevice::getScan();
+    if (sc) sc->stop();
+  }
   delay(80);
 #endif
   if (WiFi.getMode() == WIFI_OFF) WiFi.mode(WIFI_AP_STA);

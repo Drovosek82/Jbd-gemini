@@ -382,6 +382,7 @@ inline size_t hubNodeOtaBinSize = 0;
 #if defined(FW_ROLE_NODE)
 inline bool nodeOtaInProgress = false;
 inline bool pendingOtaReady = false;
+inline uint8_t pendingOtaTargetNodeId = 0;
 inline MeshOtaRequestPayload pendingOtaReq;
 inline uint8_t knownHubMac[6] = {0};
 inline bool hasKnownHubMac = false;
@@ -727,8 +728,10 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     }
     return;
   }
-  if (nodeId == 1) return; // Reserved ID=1: ignore directed OTA/commands until user changes ID
-  if (hdr.msgType == MSG_OTA_REQUEST && hdr.nodeId == nodeId && payloadLen >= sizeof(MeshOtaRequestPayload)) {
+  if (hdr.nodeId == 1) return; // Reserved ID=1: ignore directed OTA/commands
+  bool matchesOtaId = (hdr.nodeId >= 2 && hdr.nodeId <= MESH_MAX_NODES) &&
+                      (hdr.nodeId == nodeId || findSlotByVirtualNodeId(hdr.nodeId) >= 0);
+  if (hdr.msgType == MSG_OTA_REQUEST && matchesOtaId && payloadLen >= sizeof(MeshOtaRequestPayload)) {
     MeshOtaRequestPayload req;
     memcpy(&req, payload, sizeof(req));
     if (!hasKnownHubMac || srcMac == nullptr || memcmp(srcMac, knownHubMac, 6) != 0 || hdr.ttl != MESH_MAX_TTL) {
@@ -745,22 +748,25 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       st.state = OTA_NODE_ST_ERROR;
       st.errorCode = 1;
       strncpy(st.errorMsg, "imageKey mismatch", sizeof(st.errorMsg) - 1);
-      sendMeshPacket(MSG_OTA_STATUS, nodeId, MESH_MAX_TTL, &st, sizeof(st));
+      sendMeshPacket(MSG_OTA_STATUS, hdr.nodeId, MESH_MAX_TTL, &st, sizeof(st));
       return;
     }
     if (!nodeOtaInProgress && !pendingOtaReady) {
       pendingOtaReq = req;
+      pendingOtaTargetNodeId = hdr.nodeId;
       pendingOtaReady = true;
-      Serial.printf("[Node-OTA] Accepted OTA request id=%u for key=%s\n", req.otaId, req.imageKey);
+      Serial.printf("[Node-OTA] Accepted OTA request id=%u for key=%s (nid=%u)\n",
+                    req.otaId, req.imageKey, (unsigned)hdr.nodeId);
       MeshOtaStatusPayload st;
       memset(&st, 0, sizeof(st));
       st.otaId = req.otaId;
       st.state = OTA_NODE_ST_ACCEPTED;
-      sendMeshPacket(MSG_OTA_STATUS, nodeId, MESH_MAX_TTL, &st, sizeof(st));
+      sendMeshPacket(MSG_OTA_STATUS, hdr.nodeId, MESH_MAX_TTL, &st, sizeof(st));
     }
     return;
   }
-  if ((hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM) && hdr.nodeId == nodeId) {
+  if ((hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM) &&
+      findSlotByVirtualNodeId(hdr.nodeId) >= 0) {
     if (nodeOtaInProgress) return; // 3.2: Ignore commands during OTA
     lastHubHeartbeat = millis();
     if (!pendingNodeCmdReady) {
@@ -1005,45 +1011,61 @@ inline void handleEspnowScan() {
 }
 
 #if defined(FW_ROLE_NODE)
-// ─── Node Telemetry Broadcast ─────────────────────────────
-inline void meshBroadcastTelemetry() {
+// ─── Node Telemetry Broadcast (per BmsSlot) ───────────────
+inline void meshBroadcastTelemetry(int slotIdx) {
   if (!meshInitialized || meshRadioScanLocked) return;
-  if (nodeId == 1) return; // Reserved ID=1: do not transmit until Node ID is changed (2..10)
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
+
+  BmsSlot& sl = bmsSlots[slotIdx];
+  uint8_t txNodeId = sl.virtualNodeId;
+  if (txNodeId < 2 || txNodeId > MESH_MAX_NODES) return; // 0=disabled, 1=reserved for Hub
+  if (isDuplicateVirtualNodeId(slotIdx, txNodeId)) return;
 
   MeshBasicInfoPayload info;
   memset(&info, 0, sizeof(info));
 
   uint8_t cellCnt = 0;
+  bool isConn = sl.connected;
   float cellsSnapshot[24];
   memset(cellsSnapshot, 0, sizeof(cellsSnapshot));
 
   if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-    info.voltage_cV = (uint16_t)round(bmsData.totalVoltage * 100.0f);
-    info.current_cA = (int16_t)round(bmsData.current * 100.0f);
-    info.capRem_cAh = (uint16_t)round(bmsData.capacityRemaining * 100.0f);
-    info.capTot_cAh = (uint16_t)round(bmsData.capacityTotal * 100.0f);
-    info.cycleCount = bmsData.cycleCount;
-    info.balanceStatus = bmsData.balanceStatus;
-    info.balanceStatusHigh = bmsData.balanceStatusHigh;
-    info.protectionStatus = bmsData.protectionStatus;
-    info.soc = bmsData.soc;
-    info.fetStatus = bmsData.fetStatus;
-    info.cellCount = bmsData.cellCount;
-    info.tempSensorCount = bmsData.tempSensorCount;
-    info.softwareVersion = bmsData.softwareVersion;
-    info.bmsConnected = bmsConnected ? 1 : 0;
+    const BMSData& d = sl.data;
+    info.voltage_cV = (uint16_t)round(d.totalVoltage * 100.0f);
+    info.current_cA = (int16_t)round(d.current * 100.0f);
+    info.capRem_cAh = (uint16_t)round(d.capacityRemaining * 100.0f);
+    info.capTot_cAh = (uint16_t)round(d.capacityTotal * 100.0f);
+    info.cycleCount = d.cycleCount;
+    info.balanceStatus = d.balanceStatus;
+    info.balanceStatusHigh = d.balanceStatusHigh;
+    info.protectionStatus = d.protectionStatus;
+    info.soc = d.soc;
+    info.fetStatus = d.fetStatus;
+    info.cellCount = d.cellCount;
+    info.tempSensorCount = d.tempSensorCount;
+    info.softwareVersion = d.softwareVersion;
+    info.bmsConnected = isConn ? 1 : 0;
     for (int i = 0; i < 6; i++) {
-      info.temperatures_dC[i] = (int16_t)round(bmsData.temperatures[i] * 10.0f);
+      info.temperatures_dC[i] = (int16_t)round(d.temperatures[i] * 10.0f);
     }
-    String effectiveName = nodeName.length() > 0 ? nodeName : (BMS_NAME.length() > 0 ? BMS_NAME : ("Node-" + String(nodeId)));
+    String effectiveName;
+    if (sl.name.length() > 0 && sl.name != "JBD-BMS") {
+      effectiveName = sl.name;
+    } else if (slotIdx == 0 && nodeName.length() > 0) {
+      effectiveName = nodeName;
+    } else if (nodeName.length() > 0) {
+      effectiveName = nodeName + "-S" + String(slotIdx + 1);
+    } else {
+      effectiveName = "Node-" + String(txNodeId);
+    }
     strncpy(info.nodeName, safeCStr(effectiveName.c_str(), "Node"), sizeof(info.nodeName) - 1);
     info.nodeName[sizeof(info.nodeName) - 1] = '\0';
-    strncpy(info.prodDate, safeCStr(bmsData.productionDate.c_str(), ""), sizeof(info.prodDate) - 1);
+    strncpy(info.prodDate, safeCStr(d.productionDate.c_str(), ""), sizeof(info.prodDate) - 1);
     info.prodDate[sizeof(info.prodDate) - 1] = '\0';
 
-    cellCnt = bmsData.cellCount;
+    cellCnt = d.cellCount;
     for (int i = 0; i < cellCnt && i < 24; i++) {
-      cellsSnapshot[i] = bmsData.cellVoltages[i];
+      cellsSnapshot[i] = d.cellVoltages[i];
     }
     xSemaphoreGive(bmsDataMutex);
   }
@@ -1062,9 +1084,9 @@ inline void meshBroadcastTelemetry() {
     info.staIp[3] = nodeStaIp[3];
   }
 
-  sendMeshPacket(MSG_BASIC_INFO, nodeId, MESH_MAX_TTL, &info, sizeof(info));
+  sendMeshPacket(MSG_BASIC_INFO, txNodeId, MESH_MAX_TTL, &info, sizeof(info));
 
-  if (bmsConnected && cellCnt > 0) {
+  if (isConn && cellCnt > 0) {
     delay(8);
     MeshCells1To16Payload c1;
     memset(&c1, 0, sizeof(c1));
@@ -1072,7 +1094,7 @@ inline void meshBroadcastTelemetry() {
     for (int i = 0; i < 16 && i < cellCnt; i++) {
       c1.cells_mV[i] = (uint16_t)round(cellsSnapshot[i] * 1000.0f);
     }
-    sendMeshPacket(MSG_CELLS_1_16, nodeId, MESH_MAX_TTL, &c1, sizeof(c1));
+    sendMeshPacket(MSG_CELLS_1_16, txNodeId, MESH_MAX_TTL, &c1, sizeof(c1));
 
     if (cellCnt > 16) {
       delay(8);
@@ -1082,7 +1104,7 @@ inline void meshBroadcastTelemetry() {
       for (int i = 16; i < 24 && i < cellCnt; i++) {
         c2.cells_mV[i - 16] = (uint16_t)round(cellsSnapshot[i] * 1000.0f);
       }
-      sendMeshPacket(MSG_CELLS_17_24, nodeId, MESH_MAX_TTL, &c2, sizeof(c2));
+      sendMeshPacket(MSG_CELLS_17_24, txNodeId, MESH_MAX_TTL, &c2, sizeof(c2));
     }
   }
 }
@@ -1094,6 +1116,9 @@ inline void processNodeOta() {
   nodeOtaInProgress = true;
 
   MeshOtaRequestPayload req = pendingOtaReq;
+  uint8_t otaReplyId = (pendingOtaTargetNodeId >= 2 && pendingOtaTargetNodeId <= MESH_MAX_NODES)
+                         ? pendingOtaTargetNodeId
+                         : nodeId;
 
   auto sendStatus = [&](uint8_t state, uint8_t pct, uint8_t errCode, const char* msg) {
     MeshOtaStatusPayload st;
@@ -1104,7 +1129,7 @@ inline void processNodeOta() {
     st.errorCode = errCode;
     strncpy(st.versionStr, req.expectedVersion, sizeof(st.versionStr) - 1);
     strncpy(st.errorMsg, msg, sizeof(st.errorMsg) - 1);
-    sendMeshPacket(MSG_OTA_STATUS, nodeId, MESH_MAX_TTL, &st, sizeof(st));
+    sendMeshPacket(MSG_OTA_STATUS, otaReplyId, MESH_MAX_TTL, &st, sizeof(st));
   };
 
   Serial.printf("[Node-OTA] Connecting to Hub SoftAP: SSID='%s' ch=%d...\n", req.apSsid, req.channel);
@@ -1335,7 +1360,7 @@ inline void processNodeOta() {
   ESP.restart();
 }
 
-// ─── Node: Process Remote MOSFET & EEPROM Commands ────────
+// ─── Node: Process Remote MOSFET & EEPROM Commands (per slot) ─
 inline void processPendingNodeCommand() {
   if (nodeOtaInProgress || !pendingNodeCmdReady) return;
 
@@ -1352,6 +1377,11 @@ inline void processPendingNodeCommand() {
   memcpy(&hdr, localBuf, sizeof(MeshHeader));
   const uint8_t* payload = localBuf + sizeof(MeshHeader);
 
+  int slotIdx = findSlotByVirtualNodeId(hdr.nodeId);
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
+  BmsSlot& sl = bmsSlots[slotIdx];
+  uint8_t replyId = sl.virtualNodeId;
+
   if (hdr.msgType == MSG_CMD_MOSFET && len >= sizeof(MeshHeader) + sizeof(MeshCmdMosfetPayload)) {
     MeshCmdMosfetPayload cmd;
     memcpy(&cmd, payload, sizeof(cmd));
@@ -1362,17 +1392,17 @@ inline void processPendingNodeCommand() {
     ack.ackForMsgType = MSG_CMD_MOSFET;
     ack.hasEeprom = 0;
 
-    if (!bmsConnected) {
+    if (!sl.connected) {
       ack.status = 1;
     } else {
-      isEEPROMBusy = true;
+      sl.isBusy = true;
       if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
-      controlMOSFET(cmd.mask);
+      controlMOSFET(cmd.mask, slotIdx);
       if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-      isEEPROMBusy = false;
+      sl.isBusy = false;
       ack.status = 0;
     }
-    sendMeshPacket(MSG_ACK_RESP, nodeId, MESH_MAX_TTL, &ack, 5);
+    sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, 5);
     return;
   }
 
@@ -1385,22 +1415,22 @@ inline void processPendingNodeCommand() {
     ack.reqId = cmd.reqId;
     ack.ackForMsgType = MSG_CMD_EEPROM;
 
-    if (!bmsConnected) {
+    if (!sl.connected) {
       ack.status = 1;
       ack.hasEeprom = 0;
-      sendMeshPacket(MSG_ACK_RESP, nodeId, MESH_MAX_TTL, &ack, 5);
+      sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, 5);
       return;
     }
 
-    isEEPROMBusy = true;
+    sl.isBusy = true;
     if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
 
-    if (!enterFactoryMode()) {
+    if (!enterFactoryMode(slotIdx)) {
       if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-      isEEPROMBusy = false;
+      sl.isBusy = false;
       ack.status = 2;
       ack.hasEeprom = 0;
-      sendMeshPacket(MSG_ACK_RESP, nodeId, MESH_MAX_TTL, &ack, 5);
+      sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, 5);
       return;
     }
 
@@ -1408,7 +1438,7 @@ inline void processPendingNodeCommand() {
       uint16_t val = 0;
       for (int i = 0; i < MESH_EEPROM_REGS; i++) {
         delay(35);
-        ack.regs[i] = readEEPROMReg(MESH_REG_ADDRS[i], val) ? val : 0;
+        ack.regs[i] = readEEPROMReg(MESH_REG_ADDRS[i], val, slotIdx) ? val : 0;
       }
 
       uint8_t errCmd[7] = {0xDD, 0xA5, REG_ERROR_CNTS, 0x00, 0x00, 0x00, 0x77};
@@ -1416,41 +1446,42 @@ inline void processPendingNodeCommand() {
       errCmd[4] = (cs >> 8) & 0xFF;
       errCmd[5] = cs & 0xFF;
       delay(40);
-      if (sendBMSCommand(errCmd, sizeof(errCmd), 550) && bmsResponseLength >= 27 && bmsResponse[1] == REG_ERROR_CNTS && bmsResponse[2] == 0x00) {
+      if (sendBMSCommand(errCmd, sizeof(errCmd), 550, slotIdx) &&
+          sl.bmsResponseLength >= 27 && sl.bmsResponse[1] == REG_ERROR_CNTS && sl.bmsResponse[2] == 0x00) {
         for (int i = 0; i < MESH_ERROR_CNTS; i++) {
-          ack.errorCounts[i] = (bmsResponse[4 + i * 2] << 8) | bmsResponse[4 + i * 2 + 1];
+          ack.errorCounts[i] = (sl.bmsResponse[4 + i * 2] << 8) | sl.bmsResponse[4 + i * 2 + 1];
         }
       }
 
-      exitFactoryModeWithoutSave();
+      exitFactoryModeWithoutSave(slotIdx);
       ack.status = 0;
       ack.hasEeprom = 1;
       if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-      isEEPROMBusy = false;
-      sendMeshPacket(MSG_ACK_RESP, nodeId, MESH_MAX_TTL, &ack, sizeof(MeshAckPayload));
+      sl.isBusy = false;
+      sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, sizeof(MeshAckPayload));
     } else {
       bool ok = true;
       for (int i = 0; i < MESH_EEPROM_REGS; i++) {
         if ((cmd.writeMask >> i) & 1ULL) {
           if (MESH_REG_ADDRS[i] == REG_MFG_DATE || MESH_REG_ADDRS[i] == REG_SERIAL_NUM) continue;
           delay(40);
-          if (!writeEEPROMReg(MESH_REG_ADDRS[i], cmd.regs[i])) {
+          if (!writeEEPROMReg(MESH_REG_ADDRS[i], cmd.regs[i], slotIdx)) {
             ok = false;
           }
         }
       }
       delay(50);
       if (ok) {
-        exitFactoryModeSave();
+        exitFactoryModeSave(slotIdx);
         ack.status = 0;
       } else {
-        exitFactoryModeWithoutSave();
+        exitFactoryModeWithoutSave(slotIdx);
         ack.status = 3;
       }
       ack.hasEeprom = 0;
       if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-      isEEPROMBusy = false;
-      sendMeshPacket(MSG_ACK_RESP, nodeId, MESH_MAX_TTL, &ack, 5);
+      sl.isBusy = false;
+      sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, 5);
     }
   }
 }

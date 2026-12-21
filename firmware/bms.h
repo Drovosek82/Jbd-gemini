@@ -1,10 +1,13 @@
-// bms.h - BMS BLE Communication Module (Header-only)
+// bms.h - Multi-slot BMS BLE Communication Module (NimBLE-Arduino 1.4.x, Header-only)
 #pragma once
 
 #include "GLOBAL_STATE.h"
 #include <Preferences.h>
 
 #if !defined(FW_ROLE_REPEATER)
+
+// Forward declaration for provisioning stop when BMS connects
+void stopBleProvisioning();
 
 // Full 52-Register EEPROM Map & 11 Error Counters (JBD BMS / Overkill Solar Specification)
 #define REG_DESIGN_CAP      0x10
@@ -69,139 +72,230 @@
 #define NTC_OPEN_RAW        2431  // -30.0 C
 #define NTC_SHORTED_RAW     4231  // +150.0 C
 
-// BLE Callbacks - No filtering, show all devices
-class MyAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks {
-  void onResult(BLEAdvertisedDevice advertisedDevice) {
-    String deviceName = advertisedDevice.getName().c_str();
-    String deviceAddress = advertisedDevice.getAddress().toString().c_str();
-    int rssi = advertisedDevice.getRSSI();
+// ─── Slot Lookup & Virtual Node ID Validation ──────────────
+inline int findSlotByTxChar(const NimBLERemoteCharacteristic* pChar) {
+  if (pChar == nullptr) return -1;
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    if (bmsSlots[i].pTxCharacteristic == pChar || bmsSlots[i].lastNotifiedTxChar == pChar) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+inline int findSlotByClient(const NimBLEClient* pClient) {
+  if (pClient == nullptr) return -1;
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    if (bmsSlots[i].pClient == pClient) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+inline bool isDuplicateVirtualNodeId(int slotIdx, uint8_t nid) {
+  if (nid == 0) return false;
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    if (i != slotIdx && bmsSlots[i].virtualNodeId == nid) {
+      return true;
+    }
+  }
+  return false;
+}
+
+inline bool isVirtualNodeIdValid(int slotIdx, uint8_t nid, String& outError) {
+#if defined(FW_ROLE_HUB)
+  (void)slotIdx;
+  if (nid != 1) {
+    outError = STR_ERR_NODE_ID_RESERVED;
+    return false;
+  }
+  return true;
+#else
+  if (nid == 0) return true; // 0 = unassigned / ESP-NOW disabled for this slot
+  if (nid == 1) {
+    outError = STR_ERR_NODE_ID_RESERVED;
+    return false;
+  }
+  if (nid < 2 || nid > MESH_MAX_NODES) {
+    outError = STR_ERR_BAD_VIRTUAL_ID;
+    return false;
+  }
+  if (isDuplicateVirtualNodeId(slotIdx, nid)) {
+    outError = STR_ERR_DUP_VIRTUAL_ID;
+    return false;
+  }
+  return true;
+#endif
+}
+
+inline int findSlotByVirtualNodeId(uint8_t vNodeId) {
+#if defined(FW_ROLE_HUB)
+  return (vNodeId == 1) ? 0 : -1;
+#else
+  if (vNodeId < 2 || vNodeId > MESH_MAX_NODES) return -1;
+  int found = -1;
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    if (bmsSlots[i].virtualNodeId == vNodeId) {
+      if (found >= 0) return -1; // duplicate safety guard
+      found = i;
+    }
+  }
+  return found;
+#endif
+}
+
+inline bool isAnyLocalSlotBusy() {
+  if (isEEPROMBusy) return true;
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    if (bmsSlots[i].isBusy) return true;
+  }
+  return false;
+}
+
+inline int8_t findScannedAddrType(const String& mac) {
+  for (int i = 0; i < bmsCount; i++) {
+    int pipe = availableBMS[i].indexOf('|');
+    if (pipe > 0) {
+      String dMac = availableBMS[i].substring(0, pipe);
+      if (dMac.equalsIgnoreCase(mac)) {
+        return (int8_t)availableBMSAddrType[i];
+      }
+    }
+  }
+  return -1;
+}
+
+// ─── NimBLE Callbacks ──────────────────────────────────────
+class MyAdvertisedDeviceCallbacks : public NimBLEAdvertisedDeviceCallbacks {
+  void onResult(NimBLEAdvertisedDevice* advertisedDevice) override {
+    if (!advertisedDevice) return;
+    String deviceName = advertisedDevice->getName().c_str();
+    String deviceAddress = advertisedDevice->getAddress().toString().c_str();
+    uint8_t addrType = advertisedDevice->getAddressType();
+    int rssi = advertisedDevice->getRSSI();
 
     for (int i = 0; i < bmsCount; i++) {
       if (availableBMS[i].startsWith(deviceAddress + "|")) return;
     }
 
-    String displayName = deviceName.length() > 0 ? deviceName : "Unknown_" + deviceAddress.substring(12);
+    String displayName = deviceName.length() > 0
+      ? deviceName
+      : "Unknown_" + (deviceAddress.length() >= 12 ? deviceAddress.substring(12) : deviceAddress);
 
-    Serial.printf("[BLE] Found device: %s - %s (%d dBm)\n",
-                  deviceAddress.c_str(), displayName.c_str(), rssi);
+    Serial.printf("[BLE] Found device: %s (type=%u) - %s (%d dBm)\n",
+                  deviceAddress.c_str(), (unsigned)addrType, displayName.c_str(), rssi);
 
     if (bmsCount < 20) {
       availableBMS[bmsCount] = deviceAddress + "|" + displayName + "|" + String(rssi);
+      availableBMSAddrType[bmsCount] = addrType;
       bmsCount++;
     }
   }
 };
 
-inline BLERemoteCharacteristic* lastNotifiedTxChar = nullptr;
-
-class MyClientCallback : public BLEClientCallbacks {
-  void onConnect(BLEClient* pclient) {
-    Serial.println("[BLE] Connected to GATT server");
+class MyClientCallback : public NimBLEClientCallbacks {
+  void onConnect(NimBLEClient* pclient) override {
+    int slotIdx = findSlotByClient(pclient);
+    Serial.printf("[BLE] Connected to GATT server (slot %d)\n", slotIdx);
   }
 
-  void onDisconnect(BLEClient* pclient) {
-    Serial.println("[BLE] Disconnected from GATT server");
-    bmsConnected = false;
-    bleRxLen = 0;
-    lastNotifiedTxChar = nullptr;
+  void onDisconnect(NimBLEClient* pclient) override {
+    int slotIdx = findSlotByClient(pclient);
+    Serial.printf("[BLE] Disconnected from GATT server (slot %d)\n", slotIdx);
+    if (slotIdx >= 0 && slotIdx < MAX_LOCAL_BMS) {
+      BmsSlot& sl = bmsSlots[slotIdx];
+      sl.connected = false;
+      sl.bleRxLen = 0;
+      sl.newDataReceived = false;
+      sl.pTxCharacteristic = nullptr;
+      sl.pRxCharacteristic = nullptr;
+      sl.lastNotifiedTxChar = nullptr;
+      sl.lastBleChunkLen = 0;
+      sl.lastBleChunkMs = 0;
+    }
   }
 };
 
-// BLE Notification Callback with robust packet length reassembly
-inline uint8_t lastBleChunk[24];
-inline size_t lastBleChunkLen = 0;
-inline unsigned long lastBleChunkMs = 0;
+inline MyAdvertisedDeviceCallbacks _bmsScanCallbacks;
+inline MyClientCallback _bmsClientCallbacks;
 
-inline void notifyCallback(BLERemoteCharacteristic* pBLERemoteCharacteristic,
+// BLE Notification Callback with per-slot packet reassembly
+inline void notifyCallback(NimBLERemoteCharacteristic* pChar,
                            uint8_t* pData, size_t length, bool isNotify) {
+  (void)isNotify;
   if (pData == nullptr || length == 0) return;
+
+  int slotIdx = findSlotByTxChar(pChar);
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
+  BmsSlot& sl = bmsSlots[slotIdx];
 
   // Ignore exact duplicate BLE notify frames arriving back-to-back (within 40 ms)
   unsigned long nowMs = millis();
-  if (length <= sizeof(lastBleChunk) && length == lastBleChunkLen &&
-      (nowMs - lastBleChunkMs) < 40 && memcmp(pData, lastBleChunk, length) == 0) {
-    Serial.println("[BLE] Duplicate notify chunk ignored");
+  if (length <= sizeof(sl.lastBleChunk) && length == sl.lastBleChunkLen &&
+      (nowMs - sl.lastBleChunkMs) < 40 && memcmp(pData, sl.lastBleChunk, length) == 0) {
     return;
   }
-  if (length <= sizeof(lastBleChunk)) {
-    memcpy(lastBleChunk, pData, length);
-    lastBleChunkLen = length;
-    lastBleChunkMs = nowMs;
+  if (length <= sizeof(sl.lastBleChunk)) {
+    memcpy(sl.lastBleChunk, pData, length);
+    sl.lastBleChunkLen = length;
+    sl.lastBleChunkMs = nowMs;
   } else {
-    lastBleChunkLen = 0;
+    sl.lastBleChunkLen = 0;
   }
-
-  Serial.print("[BLE] Chunk received: ");
-  for (size_t i = 0; i < length; i++) {
-    Serial.printf("%02X ", pData[i]);
-  }
-  Serial.println();
 
   // Force-reset buffer on a new JBD response start header (0xDD 0x03 / 0xDD 0x04)
   if (length >= 2 && pData[0] == 0xDD && (pData[1] == 0x03 || pData[1] == 0x04)) {
-    if (bleRxLen > 0) {
-      Serial.println("[BLE] New 0xDD 0x03/0x04 start header - resetting buffer");
-    }
-    bleRxLen = 0;
-    memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
+    sl.bleRxLen = 0;
+    memset(sl.bleRxBuffer, 0, sizeof(sl.bleRxBuffer));
   }
 
-  if (bleRxLen == 0 && pData[0] != 0xDD) {
-    Serial.println("[BLE] Ignoring chunk without 0xDD start byte");
+  if (sl.bleRxLen == 0 && pData[0] != 0xDD) {
     return;
   }
 
-  if (bleRxLen + length > sizeof(bleRxBuffer)) {
-    Serial.println("[BLE] Buffer overflow - reset");
-    bleRxLen = 0;
-    memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
+  if (sl.bleRxLen + length > sizeof(sl.bleRxBuffer)) {
+    Serial.printf("[BLE][S%d] Buffer overflow - reset\n", slotIdx);
+    sl.bleRxLen = 0;
+    memset(sl.bleRxBuffer, 0, sizeof(sl.bleRxBuffer));
     return;
   }
 
-  memcpy(&bleRxBuffer[bleRxLen], pData, length);
-  bleRxLen += length;
+  memcpy(&sl.bleRxBuffer[sl.bleRxLen], pData, length);
+  sl.bleRxLen += (uint8_t)length;
 
-  Serial.printf("[BLE] Buffer: %d bytes\n", bleRxLen);
-
-  if (bleRxLen >= 4) {
-    uint8_t payloadLen = bleRxBuffer[3];
+  if (sl.bleRxLen >= 4) {
+    uint8_t payloadLen = sl.bleRxBuffer[3];
     uint16_t expectedLen = (uint16_t)payloadLen + 7;
-    if (expectedLen > sizeof(bleRxBuffer)) {
-      Serial.printf("[BLE] Invalid expected length %u - reset\n", (unsigned)expectedLen);
-      bleRxLen = 0;
-      memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
+    if (expectedLen > sizeof(sl.bleRxBuffer)) {
+      Serial.printf("[BLE][S%d] Invalid expected length %u - reset\n", slotIdx, (unsigned)expectedLen);
+      sl.bleRxLen = 0;
+      memset(sl.bleRxBuffer, 0, sizeof(sl.bleRxBuffer));
       return;
     }
 
-    if (bleRxLen >= expectedLen) {
-      bool headerOk = (bleRxBuffer[0] == 0xDD);
-      bool stopOk = (bleRxBuffer[expectedLen - 1] == 0x77);
-      // JBD checksum over [status, length, payload...] bytes (index 2 .. payloadLen+3)
+    if (sl.bleRxLen >= expectedLen) {
+      bool headerOk = (sl.bleRxBuffer[0] == 0xDD);
+      bool stopOk = (sl.bleRxBuffer[expectedLen - 1] == 0x77);
       uint16_t calcSum = 0;
       for (uint16_t i = 2; i < (uint16_t)(4 + payloadLen); i++) {
-        calcSum += bleRxBuffer[i];
+        calcSum += sl.bleRxBuffer[i];
       }
       uint16_t expectedSum = ((~calcSum) + 1) & 0xFFFF;
-      uint16_t packetSum = ((uint16_t)bleRxBuffer[expectedLen - 3] << 8) | bleRxBuffer[expectedLen - 2];
+      uint16_t packetSum = ((uint16_t)sl.bleRxBuffer[expectedLen - 3] << 8) | sl.bleRxBuffer[expectedLen - 2];
       bool crcOk = (expectedSum == packetSum);
 
       if (headerOk && stopOk && crcOk) {
-        Serial.printf("[BLE] Complete packet OK (%u bytes, CRC 0x%04X): ", (unsigned)expectedLen, packetSum);
-        for (uint16_t i = 0; i < expectedLen; i++) {
-          Serial.printf("%02X ", bleRxBuffer[i]);
-        }
-        Serial.println();
-
-        memcpy(bmsResponse, bleRxBuffer, expectedLen);
-        bmsResponseLength = expectedLen;
-        newDataReceived = true;
+        memcpy(sl.bmsResponse, sl.bleRxBuffer, expectedLen);
+        sl.bmsResponseLength = expectedLen;
+        sl.newDataReceived = true;
       } else {
-        Serial.printf("[BLE] Packet error (hdr=%d stop=%d crc=%d exp=0x%04X got=0x%04X) - reset\n",
-                      headerOk ? 1 : 0, stopOk ? 1 : 0, crcOk ? 1 : 0, expectedSum, packetSum);
+        Serial.printf("[BLE][S%d] Packet error (hdr=%d stop=%d crc=%d exp=0x%04X got=0x%04X)\n",
+                      slotIdx, headerOk ? 1 : 0, stopOk ? 1 : 0, crcOk ? 1 : 0, expectedSum, packetSum);
       }
 
-      bleRxLen = 0;
-      memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
+      sl.bleRxLen = 0;
+      memset(sl.bleRxBuffer, 0, sizeof(sl.bleRxBuffer));
     }
   }
 }
@@ -263,95 +357,95 @@ inline bool verifyChecksum(const uint8_t* data, size_t length) {
   return true;
 }
 
-// Send BMS command with retry mechanism
-inline bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout) {
-  if (!pClient || !pClient->isConnected() || !pRxCharacteristic) {
-    Serial.println("[BMS] BLE not connected");
+// Send BMS command to a specific slot with retry mechanism
+inline bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout, int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  BmsSlot& sl = bmsSlots[slotIdx];
+  if (!sl.pClient || !sl.pClient->isConnected() || !sl.pRxCharacteristic) {
+    Serial.printf("[BMS][S%d] BLE not connected\n", slotIdx);
     return false;
   }
 
-  Serial.print("[BMS] Sending command: ");
-  for (size_t i = 0; i < cmdLen; i++) {
-    Serial.printf("%02X ", cmd[i]);
-  }
-  Serial.println();
-
   const int maxRetries = 3;
   for (int attempt = 1; attempt <= maxRetries; attempt++) {
-    newDataReceived = false;
-    bmsResponseLength = 0;
-    memset(bmsResponse, 0, sizeof(bmsResponse));
-    bleRxLen = 0;
-    memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
+    sl.newDataReceived = false;
+    sl.bmsResponseLength = 0;
+    memset(sl.bmsResponse, 0, sizeof(sl.bmsResponse));
+    sl.bleRxLen = 0;
+    memset(sl.bleRxBuffer, 0, sizeof(sl.bleRxBuffer));
 
-    pRxCharacteristic->writeValue((uint8_t*)cmd, cmdLen, false);
+    sl.pRxCharacteristic->writeValue(cmd, cmdLen, false);
 
     uint32_t startTime = millis();
-    while (!newDataReceived && (millis() - startTime) < timeout) {
+    while (!sl.newDataReceived && (millis() - startTime) < timeout) {
+      delay(2);
       yield();
     }
 
-    if (newDataReceived) {
-      delay(50);
-      if (verifyChecksum(bmsResponse, bmsResponseLength)) {
+    if (sl.newDataReceived) {
+      delay(40);
+      if (verifyChecksum(sl.bmsResponse, sl.bmsResponseLength)) {
         return true;
       }
     }
   }
 
-  Serial.println("[BMS] Failed to get response after retries");
+  Serial.printf("[BMS][S%d] Failed to get response after retries\n", slotIdx);
   return false;
 }
 
 // Parse basic info (0x03)
-inline bool readBasicInfo() {
+inline bool readBasicInfo(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  BmsSlot& sl = bmsSlots[slotIdx];
   uint8_t cmd[] = {0xDD, 0xA5, 0x03, 0x00, 0xFF, 0xFD, 0x77};
 
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) {
-    Serial.println("[BMS] 0xDD 0x03: response timeout");
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) {
+    Serial.printf("[BMS][S%d] 0xDD 0x03: response timeout\n", slotIdx);
     return false;
   }
 
-  if (bmsResponseLength < 0x1D || bmsResponse[1] != 0x03 || bmsResponse[2] != 0x00) {
-    Serial.printf("[BMS] 0xDD 0x03: invalid response len=%u reg=0x%02X status=0x%02X\n",
-                  (unsigned)bmsResponseLength, bmsResponse[1], bmsResponse[2]);
+  if (sl.bmsResponseLength < 0x1D || sl.bmsResponse[1] != 0x03 || sl.bmsResponse[2] != 0x00) {
+    Serial.printf("[BMS][S%d] 0xDD 0x03: invalid response len=%u reg=0x%02X status=0x%02X\n",
+                  slotIdx, (unsigned)sl.bmsResponseLength, sl.bmsResponse[1], sl.bmsResponse[2]);
     return false;
   }
 
   if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-    bmsData.totalVoltage = ((bmsResponse[4] << 8) | bmsResponse[5]) / 100.0;
-    bmsData.current = (int16_t)((bmsResponse[6] << 8) | bmsResponse[7]) / 100.0;
-    bmsData.capacityRemaining = ((bmsResponse[8] << 8) | bmsResponse[9]) / 100.0;
-    bmsData.capacityTotal = ((bmsResponse[10] << 8) | bmsResponse[11]) / 100.0;
-    bmsData.cycleCount = (bmsResponse[12] << 8) | bmsResponse[13];
+    BMSData& d = sl.data;
+    d.totalVoltage = ((sl.bmsResponse[4] << 8) | sl.bmsResponse[5]) / 100.0f;
+    d.current = (int16_t)((sl.bmsResponse[6] << 8) | sl.bmsResponse[7]) / 100.0f;
+    d.capacityRemaining = ((sl.bmsResponse[8] << 8) | sl.bmsResponse[9]) / 100.0f;
+    d.capacityTotal = ((sl.bmsResponse[10] << 8) | sl.bmsResponse[11]) / 100.0f;
+    d.cycleCount = (sl.bmsResponse[12] << 8) | sl.bmsResponse[13];
 
-    uint16_t rawDate = (bmsResponse[14] << 8) | bmsResponse[15];
+    uint16_t rawDate = (sl.bmsResponse[14] << 8) | sl.bmsResponse[15];
     int year = 2000 + ((rawDate >> 9) & 0x7F);
     int month = (rawDate >> 5) & 0x0F;
     int day = rawDate & 0x1F;
-    bmsData.productionDate = String(year) + "/" + String(month) + "/" + String(day);
+    d.productionDate = String(year) + "/" + String(month) + "/" + String(day);
 
-    bmsData.balanceStatus = (bmsResponse[16] << 8) | bmsResponse[17];
-    bmsData.balanceStatusHigh = (bmsResponse[18] << 8) | bmsResponse[19];
-    bmsData.protectionStatus = (bmsResponse[20] << 8) | bmsResponse[21];
-    bmsData.softwareVersion = bmsResponse[22];
-    bmsData.soc = bmsResponse[23];
-    bmsData.fetStatus = bmsResponse[24];
-    bmsData.cellCount = bmsResponse[25];
-    bmsData.tempSensorCount = bmsResponse[26];
+    d.balanceStatus = (sl.bmsResponse[16] << 8) | sl.bmsResponse[17];
+    d.balanceStatusHigh = (sl.bmsResponse[18] << 8) | sl.bmsResponse[19];
+    d.protectionStatus = (sl.bmsResponse[20] << 8) | sl.bmsResponse[21];
+    d.softwareVersion = sl.bmsResponse[22];
+    d.soc = sl.bmsResponse[23];
+    d.fetStatus = sl.bmsResponse[24];
+    d.cellCount = sl.bmsResponse[25];
+    d.tempSensorCount = sl.bmsResponse[26];
 
-    for (int i = 0; i < bmsData.tempSensorCount && i < 6; i++) {
-      uint16_t tempRaw = (bmsResponse[27 + i * 2] << 8) | bmsResponse[27 + i * 2 + 1];
+    for (int i = 0; i < d.tempSensorCount && i < 6; i++) {
+      uint16_t tempRaw = (sl.bmsResponse[27 + i * 2] << 8) | sl.bmsResponse[27 + i * 2 + 1];
       if (tempRaw <= NTC_OPEN_RAW) {
-        bmsData.temperatures[i] = -999; // Open / disconnected (<= -30.0 C)
+        d.temperatures[i] = -999; // Open / disconnected (<= -30.0 C)
       } else if (tempRaw >= NTC_SHORTED_RAW) {
-        bmsData.temperatures[i] = -888; // Shorted (>= +150.0 C)
+        d.temperatures[i] = -888; // Shorted (>= +150.0 C)
       } else {
-        bmsData.temperatures[i] = (tempRaw - 2731) / 10.0;
+        d.temperatures[i] = (tempRaw - 2731) / 10.0f;
       }
     }
-    for (int i = bmsData.tempSensorCount; i < 6; i++) {
-      bmsData.temperatures[i] = 0;
+    for (int i = d.tempSensorCount; i < 6; i++) {
+      d.temperatures[i] = 0;
     }
 
     xSemaphoreGive(bmsDataMutex);
@@ -364,36 +458,39 @@ inline bool readBasicInfo() {
 }
 
 // Parse cell voltages (0x04)
-inline bool readCellVoltages() {
+inline bool readCellVoltages(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  BmsSlot& sl = bmsSlots[slotIdx];
   uint8_t cmd[] = {0xDD, 0xA5, 0x04, 0x00, 0xFF, 0xFC, 0x77};
 
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) {
-    Serial.println("[BMS] 0xDD 0x04: response timeout");
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) {
+    Serial.printf("[BMS][S%d] 0xDD 0x04: response timeout\n", slotIdx);
     return false;
   }
 
-  if (bmsResponseLength < 7 || bmsResponse[1] != 0x04 || bmsResponse[2] != 0x00) {
-    Serial.printf("[BMS] 0xDD 0x04: response error reg=0x%02X status=0x%02X\n",
-                  bmsResponse[1], bmsResponse[2]);
+  if (sl.bmsResponseLength < 7 || sl.bmsResponse[1] != 0x04 || sl.bmsResponse[2] != 0x00) {
+    Serial.printf("[BMS][S%d] 0xDD 0x04: response error reg=0x%02X status=0x%02X\n",
+                  slotIdx, sl.bmsResponse[1], sl.bmsResponse[2]);
     return false;
   }
 
-  uint8_t cellsInPacket = bmsResponse[3] / 2;
+  uint8_t cellsInPacket = sl.bmsResponse[3] / 2;
   size_t expectedLength = 4 + (cellsInPacket * 2) + 3;
 
-  if (bmsResponseLength < expectedLength) {
-    Serial.printf("[BMS] 0xDD 0x04: short packet len=%u expected=%u\n",
-                  (unsigned)bmsResponseLength, (unsigned)expectedLength);
+  if (sl.bmsResponseLength < expectedLength) {
+    Serial.printf("[BMS][S%d] 0xDD 0x04: short packet len=%u expected=%u\n",
+                  slotIdx, (unsigned)sl.bmsResponseLength, (unsigned)expectedLength);
     return false;
   }
 
   if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    BMSData& d = sl.data;
     for (int i = 0; i < cellsInPacket && i < 24; i++) {
-      uint16_t voltage = (bmsResponse[4 + i * 2] << 8) | bmsResponse[4 + i * 2 + 1];
-      bmsData.cellVoltages[i] = voltage / 1000.0;
+      uint16_t voltage = (sl.bmsResponse[4 + i * 2] << 8) | sl.bmsResponse[4 + i * 2 + 1];
+      d.cellVoltages[i] = voltage / 1000.0f;
     }
 
-    bmsData.cellCount = cellsInPacket;
+    d.cellCount = cellsInPacket;
     xSemaphoreGive(bmsDataMutex);
   } else {
     return false;
@@ -404,220 +501,304 @@ inline bool readCellVoltages() {
 }
 
 // MOSFET control (0xE1)
-inline void controlMOSFET(uint8_t mask) {
+inline void controlMOSFET(uint8_t mask, int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
+  BmsSlot& sl = bmsSlots[slotIdx];
   uint8_t cmd[9] = {0xDD, 0x5A, 0xE1, 0x02, 0x00, mask, 0x00, 0x00, 0x77};
   uint16_t checksum = jbdChecksum(&cmd[2], 4);
   cmd[6] = (checksum >> 8) & 0xFF;
   cmd[7] = checksum & 0xFF;
 
-  if (sendBMSCommand(cmd, sizeof(cmd), 550)) {
-    if (bmsResponseLength >= 6 && bmsResponse[1] == 0xE1 && bmsResponse[2] == 0x00) {
-      Serial.println("[BMS] MOSFET command succeeded");
+  if (sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) {
+    if (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0xE1 && sl.bmsResponse[2] == 0x00) {
+      Serial.printf("[BMS][S%d] MOSFET command succeeded\n", slotIdx);
     } else {
-      Serial.printf("[BMS] MOSFET command failed reg=0x%02X status=0x%02X\n", bmsResponse[1], bmsResponse[2]);
+      Serial.printf("[BMS][S%d] MOSFET command failed reg=0x%02X status=0x%02X\n",
+                    slotIdx, sl.bmsResponse[1], sl.bmsResponse[2]);
     }
   }
 }
 
 // ─── EEPROM & Factory Mode Functions ──────────────────────────────
-inline bool enterFactoryMode() {
+inline bool enterFactoryMode(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  BmsSlot& sl = bmsSlots[slotIdx];
   uint8_t cmd[9] = {0xDD, 0x5A, 0x00, 0x02, 0x56, 0x78, 0x00, 0x00, 0x77};
   uint16_t checksum = jbdChecksum(&cmd[2], 4);
   cmd[6] = (checksum >> 8) & 0xFF;
   cmd[7] = checksum & 0xFF;
-  Serial.println("[BMS] Entering factory mode...");
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) return false;
-  return (bmsResponseLength >= 6 && bmsResponse[1] == 0x00 && bmsResponse[2] == 0x00);
+  Serial.printf("[BMS][S%d] Entering factory mode...\n", slotIdx);
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) return false;
+  return (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0x00 && sl.bmsResponse[2] == 0x00);
 }
 
-inline bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue) {
+inline bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue, int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  BmsSlot& sl = bmsSlots[slotIdx];
   uint8_t cmd[7] = {0xDD, 0xA5, regAddr, 0x00, 0x00, 0x00, 0x77};
   uint16_t checksum = jbdChecksum(&cmd[2], 2);
   cmd[4] = (checksum >> 8) & 0xFF;
   cmd[5] = checksum & 0xFF;
 
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) {
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) {
     return false;
   }
 
-  if (bmsResponseLength < 9 || bmsResponse[1] != regAddr || bmsResponse[2] != 0x00) {
+  if (sl.bmsResponseLength < 9 || sl.bmsResponse[1] != regAddr || sl.bmsResponse[2] != 0x00) {
     return false;
   }
 
-  outValue = (bmsResponse[4] << 8) | bmsResponse[5];
+  outValue = (sl.bmsResponse[4] << 8) | sl.bmsResponse[5];
   return true;
 }
 
-inline bool writeEEPROMReg(uint8_t regAddr, uint16_t value) {
+inline bool writeEEPROMReg(uint8_t regAddr, uint16_t value, int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  BmsSlot& sl = bmsSlots[slotIdx];
   uint8_t cmd[9] = {0xDD, 0x5A, regAddr, 0x02, (uint8_t)(value >> 8), (uint8_t)(value & 0xFF), 0x00, 0x00, 0x77};
   uint16_t checksum = jbdChecksum(&cmd[2], 4);
   cmd[6] = (checksum >> 8) & 0xFF;
   cmd[7] = checksum & 0xFF;
 
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) {
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) {
     return false;
   }
 
-  if (bmsResponseLength < 6 || bmsResponse[1] != regAddr || bmsResponse[2] != 0x00) {
-    Serial.printf("[BMS] EEPROM write failed addr=0x%02X reg=0x%02X status=0x%02X\n",
-                  regAddr, bmsResponse[1], bmsResponse[2]);
+  if (sl.bmsResponseLength < 6 || sl.bmsResponse[1] != regAddr || sl.bmsResponse[2] != 0x00) {
+    Serial.printf("[BMS][S%d] EEPROM write failed addr=0x%02X reg=0x%02X status=0x%02X\n",
+                  slotIdx, regAddr, sl.bmsResponse[1], sl.bmsResponse[2]);
     return false;
   }
 
   return true;
 }
 
-inline bool exitFactoryModeSave() {
+inline bool exitFactoryModeSave(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  BmsSlot& sl = bmsSlots[slotIdx];
   uint8_t cmd[9] = {0xDD, 0x5A, 0x01, 0x02, 0x28, 0x28, 0x00, 0x00, 0x77};
   uint16_t checksum = jbdChecksum(&cmd[2], 4);
   cmd[6] = (checksum >> 8) & 0xFF;
   cmd[7] = checksum & 0xFF;
-  Serial.println("[BMS] Exiting factory mode with save...");
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) return false;
-  return (bmsResponseLength >= 6 && bmsResponse[1] == 0x01 && bmsResponse[2] == 0x00);
+  Serial.printf("[BMS][S%d] Exiting factory mode with save...\n", slotIdx);
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) return false;
+  return (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0x01 && sl.bmsResponse[2] == 0x00);
 }
 
-inline bool exitFactoryModeWithoutSave() {
+inline bool exitFactoryModeWithoutSave(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  BmsSlot& sl = bmsSlots[slotIdx];
   uint8_t cmd[9] = {0xDD, 0x5A, 0x01, 0x02, 0x00, 0x00, 0xFF, 0xFD, 0x77};
-  Serial.println("[BMS] Exiting factory mode without save (CRC FF FD)...");
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550)) return false;
-  return (bmsResponseLength >= 6 && bmsResponse[1] == 0x01 && bmsResponse[2] == 0x00);
+  Serial.printf("[BMS][S%d] Exiting factory mode without save...\n", slotIdx);
+  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) return false;
+  return (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0x01 && sl.bmsResponse[2] == 0x00);
 }
 
 // ──────────────────────────────────────────────────────────────────
 
 inline void initBMS() {
   resetBMSData();
-  if (!BLEDevice::getInitialized()) {
-    BLEDevice::init("BMS-Controller");
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    bmsSlots[i].connected = false;
+    bmsSlots[i].pClient = nullptr;
+    bmsSlots[i].pTxCharacteristic = nullptr;
+    bmsSlots[i].pRxCharacteristic = nullptr;
+    bmsSlots[i].lastNotifiedTxChar = nullptr;
+    bmsSlots[i].bleRxLen = 0;
+    bmsSlots[i].bmsResponseLength = 0;
+    bmsSlots[i].newDataReceived = false;
+    bmsSlots[i].lastBleChunkLen = 0;
+    bmsSlots[i].lastBleChunkMs = 0;
+    bmsSlots[i].isBusy = false;
+    bmsSlots[i].lastPollMs = 0;
+    bmsSlots[i].lastReconnectMs = 0;
   }
 
-  Preferences prefs;
-  prefs.begin("bms_app", true);
-  BMS_MAC = prefs.getString("bms_mac", "");
-  BMS_NAME = prefs.getString("name", "");
-  prefs.end();
+  if (!NimBLEDevice::getInitialized()) {
+    NimBLEDevice::init("BMS-Controller");
+    NimBLEDevice::setMTU(256);
+    NimBLEDevice::setPower(ESP_PWR_LVL_P6);
+  }
+
+  Serial.printf("[BLE] NimBLE initialized (MAX_LOCAL_BMS=%d, max_conn=%d)\n",
+                MAX_LOCAL_BMS, (int)CONFIG_BT_NIMBLE_MAX_CONNECTIONS);
 }
 
 inline void startBLEScan() {
-  if (bmsConnected) {
-    if (pClient) pClient->disconnect();
-    bmsConnected = false;
-    delay(100);
-  }
   bmsCount = 0;
   isScanning = true;
 
-  BLEScan* pBLEScan = BLEDevice::getScan();
-  pBLEScan->stop();
-  delay(80);
+  NimBLEScan* pBLEScan = NimBLEDevice::getScan();
+  if (pBLEScan) {
+    pBLEScan->stop();
+    pBLEScan->clearResults();
+    delay(60);
 
-  pBLEScan->setAdvertisedDeviceCallbacks(new MyAdvertisedDeviceCallbacks());
-  pBLEScan->setActiveScan(true);
-  pBLEScan->start(3, false);
-
-  unsigned long startTime = millis();
-  while (millis() - startTime < 3000) {
-    yield();
+    pBLEScan->setAdvertisedDeviceCallbacks(&_bmsScanCallbacks, false);
+    pBLEScan->setActiveScan(true);
+    pBLEScan->setInterval(100);
+    pBLEScan->setWindow(80);
+    pBLEScan->start(3, false);
+    pBLEScan->clearResults();
   }
+
   isScanning = false;
 }
 
-inline bool connectToBMS(const String& mac, const String& name) {
+inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int8_t addrTypeHint = -1) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
   if (mac.length() == 0) return false;
 
-  BLEAddress address(mac.c_str());
-  if (!pClient) {
-    pClient = BLEDevice::createClient();
-    pClient->setClientCallbacks(new MyClientCallback());
+  BmsSlot& sl = bmsSlots[slotIdx];
+  if (!NimBLEDevice::getInitialized()) {
+    NimBLEDevice::init("BMS-Controller");
+    NimBLEDevice::setMTU(256);
   }
 
-  if (pClient->isConnected()) {
-    pClient->disconnect();
+  // Avoid two slots connecting to the exact same BMS MAC
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    if (i != slotIdx && bmsSlots[i].connected && bmsSlots[i].mac.equalsIgnoreCase(mac)) {
+      Serial.printf("[BLE][S%d] MAC %s is already connected in slot %d\n", slotIdx, mac.c_str(), i);
+      return false;
+    }
   }
 
-  if (!pClient->connect(address)) return false;
+  int8_t detectedType = (addrTypeHint >= 0) ? addrTypeHint : findScannedAddrType(mac);
+  uint8_t primaryType = (detectedType >= 0) ? (uint8_t)detectedType : sl.addrType;
 
-  BLERemoteService* pRemoteService = pClient->getService(SERVICE_UUID);
+  if (!sl.pClient) {
+    sl.pClient = NimBLEDevice::createClient();
+    if (!sl.pClient) {
+      Serial.printf("[BLE][S%d] Failed to create NimBLEClient\n", slotIdx);
+      return false;
+    }
+    sl.pClient->setClientCallbacks(&_bmsClientCallbacks, false);
+    sl.pClient->setConnectionParams(24, 48, 0, 400);
+    sl.pClient->setConnectTimeout(6);
+  }
+
+  if (sl.pClient->isConnected()) {
+    sl.pClient->disconnect();
+    delay(80);
+  }
+
+  NimBLEAddress addrPrimary(mac.c_str(), primaryType);
+  Serial.printf("[BLE][S%d] Connecting to %s (type=%u)...\n", slotIdx, mac.c_str(), (unsigned)primaryType);
+  bool ok = sl.pClient->connect(addrPrimary);
+  uint8_t usedType = primaryType;
+
+  if (!ok && detectedType < 0) {
+    uint8_t altType = (primaryType == BLE_ADDR_PUBLIC) ? BLE_ADDR_RANDOM : BLE_ADDR_PUBLIC;
+    NimBLEAddress addrAlt(mac.c_str(), altType);
+    Serial.printf("[BLE][S%d] Retrying %s with addrType=%u...\n", slotIdx, mac.c_str(), (unsigned)altType);
+    ok = sl.pClient->connect(addrAlt);
+    if (ok) usedType = altType;
+  }
+
+  if (!ok) {
+    Serial.printf("[BLE][S%d] Connect failed for %s\n", slotIdx, mac.c_str());
+    return false;
+  }
+
+  NimBLERemoteService* pRemoteService = sl.pClient->getService(SERVICE_UUID);
   if (!pRemoteService) {
-    pClient->disconnect();
+    Serial.printf("[BLE][S%d] JBD service 0xFF00 not found\n", slotIdx);
+    sl.pClient->disconnect();
     return false;
   }
 
-  pTxCharacteristic = pRemoteService->getCharacteristic(CHAR_TX_UUID);
-  pRxCharacteristic = pRemoteService->getCharacteristic(CHAR_RX_UUID);
+  sl.pTxCharacteristic = pRemoteService->getCharacteristic(CHAR_TX_UUID);
+  sl.pRxCharacteristic = pRemoteService->getCharacteristic(CHAR_RX_UUID);
 
-  if (!pTxCharacteristic || !pRxCharacteristic) {
-    pClient->disconnect();
+  if (!sl.pTxCharacteristic || !sl.pRxCharacteristic) {
+    Serial.printf("[BLE][S%d] Characteristics 0xFF01/0xFF02 not found\n", slotIdx);
+    sl.pClient->disconnect();
     return false;
   }
 
-  // Avoid duplicate notify callback registration on the same characteristic instance
-  if (pTxCharacteristic->canNotify()) {
-    if (lastNotifiedTxChar != pTxCharacteristic) {
-      pTxCharacteristic->registerForNotify(notifyCallback);
-      lastNotifiedTxChar = pTxCharacteristic;
-      Serial.println("[BLE] Registered notifyCallback on 0xFF01");
-    } else {
-      Serial.println("[BLE] notifyCallback on 0xFF01 already active (skipped duplicate)");
+  if (sl.pTxCharacteristic->canNotify()) {
+    if (sl.lastNotifiedTxChar != sl.pTxCharacteristic) {
+      if (sl.pTxCharacteristic->subscribe(true, notifyCallback)) {
+        sl.lastNotifiedTxChar = sl.pTxCharacteristic;
+        Serial.printf("[BLE][S%d] Subscribed notifyCallback on 0xFF01\n", slotIdx);
+      } else {
+        Serial.printf("[BLE][S%d] Failed to subscribe on 0xFF01\n", slotIdx);
+      }
     }
   }
 
   // Reset parser state on fresh connection
-  bleRxLen = 0;
-  memset(bleRxBuffer, 0, sizeof(bleRxBuffer));
-  lastBleChunkLen = 0;
-  lastBleChunkMs = 0;
+  sl.bleRxLen = 0;
+  memset(sl.bleRxBuffer, 0, sizeof(sl.bleRxBuffer));
+  sl.bmsResponseLength = 0;
+  sl.newDataReceived = false;
+  sl.lastBleChunkLen = 0;
+  sl.lastBleChunkMs = 0;
 
-  // Ensure BLE provisioning server is stopped once BMS is connected
+  // Ensure BLE provisioning server stops advertising once a BMS is connected
   stopBleProvisioning();
 
-  bmsConnected = true;
-  BMS_MAC = mac;
-  BMS_NAME = name;
+  sl.connected = true;
+  sl.mac = mac;
+  sl.name = name.length() > 0 ? name : String("JBD-BMS");
+  sl.addrType = usedType;
 
-  Preferences prefs;
-  prefs.begin("bms_app", false);
-  prefs.putString("bms_mac", mac);
-  prefs.putString("name", name);
-  prefs.end();
+#if defined(FW_ROLE_HUB)
+  sl.virtualNodeId = 1;
+  BMS_MAC = sl.mac;
+  BMS_NAME = sl.name;
+#endif
 
+  saveBMSConfig(slotIdx, sl.mac, sl.name, sl.virtualNodeId, sl.addrType);
+  Serial.printf("[BLE][S%d] Connected OK: %s (%s), vNodeId=%u\n",
+                slotIdx, sl.name.c_str(), sl.mac.c_str(), (unsigned)sl.virtualNodeId);
   return true;
 }
 
-inline void disconnectBMS() {
-  if (pClient) {
-    if (pTxCharacteristic != nullptr && lastNotifiedTxChar == pTxCharacteristic) {
-      pTxCharacteristic->registerForNotify(nullptr);
-    }
-    lastNotifiedTxChar = nullptr;
-    pClient->disconnect();
-    bmsConnected = false;
-  }
+inline bool connectToBMS(const String& mac, const String& name) {
+  return connectToBMS(0, mac, name, -1);
 }
 
-inline bool updateBMSData() {
-  if (!bmsConnected || isEEPROMBusy) {
-    Serial.printf("[BMS] Polling skipped: connected=%d eepromBusy=%d\n",
-                  bmsConnected ? 1 : 0, isEEPROMBusy ? 1 : 0);
+inline void disconnectBMS(int slotIdx = 0) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
+  BmsSlot& sl = bmsSlots[slotIdx];
+  if (sl.pClient) {
+    if (sl.pTxCharacteristic != nullptr && sl.lastNotifiedTxChar == sl.pTxCharacteristic && sl.pClient->isConnected()) {
+      sl.pTxCharacteristic->unsubscribe();
+    }
+    sl.lastNotifiedTxChar = nullptr;
+    if (sl.pClient->isConnected()) {
+      sl.pClient->disconnect();
+    }
+  }
+  sl.connected = false;
+  sl.bleRxLen = 0;
+  sl.newDataReceived = false;
+}
+
+inline bool updateBMSData(int slotIdx = 0) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  BmsSlot& sl = bmsSlots[slotIdx];
+  if (!sl.connected || sl.isBusy || isEEPROMBusy) {
     return false;
   }
 
-  if (!readBasicInfo()) {
-    Serial.println("[BMS] Failed reading basic info (0x03)");
+  if (!readBasicInfo(slotIdx)) {
+    Serial.printf("[BMS][S%d] Failed reading basic info (0x03)\n", slotIdx);
     return false;
   }
 
-  delay(100);
+  delay(80);
   yield();
 
-  if (!readCellVoltages()) {
-    Serial.println("[BMS] Failed reading cell voltages (0x04)");
+  if (!readCellVoltages(slotIdx)) {
+    Serial.printf("[BMS][S%d] Failed reading cell voltages (0x04)\n", slotIdx);
     return false;
   }
 
-  Serial.printf("[BMS] OK: V=%.2fV I=%.2fA SOC=%u%% Cells=%u\n",
-                bmsData.totalVoltage, bmsData.current, bmsData.soc, bmsData.cellCount);
+  Serial.printf("[BMS][S%d/N%u] OK: V=%.2fV I=%.2fA SOC=%u%% Cells=%u\n",
+                slotIdx, (unsigned)sl.virtualNodeId,
+                sl.data.totalVoltage, sl.data.current, sl.data.soc, sl.data.cellCount);
   yield();
   return true;
 }
@@ -625,5 +806,5 @@ inline bool updateBMSData() {
 #else
 // Repeater build: BLE & BMS code completely stripped
 inline void initBMS() { resetBMSData(); }
-inline bool updateBMSData() { return false; }
+inline bool updateBMSData(int slotIdx = 0) { (void)slotIdx; return false; }
 #endif

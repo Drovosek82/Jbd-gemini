@@ -483,6 +483,7 @@ function gNav(id, el) {
     </div>
     <button type="button" class="ber" style="padding:5px 10px" onclick="gNav('espnow',document.getElementById('tab-espnow'))">ESP-NOW</button>
   </div>
+  <div class="src-sw show" id="nodeSlotBarBat" role="tablist" aria-label="{{Слот батареї||Battery slot}}" style="margin-bottom:10px"></div>
 <!--/ROLE:node-->
 
   <!--ROLE:hub-->
@@ -643,8 +644,19 @@ function gNav(id, el) {
     </div>
   </div>
   <div class="sg" id="bleCard">
-    <h3>🔵 Bluetooth (BLE) — {{підключення до JBD BMS||Connect to JBD BMS}}</h3>
-    
+    <h3>🔵 Bluetooth (BLE) — {{підключення до JBD BMS (до 3 слотів)||Connect to JBD BMS (up to 3 slots)}}</h3>
+
+    <div class="src-sw show" id="nodeSlotBarBle" role="tablist" aria-label="{{Слот BMS||BMS slot}}" style="margin-bottom:10px"></div>
+
+    <div class="field" style="margin-bottom:10px">
+      <label>{{ESP-NOW Node ID для вибраного слота (0 — вимк, 2–10 — активно; 1 зарезервовано)||ESP-NOW Node ID for selected slot (0 = off, 2–10 = active; 1 reserved)}}</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input id="bSlotNodeId" type="number" min="0" max="10" placeholder="0" style="width:96px">
+        <button type="button" class="bac2" id="bSlotSaveBtn" onclick="saveNodeSlotMeta()">💾 {{Зберегти Node ID||Save Node ID}}</button>
+        <button type="button" class="ber" id="bSlotResetBtn" onclick="bleResetSlot()">🗑 {{Очистити слот||Clear slot}}</button>
+      </div>
+      <div id="bSlotErr" style="display:none;color:var(--err);font-size:11px;margin-top:4px;font-weight:600"></div>
+    </div>
 
     <div class="strow">
       <span class="chip" id="bChip">
@@ -2286,8 +2298,10 @@ function toggleMosfetConfirm(which) {
   let mask = 0;
   if (!nextChg) mask |= 1;
   if (!nextDsg) mask |= 2;
-  toast('{{Зміна стану MOSFET||Updating MOSFET}} (Node ' + selectedNode + ')...', 'wn');
-  fetch('/api/bms/mosfet?node=' + selectedNode, {
+  const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : ('?node=' + selectedNode);
+  const tgtLbl = currentRole === 1 ? ('S' + (selectedNodeSlot + 1)) : ('Node ' + selectedNode);
+  toast('{{Зміна стану MOSFET||Updating MOSFET}} (' + tgtLbl + ')...', 'wn');
+  fetch('/api/bms/mosfet' + q, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ mask })
@@ -2441,6 +2455,114 @@ function wifiSave() {
 let savedBmsMac = '';
 let savedBmsName = '';
 let lastBleDevices = [];
+let selectedNodeSlot = 0;
+/*ROLE:node*/
+let nodeSlotsState = [
+  { slot: 0, mac: '', name: '', virtualNodeId: 0, connected: false, soc: 0, voltage: 0 },
+  { slot: 1, mac: '', name: '', virtualNodeId: 0, connected: false, soc: 0, voltage: 0 },
+  { slot: 2, mac: '', name: '', virtualNodeId: 0, connected: false, soc: 0, voltage: 0 }
+];
+
+function setSlotErr(msg) {
+  const el = document.getElementById('bSlotErr');
+  if (!el) return;
+  if (msg) { el.textContent = msg; el.style.display = 'block'; }
+  else { el.textContent = ''; el.style.display = 'none'; }
+}
+
+function validateNodeSlotId(slotIdx, nid) {
+  if (!Number.isInteger(nid) || nid < 0 || nid > 10) {
+    return '{{Node ID слота має бути 0 (вимк) або 2–10||Slot Node ID must be 0 (off) or 2–10}}';
+  }
+  if (nid === 1) {
+    return '{{ID 1 зарезервовано для батареї хаба||ID 1 is reserved for the Hub battery}}';
+  }
+  if (nid >= 2) {
+    const dup = nodeSlotsState.find(s => Number(s.slot) !== Number(slotIdx) && Number(s.virtualNodeId) === nid);
+    if (dup) {
+      return '{{Дублікат Node ID: уже використовується у слоті ||Duplicate Node ID: already used by slot }}' + (Number(dup.slot) + 1);
+    }
+  }
+  return '';
+}
+
+function renderNodeSlotBars() {
+  const html = nodeSlotsState.map(s => {
+    const act = Number(s.slot) === Number(selectedNodeSlot) ? ' on' : '';
+    const dotCls = s.connected ? 'ok' : (s.mac ? 'wn' : '');
+    const nidTxt = Number(s.virtualNodeId) >= 2 ? ('N' + s.virtualNodeId) : '{{вимк||off}}';
+    const socTxt = s.connected ? (' · ' + Math.round(s.soc || 0) + '%') : '';
+    return `<button type="button" class="src-btn${act}" onclick="selectNodeSlot(${s.slot})"><span class="dot ${dotCls}" style="width:6px;height:6px;display:inline-block;margin-right:5px;vertical-align:middle"></span>S${Number(s.slot)+1} (${nidTxt})${socTxt}</button>`;
+  }).join('');
+  ['nodeSlotBarBat', 'nodeSlotBarBle'].forEach(id => {
+    const bar = document.getElementById(id);
+    if (bar) bar.innerHTML = html;
+  });
+}
+
+function selectNodeSlot(slotIdx) {
+  selectedNodeSlot = Math.max(0, Math.min(2, Number(slotIdx) || 0));
+  setSlotErr('');
+  const s = nodeSlotsState[selectedNodeSlot] || {};
+  savedBmsMac = s.mac || '';
+  savedBmsName = s.name || '';
+  const nidInp = document.getElementById('bSlotNodeId');
+  if (nidInp) nidInp.value = String(Number(s.virtualNodeId) || 0);
+  const manEl = document.getElementById('bManualMac');
+  if (manEl) manEl.value = savedBmsMac;
+  const macEl = document.getElementById('bSavedMac');
+  if (macEl) macEl.textContent = savedBmsMac || '—';
+  const nameEl = document.getElementById('bDevName');
+  if (nameEl) nameEl.textContent = savedBmsName || '—';
+  renderNodeSlotBars();
+  if (lastBleDevices.length) renderBleList(lastBleDevices);
+  pollData();
+}
+
+function saveNodeSlotMeta() {
+  const inp = document.getElementById('bSlotNodeId');
+  const raw = inp ? Number(inp.value) : 0;
+  const nid = Number.isFinite(raw) ? Math.trunc(raw) : -1;
+  const err = validateNodeSlotId(selectedNodeSlot, nid);
+  if (err) { setSlotErr(err); toast(err, 'er'); return; }
+  setSlotErr('');
+  fetch('/api/bms/slot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ slot: selectedNodeSlot, virtualNodeId: nid })
+  })
+    .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+    .then(({ ok, d }) => {
+      if (!ok) {
+        const msg = d.error || d.message || '{{Помилка збереження||Save failed}}';
+        setSlotErr(msg);
+        toast(msg, 'er');
+        return;
+      }
+      if (nodeSlotsState[selectedNodeSlot]) nodeSlotsState[selectedNodeSlot].virtualNodeId = d.virtualNodeId ?? nid;
+      renderNodeSlotBars();
+      toast('✓ S' + (selectedNodeSlot + 1) + ' Node ID → ' + (nid || '{{вимк||off}}'), 'ok');
+      pollData();
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+
+function bleResetSlot() {
+  if (!confirm('{{Очистити налаштування слота ||Clear settings for slot }}' + (selectedNodeSlot + 1) + '?')) return;
+  fetch('/reset-bms?slot=' + selectedNodeSlot)
+    .then(r => r.json())
+    .then(() => {
+      toast('{{Слот очищено||Slot cleared}}', 'ok');
+      setSlotErr('');
+      const manEl = document.getElementById('bManualMac');
+      if (manEl) manEl.value = '';
+      const nidInp = document.getElementById('bSlotNodeId');
+      if (nidInp) nidInp.value = '0';
+      pollData();
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+/*/ROLE:node*/
 
 function renderBleList(devices) {
   const list = document.getElementById('bList');
@@ -2499,6 +2621,19 @@ function bleConnect(mac, name) {
   const cleanName = String(name || '').trim() || 'JBD-BMS';
   if (!cleanMac) { toast('{{Вкажіть MAC-адресу BMS||Enter BMS MAC address}}', 'er'); return; }
 
+  const body = { mac: cleanMac, name: cleanName };
+  /*ROLE:node*/
+  body.slot = selectedNodeSlot;
+  const nidInp = document.getElementById('bSlotNodeId');
+  if (nidInp && nidInp.value !== '') {
+    const nid = Math.trunc(Number(nidInp.value));
+    const vErr = validateNodeSlotId(selectedNodeSlot, nid);
+    if (vErr) { setSlotErr(vErr); toast(vErr, 'er'); return; }
+    setSlotErr('');
+    body.virtualNodeId = nid;
+  }
+  /*/ROLE:node*/
+
   const mBtn = document.getElementById('bManualBtn');
   if (mBtn) mBtn.disabled = true;
   toast('{{Підключення до ||Connecting to }}' + cleanMac + '...', 'wn');
@@ -2506,7 +2641,7 @@ function bleConnect(mac, name) {
   fetch(EP_CONNECT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mac: cleanMac, name: cleanName })
+    body: JSON.stringify(body)
   })
     .then(r => r.json())
     .then(d => {
@@ -2524,7 +2659,9 @@ function bleConnect(mac, name) {
         toast('✓ {{Підключено до ||Connected to }}' + savedBmsName, 'ok');
         pollData();
       } else {
-        toast('{{Помилка підключення BLE||BLE connect failed}} (' + (d.message || d.status || 'failed') + ')', 'er');
+        const msg = d.error || d.message || d.status || 'failed';
+        /*ROLE:node*/setSlotErr(msg);/*/ROLE:node*/
+        toast('{{Помилка підключення BLE||BLE connect failed}} (' + msg + ')', 'er');
       }
     })
     .catch(() => { if (mBtn) mBtn.disabled = false; toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'); });
@@ -2540,7 +2677,8 @@ function bleConnectManual() {
 function bleDisconnect() {
   if (currentRole === 2) return;
   toast('{{Відключення BLE...||Disconnecting BLE...}}', 'wn');
-  fetch(EP_DISCONNECT)
+  const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : '';
+  fetch(EP_DISCONNECT + q)
     .then(r => r.json())
     .then(() => { toast('{{BLE відключено||BLE disconnected}}', 'ok'); pollData(); })
     .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
@@ -2574,7 +2712,8 @@ function toggleAutoPoll(enabled) {
 }
 
 function loadBleNetState() {
-  fetch(EP_DATA)
+  const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : '';
+  fetch(EP_DATA + q)
     .then(r => r.json())
     .then(d => { renderWifiStatus(d); renderBmsStatus(d); })
     .catch(() => {});
@@ -2682,8 +2821,10 @@ function collectEEPROMPayload() {
 function loadEEPROM() {
   const spin = document.getElementById('eLoadSpin');
   spin.style.display = 'inline-block';
-  toast('{{Читання EEPROM з BMS||Reading BMS EEPROM}} (Node ' + selectedNode + ')...', 'wn');
-  fetch('/api/bms/eeprom?node=' + selectedNode)
+  const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : ('?node=' + selectedNode);
+  const tgtLbl = currentRole === 1 ? ('S' + (selectedNodeSlot + 1)) : ('Node ' + selectedNode);
+  toast('{{Читання EEPROM з BMS||Reading BMS EEPROM}} (' + tgtLbl + ')...', 'wn');
+  fetch('/api/bms/eeprom' + q)
     .then(r => r.json())
     .then(d => {
       spin.style.display = 'none';
@@ -2698,8 +2839,10 @@ function saveEEPROM() {
   if (payload.covp < 2500 || payload.covp > 4500) { toast('{{COVP має бути в межах 2500–4500 мВ||COVP must be 2500–4500 mV}}', 'er'); return; }
   if (payload.cuvp < 2000 || payload.cuvp > 3500) { toast('{{CUVP має бути в межах 2000–3500 мВ||CUVP must be 2000–3500 mV}}', 'er'); return; }
   if (payload.cell_cnt < 3 || payload.cell_cnt > 32) { toast('{{Cell Count має бути в межах 3–32||Cell count must be 3–32}}', 'er'); return; }
-  toast('{{Запис в EEPROM||Writing EEPROM}} (Node ' + selectedNode + ')...', 'wn');
-  fetch('/api/bms/eeprom?node=' + selectedNode, {
+  const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : ('?node=' + selectedNode);
+  const tgtLbl = currentRole === 1 ? ('S' + (selectedNodeSlot + 1)) : ('Node ' + selectedNode);
+  toast('{{Запис в EEPROM||Writing EEPROM}} (' + tgtLbl + ')...', 'wn');
+  fetch('/api/bms/eeprom' + q, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
@@ -2768,8 +2911,23 @@ function renderWifiStatus(d) {
 
 function renderBmsStatus(d) {
   const ok = !!d.bmsConnected;
+  /*ROLE:node*/
+  if (Array.isArray(d.slots) && d.slots.length) {
+    nodeSlotsState = d.slots;
+    if (d.slot !== undefined) selectedNodeSlot = Number(d.slot) || 0;
+    renderNodeSlotBars();
+    const nidInp = document.getElementById('bSlotNodeId');
+    if (nidInp && document.activeElement !== nidInp && d.virtualNodeId !== undefined) {
+      nidInp.value = String(Number(d.virtualNodeId) || 0);
+    }
+  }
+  savedBmsMac = d.bmsMac || '';
+  savedBmsName = d.bmsInfo || d.bmsSavedName || '';
+  /*/ROLE:node*/
+  /*ROLE:hub*/
   if (d.bmsMac) savedBmsMac = d.bmsMac;
   if (d.bmsInfo || d.bmsSavedName) savedBmsName = d.bmsInfo || d.bmsSavedName;
+  /*/ROLE:hub*/
 
   const bmsDotEl = document.getElementById('bmsDot');
   if (bmsDotEl) bmsDotEl.className = 'dot' + (ok?' ok':'');
@@ -2851,7 +3009,17 @@ function render(d) {
   renderFlags(bmsOk ? (d.protectionStatus ?? 0) : 0);
 
   /*ROLE:node*/
-  updateNodeIdWarning(!!d.idReservedWarning || Number(d.nodeId) === 1);
+  if (bn) {
+    const sIdx = Number(d.slot ?? selectedNodeSlot) + 1;
+    const vid = Number(d.virtualNodeId ?? 0);
+    bn.textContent = 'S' + sIdx + (vid >= 2 ? ' / #' + vid : ' ({{вимк||off}})') + (d.bmsInfo ? ' · ' + d.bmsInfo : '');
+  }
+  if (ml) {
+    const sIdx = Number(d.slot ?? selectedNodeSlot) + 1;
+    const vid = Number(d.virtualNodeId ?? 0);
+    ml.textContent = 'S' + sIdx + (vid >= 2 ? ' · #' + vid : '');
+  }
+  updateNodeIdWarning(!!d.idReservedWarning || Number(d.primaryNodeId ?? d.nodeId) === 1);
   /*/ROLE:node*/
 
   /*ROLE:hub*/
@@ -2883,7 +3051,8 @@ let isPolling = false;
 function pollData() {
   if (isPolling) return;
   isPolling = true;
-  fetch(EP_DATA + '?node=' + selectedNode)
+  const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : ('?node=' + selectedNode);
+  fetch(EP_DATA + q)
     .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(d => { render(d); isPolling = false; })
     .catch(() => { isPolling = false; });

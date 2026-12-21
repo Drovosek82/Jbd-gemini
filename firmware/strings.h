@@ -177,6 +177,16 @@
   #define STR_HUB_ID1_CONFLICT_SHORT   "ID 1 conflict: %s"
   #define STR_ERR_OTA_HUB_BATTERY      "This is the Hub battery, updated together with the Hub"
 
+  // Multi-BMS Node Slots
+  #define STR_ERR_INVALID_SLOT         "Invalid BMS slot (expected 0-2)"
+  #define STR_ERR_DUP_VIRTUAL_ID       "Duplicate Node ID across slots of this Node"
+  #define STR_ERR_BAD_VIRTUAL_ID       "Slot Node ID must be 0 (off) or 2-10 (1 is reserved)"
+  #define STR_HDR_NODE_SLOT_FMT        "S%d/N%d"
+  #define STR_HDR_NODE_SLOT_OFF_FMT    "S%d (OFF)"
+  #define STR_FMT_SLOT_LINE_ON         "S%d N%d: %d%% %.1fV"
+  #define STR_FMT_SLOT_LINE_DISC       "S%d N%d: DISC"
+  #define STR_FMT_SLOT_LINE_OFF        "S%d: --"
+
 #else
   #define STR_LANG_CODE                "uk"
 
@@ -347,4 +357,14 @@
   #define STR_HUB_ID1_CONFLICT_FMT     "Пристрій із ID 1 конфліктує з батареєю хаба (MAC %s): змініть його ID"
   #define STR_HUB_ID1_CONFLICT_SHORT   "Конфлікт ID 1: %s"
   #define STR_ERR_OTA_HUB_BATTERY      "Це батарея хаба, оновлюється разом із хабом"
+
+  // Multi-BMS Node Slots
+  #define STR_ERR_INVALID_SLOT         "Некоректний слот BMS (очікується 0-2)"
+  #define STR_ERR_DUP_VIRTUAL_ID       "Дублікат Node ID між слотами цього вузла"
+  #define STR_ERR_BAD_VIRTUAL_ID       "Node ID слота має бути 0 (вимк) або 2-10 (1 зарезервовано)"
+  #define STR_HDR_NODE_SLOT_FMT        "S%d/N%d"
+  #define STR_HDR_NODE_SLOT_OFF_FMT    "S%d (ВИМК)"
+  #define STR_FMT_SLOT_LINE_ON         "S%d N%d: %d%% %.1fV"
+  #define STR_FMT_SLOT_LINE_DISC       "S%d N%d: НЕМАЄ"
+  #define STR_FMT_SLOT_LINE_OFF        "S%d: --"
 #endif

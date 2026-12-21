@@ -13,8 +13,49 @@
 #include "strings.h"
 
 #if !defined(FW_ROLE_REPEATER)
-#include <BLEDevice.h>
-#include <BLEClient.h>
+#include <NimBLEDevice.h>
+#endif
+
+// ─── PSRAM Allocator for large ArduinoJson docs (v6 & v7) ─
+inline void* _jbdPsramAlloc(size_t size) {
+#ifndef BOARD_C3
+  if (psramFound()) {
+    void* p = ps_malloc(size);
+    if (p != nullptr) return p;
+  }
+#endif
+  return malloc(size);
+}
+
+inline void* _jbdPsramRealloc(void* ptr, size_t new_size) {
+  if (new_size == 0) {
+    free(ptr);
+    return nullptr;
+  }
+#ifndef BOARD_C3
+  if (psramFound()) {
+    void* p = ps_realloc(ptr, new_size);
+    if (p != nullptr) return p;
+  }
+#endif
+  return realloc(ptr, new_size);
+}
+
+#if defined(ARDUINOJSON_VERSION_MAJOR) && ARDUINOJSON_VERSION_MAJOR >= 7
+struct SpiRamAllocator : ArduinoJson::Allocator {
+  void* allocate(size_t size) override { return _jbdPsramAlloc(size); }
+  void deallocate(void* ptr) override { free(ptr); }
+  void* reallocate(void* ptr, size_t new_size) override { return _jbdPsramRealloc(ptr, new_size); }
+};
+inline SpiRamAllocator spiRamAllocator;
+#define PSRAM_JSON_DOC(name, cap) JsonDocument name(&spiRamAllocator)
+#else
+struct SpiRamAllocator {
+  void* allocate(size_t size) { return _jbdPsramAlloc(size); }
+  void deallocate(void* ptr) { free(ptr); }
+  void* reallocate(void* ptr, size_t new_size) { return _jbdPsramRealloc(ptr, new_size); }
+};
+#define PSRAM_JSON_DOC(name, cap) BasicJsonDocument<SpiRamAllocator> name(cap)
 #endif
 
 // ─── Device Roles ─────────────────────────────────────────
@@ -81,6 +122,14 @@
 #define MESH_EEPROM_REGS  54
 #define MESH_ERROR_CNTS   11
 
+// ─── Local BMS Slot Limits ────────────────────────────────
+#define MAX_NODE_BMS      3
+#if defined(FW_ROLE_HUB)
+  #define MAX_LOCAL_BMS   1
+#else
+  #define MAX_LOCAL_BMS   MAX_NODE_BMS
+#endif
+
 inline WebServer server(80);
 
 // ─── Display Configuration (NVS namespace "disp_cfg") ────
@@ -133,10 +182,10 @@ inline const char* safeCStr(const char* s, const char* fallback = "") {
 }
 
 #if !defined(FW_ROLE_REPEATER)
-// BLE Configuration (inline definitions)
-inline const BLEUUID SERVICE_UUID("0000ff00-0000-1000-8000-00805f9b34fb");
-inline const BLEUUID CHAR_TX_UUID("0000ff01-0000-1000-8000-00805f9b34fb");
-inline const BLEUUID CHAR_RX_UUID("0000ff02-0000-1000-8000-00805f9b34fb");
+// BLE Configuration (NimBLE-Arduino)
+inline const NimBLEUUID SERVICE_UUID("0000ff00-0000-1000-8000-00805f9b34fb");
+inline const NimBLEUUID CHAR_TX_UUID("0000ff01-0000-1000-8000-00805f9b34fb");
+inline const NimBLEUUID CHAR_RX_UUID("0000ff02-0000-1000-8000-00805f9b34fb");
 #endif
 
 // WiFi Configuration (inline definitions)
@@ -170,50 +219,74 @@ inline uint8_t selectedHubNode = 1;
 inline bool displayDetected = false;
 inline bool displayActive = false;
 
+// ─── Per-slot BMS State (Node: 3 slots, Hub: 1 local slot) ─
+struct BmsSlot {
+  String mac;
+  String name;
+  uint8_t addrType;
+  bool connected;
+  uint8_t virtualNodeId; // Node: 0=disabled, 2..10=active; Hub slot 0: 1
+  BMSData data;
 #if !defined(FW_ROLE_REPEATER)
-// BLE Objects (inline definitions)
-inline BLEClient* pClient = nullptr;
-inline BLERemoteCharacteristic* pTxCharacteristic = nullptr;
-inline BLERemoteCharacteristic* pRxCharacteristic = nullptr;
+  NimBLEClient* pClient;
+  NimBLERemoteCharacteristic* pTxCharacteristic;
+  NimBLERemoteCharacteristic* pRxCharacteristic;
+  NimBLERemoteCharacteristic* lastNotifiedTxChar;
+  uint8_t bleRxBuffer[128];
+  uint8_t bleRxLen;
+  uint8_t bmsResponse[512];
+  size_t bmsResponseLength;
+  bool newDataReceived;
+  uint8_t lastBleChunk[24];
+  size_t lastBleChunkLen;
+  unsigned long lastBleChunkMs;
+  bool isBusy;
+  unsigned long lastPollMs;
+  unsigned long lastReconnectMs;
+#endif
+};
+
+inline BmsSlot bmsSlots[MAX_LOCAL_BMS];
+inline uint8_t selectedLocalSlot = 0;
+
+#if !defined(FW_ROLE_REPEATER)
+inline String availableBMS[20];
+inline uint8_t availableBMSAddrType[20];
+inline int bmsCount = 0;
+inline bool isScanning = false;
 #endif
 
-// BMS State (inline definitions)
+// Mirror of currently selected Hub node (used on Hub display & Repeater defaults)
 inline BMSData bmsData;
 inline bool bmsConnected = false;
 inline String BMS_MAC = "";
 inline String BMS_NAME = "";
 
-#if !defined(FW_ROLE_REPEATER)
-inline uint8_t bmsResponse[512];
-inline size_t bmsResponseLength = 0;
-inline bool newDataReceived = false;
-inline String availableBMS[20];
-inline int bmsCount = 0;
-inline bool isScanning = false;
-
-// BLE fragment buffer for JBD/Xiaoxiang BMS
-inline uint8_t bleRxBuffer[128];
-inline uint8_t bleRxLen = 0;
-#endif
+inline void resetBMSDataStruct(BMSData& d) {
+  d.totalVoltage = 0.0f;
+  d.current = 0.0f;
+  d.capacityRemaining = 0.0f;
+  d.capacityTotal = 0.0f;
+  d.cycleCount = 0;
+  d.soc = 0;
+  d.cellCount = 0;
+  memset(d.cellVoltages, 0, sizeof(d.cellVoltages));
+  memset(d.temperatures, 0, sizeof(d.temperatures));
+  d.balanceStatus = 0;
+  d.balanceStatusHigh = 0;
+  d.protectionStatus = 0;
+  d.fetStatus = 0;
+  d.softwareVersion = 0;
+  d.tempSensorCount = 0;
+  d.productionDate = "";
+  d.hardwareVersion = "";
+}
 
 inline void resetBMSData() {
-  bmsData.totalVoltage = 0.0f;
-  bmsData.current = 0.0f;
-  bmsData.capacityRemaining = 0.0f;
-  bmsData.capacityTotal = 0.0f;
-  bmsData.cycleCount = 0;
-  bmsData.soc = 0;
-  bmsData.cellCount = 0;
-  memset(bmsData.cellVoltages, 0, sizeof(bmsData.cellVoltages));
-  memset(bmsData.temperatures, 0, sizeof(bmsData.temperatures));
-  bmsData.balanceStatus = 0;
-  bmsData.balanceStatusHigh = 0;
-  bmsData.protectionStatus = 0;
-  bmsData.fetStatus = 0;
-  bmsData.softwareVersion = 0;
-  bmsData.tempSensorCount = 0;
-  bmsData.productionDate = "";
-  bmsData.hardwareVersion = "";
+  resetBMSDataStruct(bmsData);
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    resetBMSDataStruct(bmsSlots[i].data);
+  }
 }
 
 // Mutex for protecting BMS & Mesh data access
@@ -228,6 +301,7 @@ inline unsigned long lastReconnectAttempt = 0;
 
 // Constants (inline definitions)
 inline const unsigned long BMS_UPDATE_INTERVAL = 5000;
+inline const unsigned long NODE_RR_SLOT_GAP_MS = 1800;       // Round-Robin spacing between Node BMS slots
 inline const unsigned long DISPLAY_UPDATE_INTERVAL = 3000;
 inline const unsigned long WIFI_CONNECT_TIMEOUT = 15000;
 inline const unsigned long WIFI_CHECK_INTERVAL = 10000;
@@ -247,15 +321,21 @@ inline bool autoPolling = true;
 // ─── Function Declarations ────────────────────────────────
 #if !defined(FW_ROLE_REPEATER)
 // bms.h
-void controlMOSFET(uint8_t mask);
-bool readBasicInfo();
-bool readCellVoltages();
-bool enterFactoryMode();
-bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue);
-bool writeEEPROMReg(uint8_t regAddr, uint16_t value);
-bool exitFactoryModeSave();
-bool exitFactoryModeWithoutSave();
-bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout = 550);
+int findSlotByTxChar(const NimBLERemoteCharacteristic* pChar);
+int findSlotByClient(const NimBLEClient* pClient);
+int findSlotByVirtualNodeId(uint8_t vNodeId);
+bool isDuplicateVirtualNodeId(int slotIdx, uint8_t nid);
+bool isVirtualNodeIdValid(int slotIdx, uint8_t nid, String& outError);
+bool isAnyLocalSlotBusy();
+void controlMOSFET(uint8_t mask, int slotIdx = 0);
+bool readBasicInfo(int slotIdx = 0);
+bool readCellVoltages(int slotIdx = 0);
+bool enterFactoryMode(int slotIdx = 0);
+bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue, int slotIdx = 0);
+bool writeEEPROMReg(uint8_t regAddr, uint16_t value, int slotIdx = 0);
+bool exitFactoryModeSave(int slotIdx = 0);
+bool exitFactoryModeWithoutSave(int slotIdx = 0);
+bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout = 550, int slotIdx = 0);
 bool verifyChecksum(const uint8_t* data, size_t length);
 uint16_t jbdChecksum(const uint8_t* data, size_t length);
 String decodeProtectionState(uint16_t protectionStatus);
@@ -280,9 +360,10 @@ bool isWiFiReady();
 IPAddress getAPIP();
 IPAddress getSTAIP();
 #if !defined(FW_ROLE_REPEATER)
+bool saveBMSConfig(int slotIdx, const String& mac, const String& name, uint8_t virtualNodeId, uint8_t addrType = 0);
 bool saveBMSConfig(const String& mac);
 void loadBMSConfig();
-void resetBMSConfig();
+void resetBMSConfig(int slotIdx = 0);
 #endif
 
 // espnow_mesh.h
@@ -297,7 +378,7 @@ void markWebActivity();
 bool startEspnowScan(bool channelsMode);
 
 #if defined(FW_ROLE_NODE)
-void meshBroadcastTelemetry();
+void meshBroadcastTelemetry(int slotIdx = 0);
 #endif
 
 #if defined(FW_ROLE_HUB)

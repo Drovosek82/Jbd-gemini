@@ -5,16 +5,12 @@
 
 #if !defined(FW_ROLE_REPEATER)
 
-#include <BLEServer.h>
-#include <BLEUtils.h>
-#include <BLE2902.h>
-
 #define PROV_SERVICE_UUID  "7b4f0001-3c9e-4c2d-9f44-6e8b9a1c2d01"
 #define PROV_CHAR_RX_UUID  "7b4f0002-3c9e-4c2d-9f44-6e8b9a1c2d01"
 #define PROV_CHAR_TX_UUID  "7b4f0003-3c9e-4c2d-9f44-6e8b9a1c2d01"
 
-inline BLEServer* provServer = nullptr;
-inline BLECharacteristic* provTxChar = nullptr;
+inline NimBLEServer* provServer = nullptr;
+inline NimBLECharacteristic* provTxChar = nullptr;
 inline bool provBleInitialized = false;
 inline bool provBleActive = false;
 inline bool provPending = false;
@@ -79,23 +75,25 @@ inline void provSendPong() {
   Serial.println(out);
 }
 
-class ProvServerCallbacks : public BLEServerCallbacks {
-  void onConnect(BLEServer* s) override {
+class ProvServerCallbacks : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer* s) override {
+    (void)s;
     Serial.println("[BLE-Prov] Client connected");
   }
-  void onDisconnect(BLEServer* s) override {
+  void onDisconnect(NimBLEServer* s) override {
+    (void)s;
     if (!provBleActive) {
       Serial.println("[BLE-Prov] Client disconnected (provisioning stopped, not restarting advertising)");
       return;
     }
     Serial.println("[BLE-Prov] Client disconnected, restarting advertising");
     delay(100);
-    BLEDevice::startAdvertising();
+    NimBLEDevice::startAdvertising();
   }
 };
 
-class ProvRxCallbacks : public BLECharacteristicCallbacks {
-  void onWrite(BLECharacteristic* c) override {
+class ProvRxCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* c) override {
     std::string val = c->getValue();
     if (val.empty()) return;
     String chunk = String(val.c_str());
@@ -123,50 +121,49 @@ class ProvRxCallbacks : public BLECharacteristicCallbacks {
 
 inline void initBleProvisioning() {
   if (provBleInitialized) return;
-  if (!BLEDevice::getInitialized()) {
+  if (!NimBLEDevice::getInitialized()) {
     uint32_t chip = (uint32_t)(ESP.getEfuseMac() & 0xFFFF);
     char devName[32];
     snprintf(devName, sizeof(devName), "JBD-Setup-%04X", (unsigned int)chip);
-    BLEDevice::init(devName);
+    NimBLEDevice::init(devName);
   }
-  BLEDevice::setMTU(256);
+  NimBLEDevice::setMTU(256);
 
-  provServer = BLEDevice::createServer();
+  provServer = NimBLEDevice::createServer();
   provServer->setCallbacks(new ProvServerCallbacks());
 
-  BLEService* svc = provServer->createService(PROV_SERVICE_UUID);
+  NimBLEService* svc = provServer->createService(PROV_SERVICE_UUID);
 
   provTxChar = svc->createCharacteristic(
     PROV_CHAR_TX_UUID,
-    BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
+    NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY
   );
-  provTxChar->addDescriptor(new BLE2902());
+  // NimBLE creates CCCD (0x2902) automatically for NOTIFY characteristics
 
-  BLECharacteristic* rxChar = svc->createCharacteristic(
+  NimBLECharacteristic* rxChar = svc->createCharacteristic(
     PROV_CHAR_RX_UUID,
-    BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
+    NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR
   );
   rxChar->setCallbacks(new ProvRxCallbacks());
 
   svc->start();
 
-  BLEAdvertising* adv = BLEDevice::getAdvertising();
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
   adv->addServiceUUID(PROV_SERVICE_UUID);
   adv->setScanResponse(true);
   adv->setMinPreferred(0x06);
-  adv->setMinPreferred(0x12);
-  BLEDevice::startAdvertising();
+  NimBLEDevice::startAdvertising();
 
   provBleInitialized = true;
   provBleActive = true;
-  Serial.println("[BLE-Prov] Provisioning GATT service started");
+  Serial.println("[BLE-Prov] Provisioning GATT service started (NimBLE)");
 }
 
 inline void stopBleProvisioning() {
   if (!provBleActive && !provBleInitialized) return;
   provBleActive = false;
-  if (BLEDevice::getInitialized()) {
-    BLEAdvertising* adv = BLEDevice::getAdvertising();
+  if (NimBLEDevice::getInitialized()) {
+    NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
     if (adv != nullptr) {
       adv->stop();
     }

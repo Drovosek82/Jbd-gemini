@@ -244,7 +244,7 @@ inline void mqttPublishOtaStatus(const char* state, const String& msg) {
 inline void mqttPublishState() {
   if (!mqttClient.connected()) return;
 
-  DynamicJsonDocument doc(12288);
+  PSRAM_JSON_DOC(doc, 12288);
   doc["role"] = deviceRole;
   doc["channel"] = hubChannel;
   doc["fwVersion"] = FW_VERSION;
@@ -533,7 +533,7 @@ inline void mqttPublishAudit(const String& id, const char* cmd, int node, bool o
                 e.id, e.cmd, e.node, e.ok, e.verified, e.error);
 
   if (!mqttClient.connected()) return;
-  DynamicJsonDocument doc(3072);
+  PSRAM_JSON_DOC(doc, 3072);
   JsonArray arr = doc.to<JsonArray>();
   uint8_t start = (mqttAuditHead + MQTT_AUDIT_SIZE - mqttAuditCount) % MQTT_AUDIT_SIZE;
   for (uint8_t i = 0; i < mqttAuditCount; i++) {
@@ -555,7 +555,7 @@ inline void mqttPublishAudit(const String& id, const char* cmd, int node, bool o
 
 inline void mqttPublishCmdResult(const String& id, const char* cmd, int node, bool ok, bool verified, const String& err, JsonDocument* extraRegs = nullptr) {
   if (mqttClient.connected()) {
-    DynamicJsonDocument doc(extraRegs ? 3584 : 512);
+    PSRAM_JSON_DOC(doc, extraRegs ? 3584 : 512);
     doc["id"] = id;
     doc["cmd"] = cmd;
     doc["node"] = node;
@@ -712,7 +712,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   filter[imgKey]["latest"]["md5"] = true;
   filter[imgKey]["latest"]["size"] = true;
 
-  DynamicJsonDocument manifestDoc(3072);
+  PSRAM_JSON_DOC(manifestDoc, 3072);
   DeserializationError jErr = deserializeJson(manifestDoc, body, DeserializationOption::Filter(filter));
   if (jErr) {
     endHubNodeOta(false, "manifest_json_error");
@@ -790,13 +790,32 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     hubNodeOtaBinBuffer = nullptr;
   }
 
-  hubNodeOtaBinBuffer = (uint8_t*)ps_malloc((size_t)len);
-  if (hubNodeOtaBinBuffer == nullptr) {
-    Serial.printf("[Hub-Node-OTA] Failed to allocate %d bytes in PSRAM\n", len);
+  if (!psramFound()) {
+    Serial.printf("[Hub-Node-OTA] PSRAM not available (need=%d B)\n", len);
+    binHttp.end();
+    endHubNodeOta(false, "psram_not_available");
+    return false;
+  }
+
+  size_t freePsram = ESP.getFreePsram();
+  if (freePsram < (size_t)len) {
+    Serial.printf("[Hub-Node-OTA] Insufficient PSRAM: need=%d B, free=%u B\n",
+                  len, (unsigned)freePsram);
     binHttp.end();
     endHubNodeOta(false, "out_of_psram");
     return false;
   }
+
+  hubNodeOtaBinBuffer = (uint8_t*)ps_malloc((size_t)len);
+  if (hubNodeOtaBinBuffer == nullptr) {
+    Serial.printf("[Hub-Node-OTA] Failed to allocate %d B in PSRAM (free=%u B)\n",
+                  len, (unsigned)ESP.getFreePsram());
+    binHttp.end();
+    endHubNodeOta(false, "out_of_psram");
+    return false;
+  }
+  Serial.printf("[Hub-Node-OTA] Allocated %d B in PSRAM (free=%u B)\n",
+                len, (unsigned)ESP.getFreePsram());
   hubNodeOtaBinSize = (size_t)len;
 
   WiFiClient* stream = binHttp.getStreamPtr();
@@ -993,7 +1012,7 @@ inline void processPendingMqttCommand() {
   String raw = mqttPendingCmdPayload;
   mqttPendingCmdPayload = "";
 
-  DynamicJsonDocument doc(3072);
+  PSRAM_JSON_DOC(doc, 3072);
   if (deserializeJson(doc, raw)) {
     Serial.println("[MQTT] Invalid JSON in /cmd");
     mqttPublishCmdResult("", "unknown", 0, false, false, "invalid_json");

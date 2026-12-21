@@ -119,6 +119,7 @@ jobs:
           arduino-cli lib install "ArduinoJson"
           arduino-cli lib install "PubSubClient"
           arduino-cli lib install "LovyanGFX"
+          arduino-cli lib install "NimBLE-Arduino@1.4.3"
           if [ "${{ matrix.lang }}" = "uk" ]; then
             arduino-cli lib install "Ukr_GFX_fonts"
           fi
@@ -139,7 +140,7 @@ jobs:
           trap cleanup EXIT
 
           FW_VER="1.0.${{ github.run_number }}"
-          ALL_FLAGS="-DFW_VERSION_RAW=${FW_VER} ${{ matrix.extra_flags }}"
+          ALL_FLAGS="-DFW_VERSION_RAW=${FW_VER} -DCONFIG_BT_NIMBLE_MAX_CONNECTIONS=4 ${{ matrix.extra_flags }}"
           EXTRA_ARGS=()
           EXTRA_ARGS+=(--build-property "compiler.cpp.extra_flags=${ALL_FLAGS}")
           EXTRA_ARGS+=(--build-property "compiler.c.extra_flags=${ALL_FLAGS}")

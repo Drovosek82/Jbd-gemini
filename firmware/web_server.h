@@ -181,7 +181,7 @@ inline void handleApiEspnow() {
   markWebActivity();
   sendCorsHeaders();
 
-  DynamicJsonDocument doc(4096);
+  PSRAM_JSON_DOC(doc, 4096);
   doc["channel"] = hubChannel;
   doc["active"] = meshInitialized;
   doc["scanning"] = espnowScanActive;
@@ -323,12 +323,28 @@ inline void handleApiEspnowScan() {
   server.send(200, "application/json", "{\"status\":\"ok\",\"mode\":\"" + mode + "\"}");
 }
 
+#if !defined(FW_ROLE_REPEATER)
+inline int parseSlotArg(int fallback = -1) {
+#if defined(FW_ROLE_HUB)
+  (void)fallback;
+  return 0;
+#else
+  if (server.hasArg("slot")) {
+    int s = server.arg("slot").toInt();
+    if (s >= 0 && s < MAX_LOCAL_BMS) return s;
+  }
+  if (fallback >= 0 && fallback < MAX_LOCAL_BMS) return fallback;
+  return 0;
+#endif
+}
+#endif
+
 // ─── handleApiNodes — GET /api/nodes ──────────────────────
 inline void handleApiNodes() {
   markWebActivity();
   sendCorsHeaders();
 
-  DynamicJsonDocument doc(5120);
+  PSRAM_JSON_DOC(doc, 5120);
   doc["role"] = deviceRole;
   doc["lang"] = STR_LANG_CODE;
   doc["channel"] = hubChannel;
@@ -432,27 +448,44 @@ inline void handleApiNodes() {
   server.send(200, "application/json", response);
 #else
   JsonArray arr = doc.createNestedArray("nodes");
-  JsonObject o = arr.createNestedObject();
-  o["id"] = nodeId;
-  o["name"] = sanitizeJsonString(nodeName.length() > 0 ? nodeName : BMS_NAME);
-  o["online"] = true;
-  o["bmsConnected"] = bmsConnected;
-  o["lastSeenSec"] = 0;
-  o["voltage"] = bmsConnected ? bmsData.totalVoltage : 0.0f;
-  o["current"] = bmsConnected ? bmsData.current : 0.0f;
-  o["soc"] = bmsConnected ? bmsData.soc : 0;
-  o["power"] = bmsConnected ? (bmsData.totalVoltage * bmsData.current) : 0.0f;
-  o["capacityRemaining"] = bmsConnected ? bmsData.capacityRemaining : 0.0f;
-  o["capacityTotal"] = bmsConnected ? bmsData.capacityTotal : 0.0f;
-  o["imageKey"] = FW_IMAGE_KEY;
-  o["version"] = FW_VERSION;
-  o["chip"] = FW_BOARD_CODE;
-  o["ip"] = wifiConnected ? localIP.toString() : "";
+  float totPwr = 0.0f, totCap = 0.0f, remCap = 0.0f;
+  int onlineCnt = 0;
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    BmsSlot& sl = bmsSlots[i];
+    bool configured = (sl.mac.length() > 0 || sl.connected || sl.virtualNodeId >= 2);
+    if (!configured && i > 0) continue;
+    JsonObject o = arr.createNestedObject();
+    o["slot"] = i;
+    o["id"] = (sl.virtualNodeId >= 2) ? sl.virtualNodeId : nodeId;
+    o["virtualNodeId"] = sl.virtualNodeId;
+    o["name"] = sanitizeJsonString(sl.name.length() > 0 ? sl.name : (i == 0 && nodeName.length() > 0 ? nodeName : ("Slot-" + String(i + 1))));
+    o["online"] = true;
+    o["bmsConnected"] = sl.connected;
+    o["lastSeenSec"] = 0;
+    o["voltage"] = sl.connected ? sl.data.totalVoltage : 0.0f;
+    o["current"] = sl.connected ? sl.data.current : 0.0f;
+    o["soc"] = sl.connected ? sl.data.soc : 0;
+    float pwr = sl.connected ? (sl.data.totalVoltage * sl.data.current) : 0.0f;
+    o["power"] = pwr;
+    o["capacityRemaining"] = sl.connected ? sl.data.capacityRemaining : 0.0f;
+    o["capacityTotal"] = sl.connected ? sl.data.capacityTotal : 0.0f;
+    o["imageKey"] = FW_IMAGE_KEY;
+    o["version"] = FW_VERSION;
+    o["chip"] = FW_BOARD_CODE;
+    o["ip"] = wifiConnected ? localIP.toString() : "";
+    if (sl.connected) {
+      totPwr += pwr;
+      totCap += sl.data.capacityTotal;
+      remCap += sl.data.capacityRemaining;
+    }
+    onlineCnt++;
+  }
 
-  doc["totalPower"] = bmsConnected ? (bmsData.totalVoltage * bmsData.current) : 0.0f;
-  doc["totalCapacityAh"] = bmsConnected ? bmsData.capacityTotal : 0.0f;
-  doc["remainingCapacityAh"] = bmsConnected ? bmsData.capacityRemaining : 0.0f;
-  doc["onlineCount"] = 1;
+  doc["totalPower"] = totPwr;
+  doc["totalCapacityAh"] = totCap;
+  doc["remainingCapacityAh"] = remCap;
+  doc["onlineCount"] = onlineCnt;
+  doc["maxSlots"] = MAX_LOCAL_BMS;
 
   String response;
   serializeJson(doc, response);
@@ -572,19 +605,50 @@ inline void handleData() {
   doc["protectionStatus"] = 0;
   doc["protectionDecoded"] = "REPEATER MODE";
 #else
-  doc["nodeId"] = nodeId;
-  doc["idReservedWarning"] = (nodeId == 1);
-  doc["nodeName"] = sanitizeJsonString(nodeName);
-  doc["bmsMac"] = sanitizeJsonString(BMS_MAC);
-  doc["bmsSavedName"] = sanitizeJsonString(BMS_NAME);
+  int slot = parseSlotArg(selectedLocalSlot);
+  if (!server.hasArg("slot") && server.hasArg("node")) {
+    int match = findSlotByVirtualNodeId((uint8_t)server.arg("node").toInt());
+    if (match >= 0) slot = match;
+  }
+  if (slot < 0 || slot >= MAX_LOCAL_BMS) slot = 0;
+  selectedLocalSlot = (uint8_t)slot;
+  BmsSlot& sl = bmsSlots[slot];
+
+  doc["slot"] = slot;
+  doc["maxSlots"] = MAX_LOCAL_BMS;
+  doc["virtualNodeId"] = sl.virtualNodeId;
+  doc["primaryNodeId"] = nodeId;
+  doc["nodeId"] = (sl.virtualNodeId >= 2) ? sl.virtualNodeId : nodeId;
+  doc["idReservedWarning"] = (nodeId == 1 || sl.virtualNodeId == 1);
+  doc["nodeName"] = sanitizeJsonString(sl.name.length() > 0 ? sl.name : nodeName);
+  doc["bmsMac"] = sanitizeJsonString(sl.mac);
+  doc["bmsSavedName"] = sanitizeJsonString(sl.name);
   doc["autoPolling"] = autoPolling;
   doc["hubOnline"] = (lastHubHeartbeat > 0) && ((millis() - lastHubHeartbeat) <= NODE_HUB_LOST_MS);
 
-  if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-    doc["bmsConnected"] = bmsConnected;
-    doc["bmsInfo"] = bmsConnected ? sanitizeJsonString(BMS_NAME) : "";
+  JsonArray slotsArr = doc.createNestedArray("slots");
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    BmsSlot& sItem = bmsSlots[i];
+    JsonObject so = slotsArr.createNestedObject();
+    so["slot"] = i;
+    so["mac"] = sanitizeJsonString(sItem.mac);
+    so["name"] = sanitizeJsonString(sItem.name);
+    so["virtualNodeId"] = sItem.virtualNodeId;
+    so["connected"] = sItem.connected;
+    so["bmsConnected"] = sItem.connected;
+    so["soc"] = sItem.connected ? sItem.data.soc : 0;
+    so["voltage"] = sItem.connected ? sItem.data.totalVoltage : 0.0f;
+    so["current"] = sItem.connected ? sItem.data.current : 0.0f;
+    so["cellCount"] = sItem.connected ? sItem.data.cellCount : 0;
+  }
 
-    if (!bmsConnected) {
+  if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    bool isConn = sl.connected;
+    const BMSData& d = sl.data;
+    doc["bmsConnected"] = isConn;
+    doc["bmsInfo"] = isConn ? sanitizeJsonString(sl.name) : "";
+
+    if (!isConn) {
       doc["voltage"] = 0.0;
       doc["current"] = 0.0;
       doc["soc"] = 0;
@@ -601,29 +665,29 @@ inline void handleData() {
       doc["softwareVersion"] = "0";
       doc["productionDate"] = "";
     } else {
-      doc["voltage"] = bmsData.totalVoltage;
-      doc["current"] = bmsData.current;
-      doc["soc"] = bmsData.soc;
-      doc["capacity"] = bmsData.capacityRemaining;
-      doc["totalCapacity"] = bmsData.capacityTotal;
-      doc["cellCount"] = bmsData.cellCount;
-      doc["fetStatus"] = bmsData.fetStatus;
-      doc["cycleCount"] = bmsData.cycleCount;
-      doc["tempSensorCount"] = bmsData.tempSensorCount;
-      doc["balanceStatus"] = bmsData.balanceStatus;
-      doc["balanceStatusHigh"] = bmsData.balanceStatusHigh;
-      doc["protectionStatus"] = bmsData.protectionStatus;
-      doc["protectionDecoded"] = sanitizeJsonString(decodeProtectionState(bmsData.protectionStatus));
-      doc["softwareVersion"] = sanitizeJsonString(String(bmsData.softwareVersion));
-      doc["productionDate"] = sanitizeJsonString(bmsData.productionDate);
+      doc["voltage"] = d.totalVoltage;
+      doc["current"] = d.current;
+      doc["soc"] = d.soc;
+      doc["capacity"] = d.capacityRemaining;
+      doc["totalCapacity"] = d.capacityTotal;
+      doc["cellCount"] = d.cellCount;
+      doc["fetStatus"] = d.fetStatus;
+      doc["cycleCount"] = d.cycleCount;
+      doc["tempSensorCount"] = d.tempSensorCount;
+      doc["balanceStatus"] = d.balanceStatus;
+      doc["balanceStatusHigh"] = d.balanceStatusHigh;
+      doc["protectionStatus"] = d.protectionStatus;
+      doc["protectionDecoded"] = sanitizeJsonString(decodeProtectionState(d.protectionStatus));
+      doc["softwareVersion"] = sanitizeJsonString(String(d.softwareVersion));
+      doc["productionDate"] = sanitizeJsonString(d.productionDate);
 
-      if (bmsData.tempSensorCount > 0) {
+      if (d.tempSensorCount > 0) {
         JsonArray temps = doc.createNestedArray("temperatures");
-        for (uint8_t i = 0; i < bmsData.tempSensorCount && i < 6; i++) temps.add(bmsData.temperatures[i]);
+        for (uint8_t i = 0; i < d.tempSensorCount && i < 6; i++) temps.add(d.temperatures[i]);
       }
-      if (bmsData.cellCount > 0) {
+      if (d.cellCount > 0) {
         JsonArray cells = doc.createNestedArray("cellVoltages");
-        for (uint8_t i = 0; i < bmsData.cellCount && i < 24; i++) cells.add(bmsData.cellVoltages[i]);
+        for (uint8_t i = 0; i < d.cellCount && i < 24; i++) cells.add(d.cellVoltages[i]);
       }
     }
     xSemaphoreGive(bmsDataMutex);
@@ -665,7 +729,7 @@ inline void handleApiHistory() {
   if (limit > 360) limit = 360;
 
 #if defined(FW_ROLE_HUB)
-  DynamicJsonDocument doc(24576);
+  PSRAM_JSON_DOC(doc, 24576);
   doc["node"] = n;
   doc["intervalSec"] = HUB_HISTORY_INTERVAL / 1000;
   JsonArray pts = doc.createNestedArray("points");
@@ -844,8 +908,11 @@ inline void handleControl() {
         server.send(504, "application/json", jsonErr(STR_ERR_NODE_TIMEOUT));
       }
 #else
-      controlMOSFET((uint8_t)state);
-      server.send(200, "application/json", "{\"status\":\"ok\",\"state\":" + String(state) + "}");
+      int slot = parseSlotArg(selectedLocalSlot);
+      bmsSlots[slot].isBusy = true;
+      controlMOSFET((uint8_t)state, slot);
+      bmsSlots[slot].isBusy = false;
+      server.send(200, "application/json", "{\"status\":\"ok\",\"slot\":" + String(slot) + ",\"state\":" + String(state) + "}");
 #endif
     } else {
       server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"state must be 0-3\"}");
@@ -915,10 +982,15 @@ inline void handleConnect() {
   server.send(400, "application/json", jsonErr(STR_ERR_REPEATER_NO_BMS));
   return;
 #else
-  StaticJsonDocument<256> doc;
+  StaticJsonDocument<320> doc;
   DeserializationError err = deserializeJson(doc, server.arg("plain"));
   if (err) {
     server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+  int slot = doc.containsKey("slot") ? doc["slot"].as<int>() : parseSlotArg(selectedLocalSlot);
+  if (slot < 0 || slot >= MAX_LOCAL_BMS) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_SLOT));
     return;
   }
   String mac = doc["mac"] | "";
@@ -930,18 +1002,96 @@ inline void handleConnect() {
     return;
   }
   if (name.length() == 0) name = "JBD-BMS";
-  if (connectToBMS(mac, name)) {
-    saveBMSConfig(mac);
-    StaticJsonDocument<192> resp;
+
+  uint8_t prevNid = bmsSlots[slot].virtualNodeId;
+  uint8_t nextNid = prevNid;
+#if defined(FW_ROLE_NODE)
+  if (doc.containsKey("virtualNodeId")) {
+    int rawNid = doc["virtualNodeId"].as<int>();
+    if (rawNid < 0 || rawNid > MESH_MAX_NODES) {
+      server.send(400, "application/json", jsonErr(STR_ERR_BAD_VIRTUAL_ID));
+      return;
+    }
+    nextNid = (uint8_t)rawNid;
+    String vErr;
+    if (!isVirtualNodeIdValid(slot, nextNid, vErr)) {
+      server.send(400, "application/json", jsonErr(vErr));
+      return;
+    }
+    bmsSlots[slot].virtualNodeId = nextNid;
+  }
+#endif
+
+  if (connectToBMS(slot, mac, name)) {
+    selectedLocalSlot = (uint8_t)slot;
+    StaticJsonDocument<256> resp;
     resp["status"] = "connected";
+    resp["slot"] = slot;
     resp["mac"] = mac;
     resp["name"] = name;
+    resp["virtualNodeId"] = bmsSlots[slot].virtualNodeId;
     String res;
     serializeJson(resp, res);
     server.send(200, "application/json", res);
   } else {
+    bmsSlots[slot].virtualNodeId = prevNid;
     server.send(400, "application/json", "{\"status\":\"failed\"}");
   }
+#endif
+}
+
+inline void handleApiBmsSlot() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+#if defined(FW_ROLE_REPEATER)
+  server.send(400, "application/json", jsonErr(STR_ERR_REPEATER_NO_BMS));
+  return;
+#else
+  StaticJsonDocument<320> doc;
+  if (deserializeJson(doc, server.arg("plain"))) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+  int slot = doc.containsKey("slot") ? doc["slot"].as<int>() : parseSlotArg(selectedLocalSlot);
+  if (slot < 0 || slot >= MAX_LOCAL_BMS) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_SLOT));
+    return;
+  }
+  BmsSlot& sl = bmsSlots[slot];
+  uint8_t newNid = sl.virtualNodeId;
+  String newName = doc.containsKey("name") ? doc["name"].as<String>() : sl.name;
+  newName.trim();
+  if (newName.length() > 23) newName = newName.substring(0, 23);
+
+  if (doc.containsKey("virtualNodeId")) {
+    int rawNid = doc["virtualNodeId"].as<int>();
+    if (rawNid < 0 || rawNid > MESH_MAX_NODES) {
+      server.send(400, "application/json", jsonErr(STR_ERR_BAD_VIRTUAL_ID));
+      return;
+    }
+    newNid = (uint8_t)rawNid;
+    String vErr;
+    if (!isVirtualNodeIdValid(slot, newNid, vErr)) {
+      server.send(400, "application/json", jsonErr(vErr));
+      return;
+    }
+  }
+
+  if (!saveBMSConfig(slot, sl.mac, newName, newNid, sl.addrType)) {
+    server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"NVS save failed\"}");
+    return;
+  }
+
+  StaticJsonDocument<256> resp;
+  resp["status"] = "ok";
+  resp["slot"] = slot;
+  resp["mac"] = sl.mac;
+  resp["name"] = sl.name;
+  resp["virtualNodeId"] = sl.virtualNodeId;
+  String res;
+  serializeJson(resp, res);
+  server.send(200, "application/json", res);
 #endif
 }
 
@@ -949,18 +1099,25 @@ inline void handleDisconnect() {
   markWebActivity();
   sendCorsHeaders();
 #if !defined(FW_ROLE_REPEATER)
-  disconnectBMS();
-#endif
+  int slot = parseSlotArg(selectedLocalSlot);
+  disconnectBMS(slot);
+  server.send(200, "application/json", "{\"status\":\"disconnected\",\"slot\":" + String(slot) + "}");
+#else
   server.send(200, "application/json", "{\"status\":\"disconnected\"}");
+#endif
 }
 
 inline void handleResetBMS() {
   markWebActivity();
   sendCorsHeaders();
 #if !defined(FW_ROLE_REPEATER)
-  resetBMSConfig();
-#endif
+  int slot = parseSlotArg(selectedLocalSlot);
+  disconnectBMS(slot);
+  resetBMSConfig(slot);
+  server.send(200, "application/json", "{\"status\":\"ok\",\"slot\":" + String(slot) + ",\"message\":\"BMS config reset\"}");
+#else
   server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"BMS config reset\"}");
+#endif
 }
 
 inline void handleDisplayWeb() {
@@ -1417,13 +1574,15 @@ inline bool validateEepromJson(const JsonDocument& doc, String& outError) {
   return true;
 }
 
-// ─── RAII Guard for Local EEPROM Operations ───────────────
+// ─── RAII Guard for Local EEPROM Operations (per slot) ────
 class EEPROMAutoExit {
   bool saveOnExit;
   bool active;
+  int slotIdx;
 public:
-  EEPROMAutoExit(bool save = false) : saveOnExit(save), active(true) {
-    isEEPROMBusy = true;
+  EEPROMAutoExit(bool save = false, int slot = 0) : saveOnExit(save), active(true), slotIdx(slot) {
+    if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) slotIdx = 0;
+    bmsSlots[slotIdx].isBusy = true;
     if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
   }
   void commitAndExit(bool save = true) {
@@ -1433,12 +1592,12 @@ public:
   void finish() {
     if (!active) return;
     active = false;
-    if (bmsConnected) {
-      if (saveOnExit) exitFactoryModeSave();
-      else exitFactoryModeWithoutSave();
+    if (bmsSlots[slotIdx].connected) {
+      if (saveOnExit) exitFactoryModeSave(slotIdx);
+      else exitFactoryModeWithoutSave(slotIdx);
     }
     if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-    isEEPROMBusy = false;
+    bmsSlots[slotIdx].isBusy = false;
   }
   ~EEPROMAutoExit() { finish(); }
 };
@@ -1473,13 +1632,19 @@ inline void handleBMSGetEEPROM() {
   serializeJson(doc, response);
   server.send(200, "application/json", response);
 #else
-  if (!bmsConnected) {
+  int slot = parseSlotArg(selectedLocalSlot);
+  if (!server.hasArg("slot") && server.hasArg("node")) {
+    int match = findSlotByVirtualNodeId((uint8_t)server.arg("node").toInt());
+    if (match >= 0) slot = match;
+  }
+  BmsSlot& sl = bmsSlots[slot];
+  if (!sl.connected) {
     server.send(400, "application/json", jsonErr(STR_ERR_NO_BMS));
     return;
   }
 
-  EEPROMAutoExit eepromGuard(false);
-  if (!enterFactoryMode()) {
+  EEPROMAutoExit eepromGuard(false, slot);
+  if (!enterFactoryMode(slot)) {
     server.send(500, "application/json", jsonErr(STR_ERR_FACTORY_MODE));
     return;
   }
@@ -1489,7 +1654,7 @@ inline void handleBMSGetEEPROM() {
   uint16_t val = 0;
   for (int i = 0; i < MESH_EEPROM_REGS; i++) {
     delay(35);
-    regs[i] = readEEPROMReg(MESH_REG_ADDRS[i], val) ? val : 0;
+    regs[i] = readEEPROMReg(MESH_REG_ADDRS[i], val, slot) ? val : 0;
   }
 
   uint8_t cmd[7] = {0xDD, 0xA5, REG_ERROR_CNTS, 0x00, 0x00, 0x00, 0x77};
@@ -1497,16 +1662,18 @@ inline void handleBMSGetEEPROM() {
   cmd[4] = (cs >> 8) & 0xFF;
   cmd[5] = cs & 0xFF;
   delay(40);
-  if (sendBMSCommand(cmd, sizeof(cmd), 550) && bmsResponseLength >= 27 && bmsResponse[1] == REG_ERROR_CNTS && bmsResponse[2] == 0x00) {
+  if (sendBMSCommand(cmd, sizeof(cmd), 550, slot) && sl.bmsResponseLength >= 27 &&
+      sl.bmsResponse[1] == REG_ERROR_CNTS && sl.bmsResponse[2] == 0x00) {
     for (int i = 0; i < MESH_ERROR_CNTS; i++) {
-      errs[i] = (bmsResponse[4 + i * 2] << 8) | bmsResponse[4 + i * 2 + 1];
+      errs[i] = (sl.bmsResponse[4 + i * 2] << 8) | sl.bmsResponse[4 + i * 2 + 1];
     }
   }
 
   eepromGuard.commitAndExit(false);
 
   StaticJsonDocument<3072> doc;
-  doc["node"] = nodeId;
+  doc["slot"] = slot;
+  doc["node"] = sl.virtualNodeId >= 2 ? sl.virtualNodeId : nodeId;
   eepromRegsToJson(regs, errs, doc);
   String response;
   serializeJson(doc, response);
@@ -1571,13 +1738,19 @@ inline void handleBMSPostEEPROM() {
   }
   server.send(200, "application/json", "{\"status\":\"ok\",\"node\":" + String(n) + "}");
 #else
-  if (!bmsConnected) {
+  int slot = parseSlotArg(selectedLocalSlot);
+  if (!server.hasArg("slot") && server.hasArg("node")) {
+    int match = findSlotByVirtualNodeId((uint8_t)server.arg("node").toInt());
+    if (match >= 0) slot = match;
+  }
+  BmsSlot& sl = bmsSlots[slot];
+  if (!sl.connected) {
     server.send(400, "application/json", jsonErr(STR_ERR_NO_BMS));
     return;
   }
 
-  EEPROMAutoExit eepromGuard(false);
-  if (!enterFactoryMode()) {
+  EEPROMAutoExit eepromGuard(false, slot);
+  if (!enterFactoryMode(slot)) {
     server.send(500, "application/json", jsonErr(STR_ERR_FACTORY_MODE));
     return;
   }
@@ -1587,7 +1760,7 @@ inline void handleBMSPostEEPROM() {
   for (int i = 42; i <= 47; i++) {
     uint16_t tmp = 0;
     delay(30);
-    if (readEEPROMReg(MESH_REG_ADDRS[i], tmp)) regs[i] = tmp;
+    if (readEEPROMReg(MESH_REG_ADDRS[i], tmp, slot)) regs[i] = tmp;
   }
   jsonToEepromRegs(doc, regs, writeMask);
 
@@ -1596,7 +1769,7 @@ inline void handleBMSPostEEPROM() {
     if ((writeMask >> i) & 1ULL) {
       if (MESH_REG_ADDRS[i] == REG_MFG_DATE || MESH_REG_ADDRS[i] == REG_SERIAL_NUM) continue;
       delay(40);
-      if (!writeEEPROMReg(MESH_REG_ADDRS[i], regs[i])) writeSuccess = false;
+      if (!writeEEPROMReg(MESH_REG_ADDRS[i], regs[i], slot)) writeSuccess = false;
     }
   }
 
@@ -1607,7 +1780,7 @@ inline void handleBMSPostEEPROM() {
     return;
   }
   eepromGuard.commitAndExit(true);
-  server.send(200, "application/json", "{\"status\":\"ok\"}");
+  server.send(200, "application/json", "{\"status\":\"ok\",\"slot\":" + String(slot) + "}");
 #endif
 #endif
 }
@@ -1674,18 +1847,24 @@ inline void handleMOSFETPost() {
   }
   server.send(200, "application/json", "{\"status\":\"ok\",\"node\":" + String(n) + ",\"mask\":" + String(mask) + "}");
 #else
-  if (!bmsConnected) {
+  int slot = parseSlotArg(selectedLocalSlot);
+  if (!server.hasArg("slot") && server.hasArg("node")) {
+    int match = findSlotByVirtualNodeId((uint8_t)server.arg("node").toInt());
+    if (match >= 0) slot = match;
+  }
+  BmsSlot& sl = bmsSlots[slot];
+  if (!sl.connected) {
     server.send(400, "application/json", jsonErr(STR_ERR_NO_BMS));
     return;
   }
 
-  isEEPROMBusy = true;
+  sl.isBusy = true;
   if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
-  controlMOSFET(mask);
+  controlMOSFET(mask, slot);
   if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-  isEEPROMBusy = false;
+  sl.isBusy = false;
 
-  server.send(200, "application/json", "{\"status\":\"ok\",\"mask\":" + String(mask) + "}");
+  server.send(200, "application/json", "{\"status\":\"ok\",\"slot\":" + String(slot) + ",\"mask\":" + String(mask) + "}");
 #endif
 #endif
 }
@@ -1729,6 +1908,8 @@ inline void initWebServer() {
   server.on("/save_wifi",       HTTP_OPTIONS, handleOptions);
   server.on("/connect",         HTTP_POST,    handleConnect);
   server.on("/connect",         HTTP_OPTIONS, handleOptions);
+  server.on("/api/bms/slot",    HTTP_POST,    handleApiBmsSlot);
+  server.on("/api/bms/slot",    HTTP_OPTIONS, handleOptions);
   server.on("/disconnect",      HTTP_GET,     handleDisconnect);
   server.on("/disconnect",      HTTP_OPTIONS, handleOptions);
   server.on("/reset-bms",       HTTP_GET,     handleResetBMS);
