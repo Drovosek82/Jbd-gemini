@@ -4,7 +4,8 @@ import {
   FirmwareRole,
   ManifestImageEntry,
 } from './espWebFlasher';
-import { esp32WifiService } from './esp32WifiService';
+import { esp32WifiService, getBatteryDisplayName } from './esp32WifiService';
+import { bleManager } from './bleManager';
 import { mqttCloudService } from './mqttCloudService';
 import { langManager } from './i18n';
 
@@ -408,7 +409,7 @@ class FirmwareUpdatesService {
         const nextNode: SavedFirmwareDevice = {
           id: devId,
           nodeId: n.id,
-          name: n.name || `Node #${n.id}`,
+          name: getBatteryDisplayName(n.id, n.name, n.bmsName),
           role: imgKey ? inferRoleFromKey(imgKey) : 'node',
           imageKey: imgKey,
           version: ver,
@@ -583,27 +584,83 @@ class FirmwareUpdatesService {
   }
 
   /**
-   * Build deduplicated list of known devices (live Hub + live Nodes + saved local devices)
+   * Build deduplicated list of currently ONLINE devices only (live Hub + live Nodes).
+   * Offline or previously saved devices must NOT be included here.
    */
   public getDevices(): DeviceFirmwareStatus[] {
     const map = new Map<string, DeviceFirmwareStatus>();
-    const isDemo = esp32WifiService.isDemoMode;
-    const wifiConn = !isDemo && esp32WifiService.isConnected();
-    const mqttLive = !isDemo && mqttCloudService.isHubOnline;
-    const mqttConn = !isDemo && mqttCloudService.connectionState === 'connected';
+    const isDemo = esp32WifiService.isDemoMode || bleManager.isSimulationMode;
+    if (isDemo) return [];
 
-    // 1. Seed with saved local devices first (offline — NEVER flagged as 'update')
-    for (const saved of Object.values(this.savedDevices)) {
-      if (saved.id === 'node_1' || saved.nodeId === 1) continue;
-      const ev = this.evaluateVersion(saved.imageKey, saved.version);
-      map.set(saved.id, {
-        id: saved.id,
-        nodeId: saved.nodeId,
-        name: saved.name,
-        role: saved.role,
-        imageKey: saved.imageKey,
-        chip: saved.chip || inferChipFromKey(saved.imageKey),
-        currentVersion: saved.version || 'unknown',
+    const wifiLive =
+      esp32WifiService.isConnected() &&
+      (esp32WifiService.lastNodesFetchMs === 0 ||
+        Date.now() - esp32WifiService.lastNodesFetchMs <= 30000);
+    const mqttLive = mqttCloudService.isHubOnline;
+    if (!wifiLive && !mqttLive) return [];
+
+    const activeSource: 'wifi' | 'mqtt' = wifiLive ? 'wifi' : 'mqtt';
+    const localSlot = esp32WifiService.nodesList.find((n) => n.local || n.id === 1);
+
+    // 1. Live Hub
+    const hubVer =
+      (wifiLive ? esp32WifiService.hubVersion : mqttCloudService.fwVersion) ||
+      localSlot?.version ||
+      'unknown';
+    const hubKey =
+      (wifiLive ? esp32WifiService.hubImageKey : mqttCloudService.hubImageKey) ||
+      localSlot?.imageKey ||
+      '';
+    const hubRole: FirmwareRole =
+      esp32WifiService.hubRole === 1
+        ? 'node'
+        : esp32WifiService.hubRole === 2
+        ? 'repeater'
+        : hubKey
+        ? inferRoleFromKey(hubKey)
+        : 'hub';
+    const hubEv = this.evaluateVersion(hubKey, hubVer);
+    map.set('hub', {
+      id: 'hub',
+      name:
+        hubRole === 'hub'
+          ? 'Wi-Fi Hub'
+          : hubRole === 'repeater'
+          ? 'ESP-NOW Repeater'
+          : 'BMS Node',
+      role: hubRole,
+      imageKey: hubKey,
+      chip: inferChipFromKey(hubKey) || localSlot?.chip || 'ESP32-S3',
+      currentVersion: hubVer,
+      latestVersion: hubEv.latestVersion,
+      buildDate: hubEv.buildDate,
+      notes: hubEv.notes,
+      notesUk: hubEv.notesUk,
+      notesEn: hubEv.notesEn,
+      notesLang: hubEv.notesLang,
+      appUrl: hubEv.appUrl,
+      appMd5: hubEv.appMd5,
+      status: hubEv.status,
+      online: true,
+      source: activeSource,
+    });
+
+    // 2. Live online Nodes (#2..#10)
+    for (const n of esp32WifiService.nodesList) {
+      if (n.local || n.id === 1) continue;
+      if (!n.online) continue;
+      const devId = `node_${n.id}`;
+      const effectiveKey = n.imageKey || '';
+      const effectiveVer = n.version || 'unknown';
+      const ev = this.evaluateVersion(effectiveKey, effectiveVer);
+      map.set(devId, {
+        id: devId,
+        nodeId: n.id,
+        name: getBatteryDisplayName(n.id, n.name, n.bmsName),
+        role: effectiveKey ? inferRoleFromKey(effectiveKey) : 'node',
+        imageKey: effectiveKey,
+        chip: n.chip || inferChipFromKey(effectiveKey) || '',
+        currentVersion: effectiveVer,
         latestVersion: ev.latestVersion,
         buildDate: ev.buildDate,
         notes: ev.notes,
@@ -612,93 +669,10 @@ class FirmwareUpdatesService {
         notesLang: ev.notesLang,
         appUrl: ev.appUrl,
         appMd5: ev.appMd5,
-        status: ev.status === 'update' ? 'unknown' : ev.status,
-        online: false,
-        source: 'saved',
+        status: ev.status,
+        online: true,
+        source: activeSource,
       });
-    }
-
-    if (!isDemo) {
-      // 2. Overlay live Hub
-      const hubOnline = wifiConn || mqttLive;
-      const hubVer = wifiConn
-        ? esp32WifiService.hubVersion
-        : mqttConn || mqttCloudService.fwVersion
-        ? mqttCloudService.fwVersion
-        : '';
-      const hubKey = wifiConn
-        ? esp32WifiService.hubImageKey
-        : mqttConn || mqttCloudService.hubImageKey
-        ? mqttCloudService.hubImageKey
-        : '';
-
-      if (wifiConn || mqttConn || hubVer || hubKey) {
-        const existingHub = map.get('hub');
-        const effectiveKey = hubKey || existingHub?.imageKey || '';
-        const effectiveVer = hubVer || existingHub?.currentVersion || 'unknown';
-        const role: FirmwareRole =
-          esp32WifiService.hubRole === 1
-            ? 'node'
-            : esp32WifiService.hubRole === 2
-            ? 'repeater'
-            : effectiveKey
-            ? inferRoleFromKey(effectiveKey)
-            : 'hub';
-        const ev = this.evaluateVersion(effectiveKey, effectiveVer);
-        map.set('hub', {
-          id: 'hub',
-          name: role === 'hub' ? 'Wi-Fi Hub' : role === 'repeater' ? 'ESP-NOW Repeater' : 'BMS Node',
-          role,
-          imageKey: effectiveKey,
-          chip: inferChipFromKey(effectiveKey) || 'ESP32-S3',
-          currentVersion: effectiveVer,
-          latestVersion: ev.latestVersion,
-          buildDate: ev.buildDate,
-          notes: ev.notes,
-          notesUk: ev.notesUk,
-          notesEn: ev.notesEn,
-          notesLang: ev.notesLang,
-          appUrl: ev.appUrl,
-          appMd5: ev.appMd5,
-          status: hubOnline ? ev.status : ev.status === 'update' ? 'unknown' : ev.status,
-          online: hubOnline,
-          source: hubOnline ? (wifiConn ? 'wifi' : 'mqtt') : 'saved',
-        });
-      }
-
-      // 3. Overlay live Nodes
-      if (wifiConn || mqttConn) {
-        for (const n of esp32WifiService.nodesList) {
-          if (n.local || n.id === 1) continue;
-          if (!n.online && !n.imageKey && n.lastSeenSec >= 9999) continue;
-          const devId = `node_${n.id}`;
-          const existingNode = map.get(devId);
-          const effectiveKey = n.imageKey || existingNode?.imageKey || '';
-          const effectiveVer = n.version || existingNode?.currentVersion || 'unknown';
-          const ev = this.evaluateVersion(effectiveKey, effectiveVer);
-          const nodeOnline = (wifiConn || mqttLive) && Boolean(n.online);
-          map.set(devId, {
-            id: devId,
-            nodeId: n.id,
-            name: n.name || `Node #${n.id}`,
-            role: effectiveKey ? inferRoleFromKey(effectiveKey) : 'node',
-            imageKey: effectiveKey,
-            chip: n.chip || inferChipFromKey(effectiveKey) || existingNode?.chip || '',
-            currentVersion: effectiveVer,
-            latestVersion: ev.latestVersion,
-            buildDate: ev.buildDate,
-            notes: ev.notes,
-            notesUk: ev.notesUk,
-            notesEn: ev.notesEn,
-            notesLang: ev.notesLang,
-            appUrl: ev.appUrl,
-            appMd5: ev.appMd5,
-            status: nodeOnline ? ev.status : ev.status === 'update' ? 'unknown' : ev.status,
-            online: nodeOnline,
-            source: nodeOnline ? (wifiConn ? 'wifi' : 'mqtt') : 'saved',
-          });
-        }
-      }
     }
 
     return Array.from(map.values()).sort((a, b) => {
@@ -712,7 +686,7 @@ class FirmwareUpdatesService {
   }
 
   public getUpdatableDevices(): DeviceFirmwareStatus[] {
-    if (esp32WifiService.isDemoMode) return [];
+    if (esp32WifiService.isDemoMode || bleManager.isSimulationMode) return [];
     return this.getDevices().filter((d) => d.online && d.status === 'update');
   }
 

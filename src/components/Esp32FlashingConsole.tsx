@@ -41,6 +41,7 @@ import {
   GITHUB_REPO_URL,
 } from '../lib/espWebFlasher';
 import { firmwareUpdates, DeviceFirmwareStatus, resolveLocalizedNotes } from '../lib/firmwareUpdates';
+import { esp32WifiService } from '../lib/esp32WifiService';
 import { mqttCloudService } from '../lib/mqttCloudService';
 import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
@@ -1366,7 +1367,31 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
             )}
 
             {trackedDevices.length === 0 ? (
-              <p className="text-xs sm:text-sm opacity-75">{t.updatesEmpty}</p>
+              <div className="rounded-xl border border-dashed p-5 text-center space-y-3 opacity-85">
+                <p className="text-xs sm:text-sm">{t.updatesEmpty}</p>
+                <button
+                  type="button"
+                  disabled={firmwareUpdates.isChecking}
+                  onClick={() => {
+                    firmwareUpdates.checkForUpdates();
+                    if (esp32WifiService.isConnected()) {
+                      esp32WifiService.fetchNodes();
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                    firmwareUpdates.isChecking
+                      ? 'opacity-60 cursor-not-allowed'
+                      : isDark
+                      ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                      : 'border-slate-300 hover:bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${firmwareUpdates.isChecking ? 'animate-spin' : ''}`}
+                  />
+                  <span>{firmwareUpdates.isChecking ? t.checkingNowBtn : t.checkNowBtn}</span>
+                </button>
+              </div>
             ) : (
               <div className="space-y-2.5">
                 {trackedDevices.map((dev) => {

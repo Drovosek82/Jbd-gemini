@@ -13,8 +13,14 @@ import {
   History,
 } from 'lucide-react';
 import { DEFAULT_MQTT_ADMIN_USER, mqttCloudService, MqttCommandResult } from '../lib/mqttCloudService';
-import { esp32WifiService } from '../lib/esp32WifiService';
+import {
+  esp32WifiService,
+  isNodeKnown,
+  getBatteryDisplayName,
+  getBatterySubtitle,
+} from '../lib/esp32WifiService';
 import { appSettings } from '../lib/appSettings';
+import { currentLimits } from '../lib/currentLimits';
 import { langManager } from '../lib/i18n';
 import { InfoTip } from './InfoTip';
 
@@ -106,11 +112,18 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   const allowMosfet = mqttCloudService.allowMosfet;
   const allowEeprom = mqttCloudService.allowEeprom;
 
-  const nodeInfo = esp32WifiService.nodesList.find((n) => n.id === selectedNode);
+  const knownNodes = esp32WifiService.nodesList.filter(isNodeKnown);
+  const nodeInfo = knownNodes.find((n) => n.id === selectedNode) || knownNodes[0];
   const nodeOnline = Boolean(nodeInfo?.online && nodeInfo?.bmsConnected);
   const curFet = nodeInfo?.fetStatus ?? 0;
   const curChgOn = (curFet & 1) === 1;
   const curDsgOn = (curFet & 2) === 2;
+
+  useEffect(() => {
+    if (knownNodes.length > 0 && !knownNodes.some((n) => n.id === selectedNode)) {
+      setSelectedNode(knownNodes[0].id);
+    }
+  }, [knownNodes.length, selectedNode]);
 
   const handleConnectCtrl = () => {
     mqttCloudService.connectControl(ctrlUser, ctrlPass);
@@ -160,6 +173,11 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
       }
       setOriginalRegs(nextOrig);
       setDraftRegs(nextDraft);
+      const chgA = typeof res.regs.chgoc === 'number' && res.regs.chgoc > 0 ? res.regs.chgoc / 100 : null;
+      const dsgA = typeof res.regs.dsgoc === 'number' && res.regs.dsgoc > 0 ? res.regs.dsgoc / 100 : null;
+      if (chgA !== null || dsgA !== null) {
+        currentLimits.recordBmsProtectionLimits(selectedNode, chgA, dsgA);
+      }
     }
     setEepromBusy(false);
   };
@@ -351,7 +369,8 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <label className="font-semibold opacity-80">{uk ? 'Цільовий вузол:' : 'Target node:'}</label>
         <select
-          value={selectedNode}
+          value={nodeInfo?.id ?? ''}
+          disabled={knownNodes.length === 0}
           onChange={(e) => {
             setSelectedNode(Number(e.target.value));
             setOriginalRegs(null);
@@ -362,17 +381,22 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           }}
           className={`px-3 py-1.5 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
         >
-          {Array.from({ length: 10 }, (_, i) => i + 1).map((id) => {
-            const n = esp32WifiService.nodesList.find((x) => x.id === id);
-            const st = n?.online && n?.bmsConnected ? (uk ? 'онлайн' : 'online') : (uk ? 'офлайн' : 'offline');
-            return (
-              <option key={id} value={id}>
-                Node {id} {n?.name ? `(${n.name})` : ''} — {st}
-              </option>
-            );
-          })}
+          {knownNodes.length === 0 ? (
+            <option value="">{uk ? 'Немає батарей: підключіть пристрій' : 'No batteries: connect a device'}</option>
+          ) : (
+            knownNodes.map((n) => {
+              const disp = getBatteryDisplayName(n.id, n.name, n.bmsName, uk);
+              const sub = getBatterySubtitle(n.id, n.name, n.bmsName, uk);
+              const st = n.online && n.bmsConnected ? (uk ? 'онлайн' : 'online') : (uk ? 'офлайн' : 'offline');
+              return (
+                <option key={n.id} value={n.id}>
+                  #{n.id} · {disp}{sub ? ` (${sub})` : ''} — {st}
+                </option>
+              );
+            })
+          )}
         </select>
-        {!nodeOnline && (
+        {!nodeOnline && knownNodes.length > 0 && (
           <span className="text-amber-400">
             {uk ? 'Вузол офлайн або BMS не підключено.' : 'Node offline or BMS disconnected.'}
           </span>

@@ -321,11 +321,14 @@ static void _encodeUa(const char* src, char* dst, size_t dstSize) {
   while (src[i] && out < dstSize - 1) {
     uint8_t first = (uint8_t)src[i++];
     if ((first & 0x80) == 0) {
-      dst[out++] = (char)first;
+      dst[out++] = (first >= 0x20 && first <= 0x7E) ? (char)first : '?';
       continue;
     }
     if ((first & 0xE0) == 0xC0) {
-      if (!src[i]) break;
+      if (!src[i]) {
+        dst[out++] = '?';
+        break;
+      }
       uint8_t second = (uint8_t)src[i++];
       if (first == 208) {
         uint8_t n = second;
@@ -348,10 +351,13 @@ static void _encodeUa(const char* src, char* dst, size_t dstSize) {
       } else if (first == 210) {
         if (second == 144) dst[out++] = (char)200;
         else if (second == 145) dst[out++] = (char)201;
+        else dst[out++] = '?';
       } else if (first == 194 && second == 176) {
         dst[out++] = (char)0xCC;
       } else if (first == 202 && second == 188) {
         dst[out++] = '\'';
+      } else {
+        dst[out++] = '?';
       }
       continue;
     }
@@ -364,6 +370,8 @@ static void _encodeUa(const char* src, char* dst, size_t dstSize) {
         dst[out++] = '-';
       } else if (first == 0xE2 && b2 == 0x82 && b3 == 0xB4) {
         dst[out++] = (char)0xCA;
+      } else {
+        dst[out++] = '?';
       }
       continue;
     }
@@ -371,8 +379,10 @@ static void _encodeUa(const char* src, char* dst, size_t dstSize) {
       if (src[i]) i++;
       if (src[i]) i++;
       if (src[i]) i++;
+      dst[out++] = '?';
       continue;
     }
+    dst[out++] = '?';
   }
   dst[out] = '\0';
 }
@@ -391,10 +401,36 @@ static inline void _drawTextUi(lgfx::LGFXBase& target, UiFontPtr font,
 static inline void _drawTextUi(lgfx::LGFXBase& target, UiFontPtr font,
                                int16_t x, int16_t y, const char* text,
                                uint16_t color, uint8_t datum = TL_DATUM) {
+  char enc[128];
+  size_t out = 0;
+  size_t i = 0;
+  if (text) {
+    while (text[i] && out < sizeof(enc) - 1) {
+      uint8_t c = (uint8_t)text[i++];
+      if (c >= 0x20 && c <= 0x7E) {
+        enc[out++] = (char)c;
+      } else if ((c & 0xE0) == 0xC0) {
+        if (text[i]) i++;
+        enc[out++] = '?';
+      } else if ((c & 0xF0) == 0xE0) {
+        if (text[i]) i++;
+        if (text[i]) i++;
+        enc[out++] = '?';
+      } else if ((c & 0xF8) == 0xF0) {
+        if (text[i]) i++;
+        if (text[i]) i++;
+        if (text[i]) i++;
+        enc[out++] = '?';
+      } else {
+        enc[out++] = '?';
+      }
+    }
+  }
+  enc[out] = '\0';
   target.setFont(font);
   target.setTextDatum(datum);
   target.setTextColor(color);
-  target.drawString(text ? text : "", x, y);
+  target.drawString(enc, x, y);
 }
 #endif
 
@@ -654,6 +690,53 @@ static void _drawTopBarBase(int16_t yOff, const char* title) {
   _sprTextUi(yOff, 6, 12, title, COLOR_ACC, ML_DATUM, UI_FONT_MD);
 }
 
+static uint16_t _loadBarColor(uint8_t loadState, float absCurr, uint16_t limitA) {
+  if (loadState >= 2) return COLOR_RED;
+  if (loadState == 1) return COLOR_YELLOW;
+  if (limitA == 0) return COLOR_MUTED;
+  float pct = (absCurr / (float)limitA) * 100.0f;
+  if (pct > 95.0f) return COLOR_RED;
+  if (pct > 80.0f) return COLOR_YELLOW;
+  return COLOR_GREEN;
+}
+
+static void _drawLoadBar(int16_t yOff, int16_t x, int16_t y, int16_t w, int16_t h,
+                         float absCurr, uint16_t limitA, uint8_t loadState) {
+  int16_t ly = y + yOff;
+  if (ly + h < 0 || ly >= SPRITE_H) return;
+  _spr->fillRoundRect(x, ly, w, h, h > 3 ? 2 : 1, COLOR_BG);
+  if (limitA == 0) return;
+  float ratio = _clampVal(absCurr / (float)limitA, 0.0f, 1.0f);
+  int16_t fw = (int16_t)(w * ratio);
+  if (absCurr > 0.05f && fw < 2) fw = 2;
+  if (fw > 0) {
+    _spr->fillRoundRect(x, ly, fw, h, h > 3 ? 2 : 1, _loadBarColor(loadState, absCurr, limitA));
+  }
+}
+
+static void _utf8TruncateChars(const char* src, size_t maxChars, char* out, size_t outSize) {
+  if (!out || outSize == 0) return;
+  out[0] = '\0';
+  if (!src) return;
+  size_t si = 0, oi = 0, chars = 0;
+  while (src[si] != '\0' && chars < maxChars) {
+    uint8_t b = (uint8_t)src[si];
+    size_t seq = 1;
+    if ((b & 0xE0) == 0xC0) seq = 2;
+    else if ((b & 0xF0) == 0xE0) seq = 3;
+    else if ((b & 0xF8) == 0xF0) seq = 4;
+    if (oi + seq >= outSize) break;
+    bool ok = true;
+    for (size_t k = 0; k < seq; k++) {
+      if (src[si + k] == '\0') { ok = false; break; }
+    }
+    if (!ok) break;
+    for (size_t k = 0; k < seq; k++) out[oi++] = src[si++];
+    chars++;
+  }
+  out[oi] = '\0';
+}
+
 #if defined(FW_ROLE_NODE)
 // ═══════════════════════════════════════════════════════
 //  1. ROLE_BMS_NODE (supports up to 3 concurrent BMS slots)
@@ -711,6 +794,12 @@ static void _renderNodeDashboard() {
   uint16_t deltaMv = (mxMv >= mnMv && mnMv < 9999) ? (mxMv - mnMv) : 0;
   float meanV = activeCells > 0 ? ((float)sumMv / activeCells / 1000.0f) : 0.0f;
 
+  uint8_t activeList[MAX_LOCAL_BMS];
+  uint8_t activeCnt = _collectNodeActiveSlots(activeList);
+  uint8_t activePos = (_nodeActiveSlotPos % activeCnt) + 1;
+  char badgeBuf[16];
+  snprintf(badgeBuf, sizeof(badgeBuf), STR_FMT_NODE_SLOT_BADGE, (int)activePos, (int)activeCnt);
+
   char hdrBuf[28];
   if (sl.virtualNodeId >= 2) {
     snprintf(hdrBuf, sizeof(hdrBuf), STR_HDR_NODE_SLOT_FMT, (int)(slotIdx + 1), (int)sl.virtualNodeId);
@@ -718,14 +807,27 @@ static void _renderNodeDashboard() {
     snprintf(hdrBuf, sizeof(hdrBuf), STR_HDR_NODE_SLOT_OFF_FMT, (int)(slotIdx + 1));
   }
 
+  String dispName = getBatteryDisplayName(
+      (uint8_t)(sl.virtualNodeId >= 2 ? sl.virtualNodeId : nodeId),
+      sl.name.length() > 0 ? sl.name.c_str() : nodeName.c_str(),
+      sl.bmsName.c_str());
+  char shortName[40];
+  _utf8TruncateChars(dispName.c_str(), 12, shortName, sizeof(shortName));
+  char shortBms[40];
+  _utf8TruncateChars(sl.bmsName.c_str(), 16, shortBms, sizeof(shortBms));
+
   char socVoltBuf[16];
   snprintf(socVoltBuf, sizeof(socVoltBuf), "%.2f V", volt);
 
   char ahBuf[28];
   snprintf(ahBuf, sizeof(ahBuf), "%.1f / %.0f Ah", d.capacityRemaining, d.capacityTotal);
 
-  char currBuf[16];
-  snprintf(currBuf, sizeof(currBuf), "%+.1f A", curr);
+  char currBuf[24];
+  if (sl.limitA > 0 && conn) {
+    snprintf(currBuf, sizeof(currBuf), STR_FMT_CURR_LIMIT, fabsf(curr), (unsigned)sl.limitA);
+  } else {
+    snprintf(currBuf, sizeof(currBuf), "%+.1f A", curr);
+  }
 
   char pwrBuf[20];
   _formatWatts(pwr, pwrBuf, sizeof(pwrBuf));
@@ -760,8 +862,9 @@ static void _renderNodeDashboard() {
 
     if (s == 0) {
       _drawTopBarBase(yOff, hdrBuf);
-      _spr->fillCircle(SCRW - 36, 12, 3, wifiConnected ? COLOR_GREEN : COLOR_OFFLINE);
-      _sprTextAscii(yOff, SCRW - 26, 12, "W", COLOR_MUTED, ML_DATUM, &fonts::Font0);
+      _sprTextUi(yOff, SCRW - 44, 12, badgeBuf, COLOR_ACC, MR_DATUM, UI_FONT_SM);
+      _spr->fillCircle(SCRW - 34, 12, 3, wifiConnected ? COLOR_GREEN : COLOR_OFFLINE);
+      _sprTextAscii(yOff, SCRW - 25, 12, "W", COLOR_MUTED, ML_DATUM, &fonts::Font0);
       _spr->fillCircle(SCRW - 14, 12, 3, conn ? COLOR_GREEN : COLOR_RED);
       _sprTextAscii(yOff, SCRW - 6, 12, "B", COLOR_MUTED, ML_DATUM, &fonts::Font0);
     }
@@ -770,26 +873,33 @@ static void _renderNodeDashboard() {
     uint16_t socCol = conn ? _socColor(soc) : COLOR_OFFLINE;
     _drawBattery(yOff, 14, 36, 40, 62, soc, socCol, socCol, false, !conn, ps != 0, false);
 
-    _sprTextUi(yOff, 64, 38,
+    _sprTextUi(yOff, 64, 35, shortName, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, SCRW - 14, 35,
                isChg ? STR_STATE_CHARGE : isDsg ? STR_STATE_DISCHARGE : STR_STATE_IDLE,
                isChg ? COLOR_GREEN : isDsg ? COLOR_YELLOW : COLOR_MUTED,
-               TL_DATUM, UI_FONT_SM);
+               TR_DATUM, UI_FONT_SM);
+    if (shortBms[0] != '\0' && strcmp(shortBms, shortName) != 0) {
+      _sprTextUi(yOff, 64, 49, shortBms, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    }
 
-    const char* nPtr = sl.name.length() > 0 ? safeCStr(sl.name.c_str(), "BMS") : (nodeName.length() > 0 ? safeCStr(nodeName.c_str(), "Node") : "Node");
-    _sprTextUi(yOff, SCRW - 14, 38, nPtr, COLOR_MUTED, TR_DATUM, UI_FONT_SM);
-
-    _sprTextAscii(yOff, 64, 58, socVoltBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
+    _sprTextAscii(yOff, 64, 62, socVoltBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
     _sprTextAscii(yOff, 64, 88, ahBuf, COLOR_MUTED, TL_DATUM, &fonts::Font2);
 
     _drawCard(yOff, 6, 112, SCRW - 12, 70, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUi(yOff, 14, 118, STR_LBL_CURRENT, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, SCRW - 14, 118, STR_LBL_POWER, COLOR_MUTED, TR_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 117, STR_LBL_CURRENT, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, SCRW - 14, 117, STR_LBL_POWER, COLOR_MUTED, TR_DATUM, UI_FONT_SM);
 
-    _sprTextAscii(yOff, 14, 134, currBuf,
-                  isChg ? COLOR_GREEN : isDsg ? COLOR_YELLOW : COLOR_TEXT,
-                  TL_DATUM, &fonts::Font4);
-    _sprTextAscii(yOff, SCRW - 14, 138, pwrBuf, COLOR_ACC, TR_DATUM, &fonts::Font2);
-    _sprTextUi(yOff, 14, 165, dvBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    uint16_t curCol = (sl.limitA > 0 && conn)
+                        ? _loadBarColor(sl.loadState, fabsf(curr), sl.limitA)
+                        : (isChg ? COLOR_GREEN : isDsg ? COLOR_YELLOW : COLOR_TEXT);
+    if (sl.limitA > 0 && conn) {
+      _sprTextUi(yOff, 14, 134, currBuf, curCol, TL_DATUM, UI_FONT_MD);
+      _drawLoadBar(yOff, 14, 155, SCRW - 28, 6, fabsf(curr), sl.limitA, sl.loadState);
+    } else {
+      _sprTextAscii(yOff, 14, 134, currBuf, curCol, TL_DATUM, &fonts::Font4);
+    }
+    _sprTextAscii(yOff, SCRW - 14, 136, pwrBuf, COLOR_ACC, TR_DATUM, &fonts::Font2);
+    _sprTextUi(yOff, 14, 166, dvBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 188, SCRW - 12, 64, COLOR_CARD, COLOR_BORDER, 8);
     _drawThermometerIcon(yOff, 13, 193, _tempColor(_getMaxTemp(d.temperatures, 3)));
@@ -881,13 +991,20 @@ static void _renderNodeCells() {
 
   uint8_t shownCells = n > 16 ? 16 : n;
 
+  uint8_t activeList[MAX_LOCAL_BMS];
+  uint8_t activeCnt = _collectNodeActiveSlots(activeList);
+  uint8_t activePos = (_nodeActiveSlotPos % activeCnt) + 1;
+  char badgeBuf[16];
+  snprintf(badgeBuf, sizeof(badgeBuf), STR_FMT_NODE_SLOT_BADGE, (int)activePos, (int)activeCnt);
+
   for (uint8_t s = 0; s < 4; s++) {
     int16_t yOff = -(int16_t)(s * SPRITE_H);
     _beginSlice();
 
     if (s == 0) {
       _drawTopBarBase(yOff, hdrBuf);
-      _sprTextAscii(yOff, SCRW - 8, 12, dBuf,
+      _sprTextUi(yOff, SCRW - 8, 12, badgeBuf, COLOR_ACC, MR_DATUM, UI_FONT_SM);
+      _sprTextAscii(yOff, SCRW - 42, 12, dBuf,
                     deltaMv > 50.0f ? COLOR_YELLOW : COLOR_MUTED,
                     MR_DATUM, &fonts::Font2);
     }
@@ -991,11 +1108,20 @@ static void _renderNodeStatus() {
   char pgBuf[20];
   snprintf(pgBuf, sizeof(pgBuf), STR_FMT_PAGE_OF_3, 3);
 
+  uint8_t activeList[MAX_LOCAL_BMS];
+  uint8_t activeCnt = _collectNodeActiveSlots(activeList);
+  uint8_t activePos = (_nodeActiveSlotPos % activeCnt) + 1;
+  char badgeBuf[16];
+  snprintf(badgeBuf, sizeof(badgeBuf), STR_FMT_NODE_SLOT_BADGE, (int)activePos, (int)activeCnt);
+
   for (uint8_t s = 0; s < 4; s++) {
     int16_t yOff = -(int16_t)(s * SPRITE_H);
     _beginSlice();
 
-    if (s == 0) _drawTopBarBase(yOff, STR_HDR_NODE_STATUS);
+    if (s == 0) {
+      _drawTopBarBase(yOff, STR_HDR_NODE_STATUS);
+      _sprTextUi(yOff, SCRW - 8, 12, badgeBuf, COLOR_ACC, MR_DATUM, UI_FONT_SM);
+    }
 
     _drawCard(yOff, 6, 28, SCRW - 12, 64, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 34, STR_LBL_WIFI_LINK, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
@@ -1036,6 +1162,7 @@ static void _renderNodeStatus() {
 static void _renderHubOverview() {
   float totPwr = 0.0f;
   float totCurr = 0.0f;
+  float totAbsCurr = 0.0f;
   float totRemAh = 0.0f;
   float totNomAh = 0.0f;
   uint32_t socSum = 0;
@@ -1049,9 +1176,17 @@ static void _renderHubOverview() {
   uint8_t lowSocVal = 100;
   uint8_t noBmsCnt = 0;
   uint8_t firstNoBmsId = 0;
+  uint8_t loadCritId = 0;
+  uint8_t loadWarnId = 0;
+
+  uint8_t knownIds[MESH_MAX_NODES];
+  uint8_t knownListCnt = 0;
 
   if (hubNodes != nullptr) {
     for (uint8_t i = 0; i < MESH_MAX_NODES; i++) {
+      if (isHubNodeKnown(i)) {
+        knownIds[knownListCnt++] = i;
+      }
       if (isHubNodeOnline(i)) {
         onlineCnt++;
         if (!hubNodes[i].bmsConnected) {
@@ -1060,16 +1195,19 @@ static void _renderHubOverview() {
           continue;
         }
         totCurr += hubNodes[i].current;
+        totAbsCurr += fabsf(hubNodes[i].current);
         totPwr  += (hubNodes[i].totalVoltage * hubNodes[i].current);
         totRemAh += hubNodes[i].capacityRemaining;
         totNomAh += (hubNodes[i].capacityTotal > 0 ? hubNodes[i].capacityTotal : 100.0f);
         socSum += hubNodes[i].soc;
 
         if (hubNodes[i].protectionStatus != 0 && faultId == 0) faultId = i + 1;
+        if (hubNodes[i].loadState >= 2 && loadCritId == 0) loadCritId = i + 1;
+        else if (hubNodes[i].loadState == 1 && loadWarnId == 0) loadWarnId = i + 1;
         float mt = _getMaxTemp(hubNodes[i].temperatures, hubNodes[i].tempSensorCount);
         if (mt > 40.0f && mt > hotVal) { hotVal = mt; hotId = i + 1; }
         if (hubNodes[i].soc <= 20 && hubNodes[i].soc < lowSocVal) { lowSocVal = hubNodes[i].soc; lowSocId = i + 1; }
-      } else if (hubNodes[i].hasData) {
+      } else if (isHubNodeKnown(i) && hubNodes[i].hasData) {
         seenOfflineCnt++;
         if (firstOfflineId == 0) firstOfflineId = i + 1;
       }
@@ -1087,14 +1225,19 @@ static void _renderHubOverview() {
   if (totCurr < -0.15f) flowDir = 1;
   else if (totCurr > 0.15f) flowDir = -1;
 
-  char cntBuf[10];
-  snprintf(cntBuf, sizeof(cntBuf), "%d/%d", onlineCnt, MESH_MAX_NODES);
+  uint8_t knownCnt = getHubKnownCount();
+  char cntBuf[12];
+  snprintf(cntBuf, sizeof(cntBuf), "%d/%d", onlineCnt, knownCnt);
 
   char pwrBuf[20];
   _formatWatts(totPwr, pwrBuf, sizeof(pwrBuf));
 
-  char etaBuf[36];
-  _formatRuntime(totRemAh, totNomAh, totCurr, etaBuf, sizeof(etaBuf));
+  char totCurrBuf[36];
+  if (hubBreakerTotalA > 0) {
+    snprintf(totCurrBuf, sizeof(totCurrBuf), STR_FMT_TOTAL_CURR, totAbsCurr, (unsigned)hubBreakerTotalA);
+  } else {
+    _formatRuntime(totRemAh, totNomAh, totCurr, totCurrBuf, sizeof(totCurrBuf));
+  }
 
   uint16_t warnCol = COLOR_GREEN;
   uint16_t warnBorder = COLOR_BORDER;
@@ -1127,11 +1270,36 @@ static void _renderHubOverview() {
     warnBorder = COLOR_RED;
     warnType = 1;
     snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_FAULT, faultId);
+  } else if (hubTotalLoadState >= 2) {
+    warnCol = COLOR_RED;
+    warnBorder = COLOR_RED;
+    warnType = 1;
+    snprintf(warnBuf, sizeof(warnBuf), "%s", STR_WARN_TOTAL_LOAD_CRIT);
+  } else if (loadCritId > 0) {
+    warnCol = COLOR_RED;
+    warnBorder = COLOR_RED;
+    warnType = 1;
+    snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_LOAD_CRIT, loadCritId);
+  } else if (hubTotalLoadState == 1) {
+    warnCol = COLOR_YELLOW;
+    warnBorder = COLOR_YELLOW;
+    warnType = 2;
+    snprintf(warnBuf, sizeof(warnBuf), "%s", STR_WARN_TOTAL_LOAD_WARN);
+  } else if (loadWarnId > 0) {
+    warnCol = COLOR_YELLOW;
+    warnBorder = COLOR_YELLOW;
+    warnType = 2;
+    snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_LOAD_WARN, loadWarnId);
+  } else if (knownCnt == 0) {
+    warnCol = COLOR_MUTED;
+    warnBorder = COLOR_BORDER;
+    warnType = 2;
+    snprintf(warnBuf, sizeof(warnBuf), "%s", STR_NO_KNOWN_BATS);
   } else if (onlineCnt == 0) {
     warnCol = COLOR_YELLOW;
     warnBorder = COLOR_BORDER;
     warnType = 2;
-    snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_WAIT, MESH_MAX_NODES);
+    snprintf(warnBuf, sizeof(warnBuf), STR_FMT_WARN_WAIT, knownCnt);
   } else if (noBmsCnt > 0) {
     warnCol = COLOR_YELLOW;
     warnBorder = COLOR_YELLOW;
@@ -1172,14 +1340,19 @@ static void _renderHubOverview() {
     _beginSlice();
 
     if (s == 0) {
+      uint8_t dTot = 0, dOnl = 0, dNoBat = 0, dHub = 0, dNode = 0, dRep = 0;
+      getHubDeviceCounts(dTot, dOnl, dNoBat, dHub, dNode, dRep);
+      char devTop[24];
+      snprintf(devTop, sizeof(devTop), STR_FMT_ESP32_TOP, (int)dTot, (int)dOnl);
       _drawTopBarBase(yOff, "JBD BMS");
-      _spr->fillCircle(122, 12, 3, wifiConnected ? COLOR_GREEN : COLOR_OFFLINE);
-      _sprTextAscii(yOff, 127, 12, "W", wifiConnected ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
+      _spr->fillCircle(94, 12, 3, wifiConnected ? COLOR_GREEN : COLOR_OFFLINE);
+      _sprTextAscii(yOff, 99, 12, "W", wifiConnected ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
       uint16_t mqCol = mqttConnected ? COLOR_GREEN : mqttEnabled ? COLOR_YELLOW : COLOR_OFFLINE;
-      _spr->fillCircle(144, 12, 3, mqCol);
-      _sprTextAscii(yOff, 149, 12, "M", mqttConnected ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
-      _spr->fillCircle(166, 12, 3, meshInitialized ? COLOR_GREEN : COLOR_OFFLINE);
-      _sprTextAscii(yOff, 171, 12, "E", meshInitialized ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
+      _spr->fillCircle(114, 12, 3, mqCol);
+      _sprTextAscii(yOff, 119, 12, "M", mqttConnected ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
+      _spr->fillCircle(134, 12, 3, meshInitialized ? COLOR_GREEN : COLOR_OFFLINE);
+      _sprTextAscii(yOff, 139, 12, "E", meshInitialized ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
+      _sprTextAscii(yOff, 154, 12, devTop, COLOR_ACC, ML_DATUM, &fonts::Font0);
       _sprTextAscii(yOff, SCRW - 6, 12, cntBuf,
                     onlineCnt > 0 ? COLOR_GREEN : COLOR_MUTED, MR_DATUM, &fonts::Font2);
     }
@@ -1196,37 +1369,111 @@ static void _renderHubOverview() {
     _drawHouseIcon(yOff, 190, 41, 34, 40, COLOR_TEXT, flowDir != 0 ? COLOR_ACC : COLOR_OFFLINE);
 
     uint16_t pwrCol = (flowDir > 0) ? COLOR_ACC : (flowDir < 0) ? COLOR_GREEN : COLOR_MUTED;
-    _sprTextAscii(yOff, SCRW / 2, 102, pwrBuf, pwrCol, MC_DATUM, &fonts::Font4);
-    _sprTextUi(yOff, SCRW / 2, 127, etaBuf, COLOR_MUTED, MC_DATUM, UI_FONT_SM);
+    _sprTextAscii(yOff, SCRW / 2, 100, pwrBuf, pwrCol, MC_DATUM, &fonts::Font4);
+    uint16_t totCurCol = (hubBreakerTotalA > 0)
+                           ? _loadBarColor(hubTotalLoadState, totAbsCurr, hubBreakerTotalA)
+                           : COLOR_MUTED;
+    _sprTextUi(yOff, SCRW / 2, 123, totCurrBuf, totCurCol, MC_DATUM, UI_FONT_SM);
+    if (hubBreakerTotalA > 0) {
+      _drawLoadBar(yOff, 24, 132, SCRW - 48, 4, totAbsCurr, hubBreakerTotalA, hubTotalLoadState);
+    }
 
-    for (uint8_t i = 0; i < MESH_MAX_NODES; i++) {
-      uint8_t row = i / 5;
-      uint8_t col = i % 5;
-      int16_t bx = 11 + col * 45;
-      int16_t by = 146 + row * 63;
-
-      bool onl = isHubNodeOnline(i);
-      bool bmsOk = onl && hubNodes[i].bmsConnected;
-      bool sel = (selectedHubNode == (i + 1));
-      bool flt = bmsOk && (hubNodes[i].protectionStatus != 0);
-      float mt = bmsOk ? _getMaxTemp(hubNodes[i].temperatures, hubNodes[i].tempSensorCount) : 0.0f;
-      bool hot = bmsOk && (mt > 40.0f);
-
-      uint16_t stCol = COLOR_OFFLINE;
-      if (onl) {
-        if (!bmsOk) stCol = COLOR_YELLOW;
-        else if (flt) stCol = COLOR_RED;
-        else if (hot || hubNodes[i].soc <= 30) stCol = (hubNodes[i].soc <= 15 || mt > 50.0f) ? COLOR_RED : COLOR_YELLOW;
-        else stCol = COLOR_GREEN;
+    if (knownListCnt == 0) {
+      _drawCard(yOff, 10, 160, SCRW - 20, 90, COLOR_CARD, COLOR_BORDER, 8);
+      _sprTextUi(yOff, SCRW / 2, 205, STR_NO_KNOWN_BATS, COLOR_MUTED, MC_DATUM, UI_FONT_MD);
+    } else if (knownListCnt == 1) {
+      uint8_t idx = knownIds[0];
+      bool onl = isHubNodeOnline(idx);
+      bool bmsOk = onl && hubNodes[idx].bmsConnected;
+      bool flt = bmsOk && (hubNodes[idx].protectionStatus != 0);
+      uint16_t stCol = !onl ? COLOR_OFFLINE : (!bmsOk ? COLOR_YELLOW : (flt ? COLOR_RED : _socColor(hubNodes[idx].soc)));
+      _drawCard(yOff, 10, 148, SCRW - 20, 118, COLOR_CARD, COLOR_ACC, 8);
+      _drawBattery(yOff, 22, 160, 52, 84, bmsOk ? hubNodes[idx].soc : 0, stCol, onl ? stCol : COLOR_OFFLINE, false, !bmsOk, flt, true);
+      String dn = getBatteryDisplayName(idx + 1, hubNodes[idx].name, hubNodes[idx].bmsName);
+      char shortN[40];
+      _utf8TruncateChars(dn.c_str(), 10, shortN, sizeof(shortN));
+      _sprTextUi(yOff, 86, 162, shortN, COLOR_TEXT, TL_DATUM, UI_FONT_MD);
+      if (hubNodes[idx].bmsName[0] != '\0') {
+        char shortB[40];
+        _utf8TruncateChars(hubNodes[idx].bmsName, 14, shortB, sizeof(shortB));
+        _sprTextUi(yOff, 86, 182, shortB, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
       }
+      if (bmsOk) {
+        char cStr[24];
+        if (hubNodes[idx].limitA > 0) snprintf(cStr, sizeof(cStr), STR_FMT_CURR_LIMIT, fabsf(hubNodes[idx].current), (unsigned)hubNodes[idx].limitA);
+        else snprintf(cStr, sizeof(cStr), "%.1f V  %+.1f A", hubNodes[idx].totalVoltage, hubNodes[idx].current);
+        _sprTextUi(yOff, 86, 206, cStr, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+        if (hubNodes[idx].limitA > 0) {
+          _drawLoadBar(yOff, 86, 226, 128, 6, fabsf(hubNodes[idx].current), hubNodes[idx].limitA, hubNodes[idx].loadState);
+        }
+      } else {
+        _sprTextUi(yOff, 86, 210, onl ? STR_BMS_DISCONNECTED_SHORT : STR_STATUS_OFFLINE, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+      }
+    } else if (knownListCnt <= 5) {
+      int16_t slotW = (SCRW - 12) / knownListCnt;
+      int16_t batW = slotW - 8;
+      if (batW > 56) batW = 56;
+      for (uint8_t k = 0; k < knownListCnt; k++) {
+        uint8_t idx = knownIds[k];
+        int16_t bx = 6 + k * slotW + (slotW - batW) / 2;
+        int16_t by = 152;
+        bool onl = isHubNodeOnline(idx);
+        bool bmsOk = onl && hubNodes[idx].bmsConnected;
+        bool sel = (selectedHubNode == (idx + 1));
+        bool flt = bmsOk && (hubNodes[idx].protectionStatus != 0);
+        uint16_t stCol = COLOR_OFFLINE;
+        if (onl) {
+          if (!bmsOk) stCol = COLOR_YELLOW;
+          else if (flt) stCol = COLOR_RED;
+          else stCol = _socColor(hubNodes[idx].soc);
+        }
+        String dn = getBatteryDisplayName(idx + 1, hubNodes[idx].name, hubNodes[idx].bmsName);
+        char shortN[40];
+        _utf8TruncateChars(dn.c_str(), 10, shortN, sizeof(shortN));
+        _drawBattery(yOff, bx, by, batW, 74,
+                     bmsOk ? hubNodes[idx].soc : 0,
+                     stCol, onl ? stCol : COLOR_OFFLINE,
+                     sel, !bmsOk, flt, knownListCnt <= 3, nullptr);
+        if (hubNodes[idx].limitA > 0 && bmsOk) {
+          _drawLoadBar(yOff, bx, by + 77, batW, 4, fabsf(hubNodes[idx].current), hubNodes[idx].limitA, hubNodes[idx].loadState);
+        }
+        _sprTextUi(yOff, bx + batW / 2, by + 86, shortN, onl ? COLOR_TEXT : COLOR_MUTED, TC_DATUM, UI_FONT_SM);
+      }
+    } else {
+      for (uint8_t k = 0; k < knownListCnt; k++) {
+        uint8_t idx = knownIds[k];
+        uint8_t row = k / 5;
+        uint8_t col = k % 5;
+        int16_t bx = 11 + col * 45;
+        int16_t by = 146 + row * 63;
 
-      char idTag[8];
-      if (i == 0) snprintf(idTag, sizeof(idTag), "1H");
-      else snprintf(idTag, sizeof(idTag), "%d", i + 1);
-      _drawBattery(yOff, bx, by, 38, 50,
-                   bmsOk ? hubNodes[i].soc : 0,
-                   stCol, onl ? stCol : COLOR_OFFLINE,
-                   sel, !bmsOk, flt, false, idTag);
+        bool onl = isHubNodeOnline(idx);
+        bool bmsOk = onl && hubNodes[idx].bmsConnected;
+        bool sel = (selectedHubNode == (idx + 1));
+        bool flt = bmsOk && (hubNodes[idx].protectionStatus != 0);
+        float mt = bmsOk ? _getMaxTemp(hubNodes[idx].temperatures, hubNodes[idx].tempSensorCount) : 0.0f;
+        bool hot = bmsOk && (mt > 40.0f);
+
+        uint16_t stCol = COLOR_OFFLINE;
+        if (onl) {
+          if (!bmsOk) stCol = COLOR_YELLOW;
+          else if (flt) stCol = COLOR_RED;
+          else if (hot || hubNodes[idx].soc <= 30) stCol = (hubNodes[idx].soc <= 15 || mt > 50.0f) ? COLOR_RED : COLOR_YELLOW;
+          else stCol = COLOR_GREEN;
+        }
+
+        String dn = getBatteryDisplayName(idx + 1, hubNodes[idx].name, hubNodes[idx].bmsName);
+        char shortN[40];
+        _utf8TruncateChars(dn.c_str(), 10, shortN, sizeof(shortN));
+        _drawBattery(yOff, bx, by, 38, 44,
+                     bmsOk ? hubNodes[idx].soc : 0,
+                     stCol, onl ? stCol : COLOR_OFFLINE,
+                     sel, !bmsOk, flt, false, nullptr);
+        if (hubNodes[idx].limitA > 0 && bmsOk) {
+          _drawLoadBar(yOff, bx, by + 46, 38, 3, fabsf(hubNodes[idx].current), hubNodes[idx].limitA, hubNodes[idx].loadState);
+        }
+        _sprTextUi(yOff, bx + 19, by + 50, shortN, onl ? COLOR_TEXT : COLOR_MUTED, TC_DATUM, UI_FONT_SM);
+      }
     }
 
     _drawCard(yOff, 6, 274, SCRW - 12, 26, COLOR_CARD, warnBorder, 6);
@@ -1279,9 +1526,13 @@ static void _renderHubNodeDetail() {
   }
   if (mnC > 90.0f) mnC = 0.0f;
 
-  char vBuf[14], iBuf[14], tBuf[14], cBuf[28], pBuf[24], ahBuf[32];
+  char vBuf[14], iBuf[24], tBuf[14], cBuf[28], pBuf[24], ahBuf[32];
   snprintf(vBuf, sizeof(vBuf), "%.2f V", volt);
-  snprintf(iBuf, sizeof(iBuf), "%+.1f A", curr);
+  if (bmsOk && st && st->limitA > 0) {
+    snprintf(iBuf, sizeof(iBuf), STR_FMT_CURR_LIMIT, fabsf(curr), (unsigned)st->limitA);
+  } else {
+    snprintf(iBuf, sizeof(iBuf), "%+.1f A", curr);
+  }
 #if defined(FW_LANG_EN)
   snprintf(tBuf, sizeof(tBuf), "%.0f C", maxT);
 #else
@@ -1312,20 +1563,33 @@ static void _renderHubNodeDetail() {
     _drawBattery(yOff, 16, 40, 52, 94, soc, batCol, batCol, false, !bmsOk, ps != 0, true);
 
     if (bmsOk && st) {
-      const char* nLabel = (st->name[0] != '\0') ? st->name : "Node";
-      _sprTextUi(yOff, 80, 36, nLabel, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
-      _sprTextAscii(yOff, 80, 54, vBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
-      _sprTextAscii(yOff, 80, 82, iBuf,
-                    curr > 0.15f ? COLOR_GREEN : curr < -0.15f ? COLOR_YELLOW : COLOR_TEXT,
-                    TL_DATUM, &fonts::Font4);
+      String dispName = getBatteryDisplayName(selectedHubNode, st->name, st->bmsName);
+      char shortN[40];
+      _utf8TruncateChars(dispName.c_str(), 16, shortN, sizeof(shortN));
+      _sprTextUi(yOff, 80, 32, shortN, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+      if (st->bmsName[0] != '\0' && strcmp(st->bmsName, dispName.c_str()) != 0) {
+        char shortB[40];
+        _utf8TruncateChars(st->bmsName, 18, shortB, sizeof(shortB));
+        _sprTextUi(yOff, 80, 45, shortB, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+      }
+      _sprTextAscii(yOff, 80, 58, vBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
+      uint16_t iCol = (st->limitA > 0)
+                        ? _loadBarColor(st->loadState, fabsf(curr), st->limitA)
+                        : (curr > 0.15f ? COLOR_GREEN : curr < -0.15f ? COLOR_YELLOW : COLOR_TEXT);
+      if (st->limitA > 0) {
+        _sprTextUi(yOff, 80, 82, iBuf, iCol, TL_DATUM, UI_FONT_MD);
+        _drawLoadBar(yOff, 80, 100, SCRW - 96, 5, fabsf(curr), st->limitA, st->loadState);
+      } else {
+        _sprTextAscii(yOff, 80, 82, iBuf, iCol, TL_DATUM, &fonts::Font4);
+      }
 
       _drawThermometerIcon(yOff, 80, 110, _tempColor(maxT));
       _sprTextUi(yOff, 94, 110, tBuf, _tempColor(maxT), TL_DATUM, UI_FONT_SM);
       _sprTextAscii(yOff, 142, 111, pBuf, COLOR_ACC, TL_DATUM, &fonts::Font2);
       _sprTextAscii(yOff, 80, 129, cBuf, COLOR_MUTED, TL_DATUM, &fonts::Font2);
     } else if (onl && st) {
-      const char* nLabel = (st->name[0] != '\0') ? st->name : "Node";
-      _sprTextUi(yOff, 152, 62, nLabel, COLOR_MUTED, MC_DATUM, UI_FONT_SM);
+      String dispName = getBatteryDisplayName(selectedHubNode, st->name, st->bmsName);
+      _sprTextUi(yOff, 152, 62, dispName.c_str(), COLOR_MUTED, MC_DATUM, UI_FONT_SM);
       _sprTextUi(yOff, 152, 86, STR_BMS_DISCONNECTED_SHORT, COLOR_YELLOW, MC_DATUM, UI_FONT_SM);
       _sprTextUi(yOff, 152, 108, STR_STATUS_DISC_SCAN, COLOR_MUTED, MC_DATUM, UI_FONT_SM);
     } else {
@@ -1405,8 +1669,15 @@ static void _renderHubStatus() {
   if (hubNodes != nullptr) {
     for (uint8_t i = 0; i < MESH_MAX_NODES; i++) if (isHubNodeOnline(i)) onl++;
   }
+  uint8_t knownCnt = getHubKnownCount();
+  uint8_t dTot = 0, dOnl = 0, dNoBat = 0, dHub = 0, dNode = 0, dRep = 0;
+  getHubDeviceCounts(dTot, dOnl, dNoBat, dHub, dNode, dRep);
   char mBuf[40];
-  snprintf(mBuf, sizeof(mBuf), STR_FMT_BATS_ONLINE, onl, MESH_MAX_NODES);
+  snprintf(mBuf, sizeof(mBuf), STR_FMT_BATS_ONLINE, knownCnt, onl);
+  char eBuf[40];
+  snprintf(eBuf, sizeof(eBuf), STR_FMT_ESP32_COUNT, (int)dTot, (int)dOnl);
+  char nbBuf[36];
+  snprintf(nbBuf, sizeof(nbBuf), STR_FMT_ESP32_NO_BAT, (int)dNoBat);
 
   char psBuf[40];
   snprintf(psBuf, sizeof(psBuf), STR_FMT_PSRAM_FREE, (int)(ESP.getFreePsram() / 1024));
@@ -1447,10 +1718,11 @@ static void _renderHubStatus() {
     _sprTextUi(yOff, 14, 157, devBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 180, SCRW - 12, 72, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUi(yOff, 14, 186, STR_LBL_ESPNOW_PSRAM, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 204, mBuf, COLOR_ACC, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 220, psBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 236, hstBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 184, STR_LBL_ESPNOW_PSRAM, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 198, eBuf, COLOR_ACC, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 211, nbBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 224, mBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 237, psBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 258, SCRW - 12, 40, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 263, STR_LBL_MCU, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
@@ -1665,12 +1937,9 @@ inline void handleDisplay() {
 #if defined(FW_ROLE_NODE)
     uint8_t active[MAX_LOCAL_BMS];
     uint8_t cnt = _collectNodeActiveSlots(active);
-    if (_pg == 1 && (_nodeActiveSlotPos + 1) < cnt) {
-      _nodeActiveSlotPos++;
-      _pg = 0; // Show next active battery Dashboard -> Cells
-    } else if (_pg == 2) {
-      _nodeActiveSlotPos = 0;
-      _pg = 0;
+    if (_pg == 2) {
+      _nodeActiveSlotPos = (_nodeActiveSlotPos + 1) % cnt;
+      _pg = 0; // Cycle Dashboard -> Cells -> Status for each occupied slot
     } else {
       _pg = (_pg + 1) % _PG_CNT;
     }
@@ -1716,11 +1985,8 @@ inline void nextDisplayPage() {
 #elif defined(FW_ROLE_NODE)
   uint8_t active[MAX_LOCAL_BMS];
   uint8_t cnt = _collectNodeActiveSlots(active);
-  if (_pg == 1 && (_nodeActiveSlotPos + 1) < cnt) {
-    _nodeActiveSlotPos++;
-    _pg = 0;
-  } else if (_pg == 2) {
-    _nodeActiveSlotPos = 0;
+  if (_pg == 2) {
+    _nodeActiveSlotPos = (_nodeActiveSlotPos + 1) % cnt;
     _pg = 0;
   } else {
     _pg = (_pg + 1) % _PG_CNT;

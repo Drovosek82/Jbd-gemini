@@ -94,7 +94,7 @@
   #define STR_MQTT_CONNECTING          "CONNECTING..."
   #define STR_STATUS_DISABLED          "DISABLED"
   #define STR_LBL_ESPNOW_PSRAM         "ESP-NOW & PSRAM"
-  #define STR_FMT_BATS_ONLINE          "Online batteries: %d/%d"
+  #define STR_FMT_BATS_ONLINE          "batteries %d, online %d"
   #define STR_FMT_PSRAM_FREE           "PSRAM free: %d KB"
   #define STR_FMT_HISTORY_PTS          "History: %d pts (6h)"
   #define STR_LBL_MCU                  "MICROCONTROLLER"
@@ -187,6 +187,33 @@
   #define STR_FMT_SLOT_LINE_DISC       "S%d N%d: DISC"
   #define STR_FMT_SLOT_LINE_OFF        "S%d: --"
 
+  // Auto-detect Known Batteries & BMS Device Name
+  #define STR_FMT_BATTERY_DEFAULT      "Battery %d"
+  #define STR_LBL_BMS_NAME             "BMS name"
+  #define STR_ERR_FORGET_ID_RANGE      "Invalid node ID (expected 2-10)"
+  #define STR_ERR_FORGET_LOCAL         "Hub battery (#1) cannot be forgotten"
+  #define STR_ERR_FORGET_ONLINE        "Cannot forget an online battery"
+  #define STR_FMT_BATS_COUNT           "%d bat · %d online"
+  #define STR_NO_KNOWN_BATS            "No batteries"
+  #define STR_FMT_WARN_LOAD_WARN       "WARN load #%d"
+  #define STR_FMT_WARN_LOAD_CRIT       "CRIT WARN load #%d"
+  #define STR_WARN_TOTAL_LOAD_WARN     "WARN total load"
+  #define STR_WARN_TOTAL_LOAD_CRIT     "CRIT WARN total load"
+  #define STR_FMT_TOTAL_CURR           "S %.0f/%u A"
+  #define STR_FMT_NODE_SLOT_BADGE      "B%d/%d"
+  #define STR_FMT_BATS_KNOWN_ONLINE    "batteries %d, online %d"
+  #define STR_FMT_CURR_LIMIT           "%.0f/%u A"
+
+  // ESP32 Network Device Registry
+  #define STR_FMT_ESP32_COUNT          "ESP32: %d (online %d)"
+  #define STR_FMT_ESP32_NO_BAT         "no batteries: %d"
+  #define STR_FMT_ESP32_TOP            "E:%d/%d"
+  #define STR_FMT_ESP32_NB_SHORT       "nb:%d"
+  #define STR_ERR_DEV_BAD_MAC          "Invalid MAC address (expected AA:BB:CC:DD:EE:FF)"
+  #define STR_ERR_DEV_NOT_FOUND        "Device not found in registry"
+  #define STR_ERR_DEV_SELF             "Hub itself cannot be forgotten"
+  #define STR_ERR_DEV_ONLINE           "Cannot forget an online device"
+
 #else
   #define STR_LANG_CODE                "uk"
 
@@ -275,7 +302,7 @@
   #define STR_MQTT_CONNECTING          "З'ЄДНАННЯ..."
   #define STR_STATUS_DISABLED          "ВИМКНЕНО"
   #define STR_LBL_ESPNOW_PSRAM         "ESP-NOW ТА PSRAM"
-  #define STR_FMT_BATS_ONLINE          "Батарей онлайн: %d з %d"
+  #define STR_FMT_BATS_ONLINE          "батарей %d, онлайн %d"
   #define STR_FMT_PSRAM_FREE           "PSRAM вільна: %d KB"
   #define STR_FMT_HISTORY_PTS          "Історія: %d точок (6 год)"
   #define STR_LBL_MCU                  "МІКРОКОНТРОЛЕР"
@@ -367,4 +394,31 @@
   #define STR_FMT_SLOT_LINE_ON         "S%d N%d: %d%% %.1fV"
   #define STR_FMT_SLOT_LINE_DISC       "S%d N%d: НЕМАЄ"
   #define STR_FMT_SLOT_LINE_OFF        "S%d: --"
+
+  // Auto-detect Known Batteries & BMS Device Name
+  #define STR_FMT_BATTERY_DEFAULT      "Батарея %d"
+  #define STR_LBL_BMS_NAME             "Ім'я BMS"
+  #define STR_ERR_FORGET_ID_RANGE      "Некоректний ID (очікується 2-10)"
+  #define STR_ERR_FORGET_LOCAL         "Батарею хаба (#1) не можна забути"
+  #define STR_ERR_FORGET_ONLINE        "Не можна забути батарею, яка зараз онлайн"
+  #define STR_FMT_BATS_COUNT           "%d бат · %d онлайн"
+  #define STR_NO_KNOWN_BATS            "Немає батарей"
+  #define STR_FMT_WARN_LOAD_WARN       "УВАГА струм #%d"
+  #define STR_FMT_WARN_LOAD_CRIT       "УВАГА! струм #%d"
+  #define STR_WARN_TOTAL_LOAD_WARN     "УВАГА заг. струм"
+  #define STR_WARN_TOTAL_LOAD_CRIT     "УВАГА! заг. струм"
+  #define STR_FMT_TOTAL_CURR           "Σ %.0f/%u А"
+  #define STR_FMT_NODE_SLOT_BADGE      "Б%d/%d"
+  #define STR_FMT_BATS_KNOWN_ONLINE    "батарей %d, онлайн %d"
+  #define STR_FMT_CURR_LIMIT           "%.0f/%u А"
+
+  // ESP32 Network Device Registry
+  #define STR_FMT_ESP32_COUNT          "ESP32: %d (онлайн %d)"
+  #define STR_FMT_ESP32_NO_BAT         "без батарей: %d"
+  #define STR_FMT_ESP32_TOP            "E:%d/%d"
+  #define STR_FMT_ESP32_NB_SHORT       "б/б:%d"
+  #define STR_ERR_DEV_BAD_MAC          "Некоректна MAC-адреса (очікується AA:BB:CC:DD:EE:FF)"
+  #define STR_ERR_DEV_NOT_FOUND        "Пристрій не знайдено у реєстрі"
+  #define STR_ERR_DEV_SELF             "Сам хаб не можна забути"
+  #define STR_ERR_DEV_ONLINE           "Не можна забути пристрій, який зараз онлайн"
 #endif

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { bleManager } from './bleManager';
-import { esp32WifiService, MeshNodeInfo, IdConflict } from './esp32WifiService';
+import { esp32WifiService, MeshNodeInfo, IdConflict, isNodeKnown } from './esp32WifiService';
 import { mqttCloudService } from './mqttCloudService';
 import { langManager, translations } from './i18n';
 
@@ -123,7 +123,9 @@ export function useEnergySource() {
             ? {
                 ...slot,
                 id: 1,
-                name: bms.hardwareName || 'JBD-BMS',
+                name: slot.name && slot.name !== (lang === 'uk' ? 'Батарея 1' : 'Battery 1') ? slot.name : (bms.hardwareName || 'JBD-BMS'),
+                bmsName: bms.hardwareName || slot.bmsName || '',
+                known: true,
                 online: true,
                 bmsConnected: true,
                 lastSeenSec: 0,
@@ -142,7 +144,9 @@ export function useEnergySource() {
         )
       : rawNodes;
 
-  const onlineNodes = nodes.filter((n) => n.online);
+  const knownNodes = nodes.filter(isNodeKnown);
+  const knownCount = knownNodes.length;
+  const onlineNodes = knownNodes.filter((n) => n.online);
   const activeBatteryCount =
     sourceKind === 'offline' || sourceKind === 'mqtt_offline'
       ? 0
@@ -234,7 +238,7 @@ export function useEnergySource() {
 
   const offlineNodesInMesh =
     sourceKind === 'wifi' || sourceKind === 'mqtt_online' || sourceKind === 'demo'
-      ? nodes.filter((n) => !n.online && n.lastSeenSec < 86400)
+      ? knownNodes.filter((n) => !n.online)
       : [];
 
   const idConflicts =
@@ -325,9 +329,15 @@ export function useEnergySource() {
     }
   }, [isWifiConnected]);
 
+  const forgetNode = useCallback(async (nodeId: number) => {
+    return esp32WifiService.forgetNode(nodeId);
+  }, []);
+
   return {
     sourceKind,
     nodes,
+    knownNodes,
+    knownCount,
     onlineNodes,
     activeBatteryCount,
     selectedNodeId,
@@ -351,5 +361,6 @@ export function useEnergySource() {
       applyMosfet,
     },
     refreshNow,
+    forgetNode,
   };
 }

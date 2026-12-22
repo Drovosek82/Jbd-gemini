@@ -69,6 +69,34 @@ inline bool saveBMSConfig(const String& mac) {
   return saveBMSConfig(0, mac, bmsSlots[0].name, bmsSlots[0].virtualNodeId, bmsSlots[0].addrType);
 }
 
+inline bool saveBMSLimit(int slotIdx, uint16_t limitA) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  char kLim[16];
+  snprintf(kLim, sizeof(kLim), "bms_lim_%d", slotIdx);
+  if (!preferences.begin("bms_app", false)) {
+    Serial.println("[Config] Failed to open NVS (bms_app) to save BMS limit");
+    return false;
+  }
+  if (limitA > 0) {
+    preferences.putUShort(kLim, limitA);
+  } else {
+    preferences.remove(kLim);
+  }
+  preferences.end();
+  bmsSlots[slotIdx].limitA = limitA;
+  bmsSlots[slotIdx].loadWarnSinceMs = 0;
+  bmsSlots[slotIdx].loadCritSinceMs = 0;
+  if (limitA == 0) {
+    bmsSlots[slotIdx].loadState = 0;
+  } else {
+    updateLoadState(bmsSlots[slotIdx].connected ? fabsf(bmsSlots[slotIdx].data.current) : 0.0f,
+                    limitA, bmsSlots[slotIdx].loadState,
+                    bmsSlots[slotIdx].loadWarnSinceMs, bmsSlots[slotIdx].loadCritSinceMs, millis());
+  }
+  Serial.printf("[Config] Slot %d limitA saved: %u A\n", slotIdx, (unsigned)limitA);
+  return true;
+}
+
 inline void loadBMSConfig() {
   if (!preferences.begin("bms_app", true)) return;
 
@@ -78,11 +106,12 @@ inline void loadBMSConfig() {
 
   bool migratedSlot0 = false;
   for (int i = 0; i < MAX_LOCAL_BMS; i++) {
-    char kMac[16], kName[16], kNid[16], kAtype[16];
+    char kMac[16], kName[16], kNid[16], kAtype[16], kLim[16];
     snprintf(kMac, sizeof(kMac), "bms_mac_%d", i);
     snprintf(kName, sizeof(kName), "bms_name_%d", i);
     snprintf(kNid, sizeof(kNid), "bms_nid_%d", i);
     snprintf(kAtype, sizeof(kAtype), "bms_atype_%d", i);
+    snprintf(kLim, sizeof(kLim), "bms_lim_%d", i);
 
     bool hasMacKey = preferences.isKey(kMac);
     bool hasNidKey = preferences.isKey(kNid);
@@ -90,6 +119,10 @@ inline void loadBMSConfig() {
     bmsSlots[i].mac = preferences.getString(kMac, "");
     bmsSlots[i].name = preferences.getString(kName, "");
     bmsSlots[i].addrType = preferences.getUChar(kAtype, 0);
+    bmsSlots[i].limitA = preferences.getUShort(kLim, 0);
+    bmsSlots[i].loadState = 0;
+    bmsSlots[i].loadWarnSinceMs = 0;
+    bmsSlots[i].loadCritSinceMs = 0;
 
 #if defined(FW_ROLE_HUB)
     bmsSlots[i].virtualNodeId = 1;
@@ -146,17 +179,19 @@ inline void loadBMSConfig() {
 
 inline void resetBMSConfig(int slotIdx) {
   if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
-  char kMac[16], kName[16], kNid[16], kAtype[16];
+  char kMac[16], kName[16], kNid[16], kAtype[16], kLim[16];
   snprintf(kMac, sizeof(kMac), "bms_mac_%d", slotIdx);
   snprintf(kName, sizeof(kName), "bms_name_%d", slotIdx);
   snprintf(kNid, sizeof(kNid), "bms_nid_%d", slotIdx);
   snprintf(kAtype, sizeof(kAtype), "bms_atype_%d", slotIdx);
+  snprintf(kLim, sizeof(kLim), "bms_lim_%d", slotIdx);
 
   if (preferences.begin("bms_app", false)) {
     preferences.remove(kMac);
     preferences.remove(kName);
     preferences.remove(kNid);
     preferences.remove(kAtype);
+    preferences.remove(kLim);
     if (slotIdx == 0) {
       preferences.remove("bms_mac");
       preferences.remove("has_bms");
@@ -166,6 +201,10 @@ inline void resetBMSConfig(int slotIdx) {
   bmsSlots[slotIdx].mac = "";
   bmsSlots[slotIdx].name = "";
   bmsSlots[slotIdx].addrType = 0;
+  bmsSlots[slotIdx].limitA = 0;
+  bmsSlots[slotIdx].loadState = 0;
+  bmsSlots[slotIdx].loadWarnSinceMs = 0;
+  bmsSlots[slotIdx].loadCritSinceMs = 0;
 #if defined(FW_ROLE_HUB)
   bmsSlots[slotIdx].virtualNodeId = 1;
 #else

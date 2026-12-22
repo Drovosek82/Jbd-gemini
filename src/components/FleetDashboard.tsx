@@ -1,14 +1,24 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { esp32WifiService, MeshNodeInfo, getNodeWebUrl } from '../lib/esp32WifiService';
+import {
+  esp32WifiService,
+  MeshNodeInfo,
+  getNodeWebUrl,
+  isAppOnLocalNetwork,
+  getBatteryDisplayName,
+  formatBatteryCountLabel,
+  formatLastSeen,
+} from '../lib/esp32WifiService';
 import { bleManager } from '../lib/bleManager';
 import { getMissingMqttFieldsMessage, mqttCloudService } from '../lib/mqttCloudService';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { appSettings } from '../lib/appSettings';
+import { currentLimits } from '../lib/currentLimits';
 import { langManager, translations } from '../lib/i18n';
 import { useEnergySource } from '../lib/useEnergySource';
 import { SourceBadge } from './SourceBadge';
 import { EnergyFlow } from './EnergyFlow';
 import { BatteryIcon } from './BatteryIcon';
+import { CurrentLimitBar } from './CurrentLimitBar';
 import { PowerChart } from './PowerChart';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
 import { InfoTip } from './InfoTip';
@@ -31,6 +41,8 @@ import {
   OctagonAlert,
   Clock,
   WifiOff,
+  Trash2,
+  Network,
 } from 'lucide-react';
 
 interface FleetDashboardProps {
@@ -42,6 +54,7 @@ interface FleetDashboardProps {
   ) => void;
   onOpenFirmwareUpdates?: () => void;
   onOpenAlerts?: () => void;
+  onOpenDevices?: () => void;
 }
 
 interface LastKnownSnapshot {
@@ -60,17 +73,22 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   onOpenConnectWithTab,
   onOpenFirmwareUpdates,
   onOpenAlerts,
+  onOpenDevices,
 }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [confirmForgetId, setConfirmForgetId] = useState<number | null>(null);
+  const [forgetError, setForgetError] = useState<string | null>(null);
   const [, setMetaTick] = useState(0);
   const lastKnownRef = useRef<LastKnownSnapshot | null>(null);
 
   useEffect(() => {
     const u1 = firmwareUpdates.subscribe(() => setMetaTick((v) => v + 1));
     const u2 = appSettings.subscribe(() => setMetaTick((v) => v + 1));
+    const u3 = currentLimits.subscribe(() => setMetaTick((v) => v + 1));
     return () => {
       u1();
       u2();
+      u3();
     };
   }, []);
 
@@ -81,7 +99,8 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
 
   const {
     sourceKind,
-    nodes,
+    knownNodes,
+    onlineNodes,
     activeBatteryCount,
     selectedNodeId,
     selectedNode,
@@ -97,6 +116,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     powerSeries,
     mosfet,
     refreshNow,
+    forgetNode,
   } = useEnergySource();
 
   // Remember last valid telemetry snapshot so stale MQTT state shows dimmed last values instead of zeros
@@ -154,7 +174,16 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
 
   const handleSelectNode = (node: MeshNodeInfo) => {
     esp32WifiService.selectNode(node.id);
-    onSelectBms(node.name);
+    onSelectBms(getBatteryDisplayName(node.id, node.name, node.bmsName, uk));
+  };
+
+  const handleConfirmForget = async (nodeId: number) => {
+    setForgetError(null);
+    const res = await forgetNode(nodeId);
+    setConfirmForgetId(null);
+    if (!res.ok && res.error) {
+      setForgetError(res.error);
+    }
   };
 
   const handleToggleCharge = async () => {
@@ -218,7 +247,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       // Find warmest online battery ID
       let warmestId: number | null = null;
       let warmestTemp = -Infinity;
-      for (const n of nodes) {
+      for (const n of knownNodes) {
         if (!n.online || !n.bmsConnected || !n.temperatures?.length) continue;
         const maxT = Math.max(...n.temperatures.filter((v) => v > -100 && v < 140));
         if (maxT > warmestTemp) {
@@ -326,7 +355,13 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   if (warnings.activeProtections.length > 0) {
     warningParts.push(`${t.warnings.protectionActive}: ${warnings.activeProtections.join(', ')}`);
   }
-  const selectedNodeWebUrl = getNodeWebUrl(selectedNode?.ip);
+  const selectedNodeWebUrl = getNodeWebUrl(
+    selectedNode?.ip || (selectedNode?.local || selectedNode?.id === 1 ? esp32WifiService.getHubWebIp() : '')
+  );
+  const hubWebUrl = getNodeWebUrl(esp32WifiService.getHubWebIp());
+  const isRemoteMqtt =
+    (sourceKind === 'mqtt_online' || sourceKind === 'mqtt_offline') && !isAppOnLocalNetwork();
+  const devicesTotal = esp32WifiService.devicesRegistry.total;
   const tempWarnThreshold = bleManager.thresholds?.tempHigh ?? 45;
 
   // ── EMPTY STATE WHEN COMPLETELY DISCONNECTED (no data yet, not demo) ──
@@ -512,16 +547,61 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 </span>
               )}
             </div>
-            <p
-              className="text-xs tabular-nums truncate mt-0.5"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {subtitleText}
-            </p>
+            <div className="flex flex-wrap items-center gap-2 mt-0.5">
+              <p
+                className="text-xs tabular-nums truncate"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {subtitleText}
+              </p>
+              {onOpenDevices && (
+                <button
+                  type="button"
+                  onClick={onOpenDevices}
+                  className="px-2 py-0.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-600 dark:text-cyan-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tabular-nums"
+                >
+                  <Network className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>ESP32: {devicesTotal}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {hubWebUrl && (
+            isRemoteMqtt ? (
+              <button
+                type="button"
+                disabled
+                title={uk ? 'Адреса доступна лише в тій самій Wi-Fi мережі' : 'Address is available only on the same Wi-Fi network'}
+                className="min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 opacity-60 cursor-not-allowed"
+                style={{
+                  backgroundColor: 'var(--bg-card-alt)',
+                  borderColor: 'var(--border-card)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden lg:inline">{uk ? 'Адреса доступна лише в тій самій Wi-Fi мережі' : 'Same Wi-Fi only'}</span>
+              </button>
+            ) : (
+              <a
+                href={hubWebUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors hover:brightness-110"
+                style={{
+                  backgroundColor: 'rgba(34, 211, 238, 0.10)',
+                  borderColor: 'rgba(34, 211, 238, 0.35)',
+                  color: 'var(--accent-cyan)',
+                }}
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">{uk ? 'Відкрити веб-інтерфейс хаба' : 'Open Hub web UI'}</span>
+              </a>
+            )
+          )}
           <SourceBadge kind={sourceKind} onClick={() => openConnect()} />
           {sourceKind === 'wifi' && (
             <button
@@ -806,30 +886,135 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
               <h3 className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
                 {t.bank.title}
               </h3>
-              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                {t.bank.subtitle}
+              <span className="text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                {formatBatteryCountLabel(knownNodes.length, onlineNodes.length, uk)}
               </span>
             </div>
 
-            <div className="grid grid-cols-5 gap-1.5 sm:gap-2.5">
-              {[...nodes]
+            {knownNodes.length > 0 && (() => {
+              const totalAbsCurrentA = onlineNodes
+                .filter((n) => n.bmsConnected)
+                .reduce((sum, n) => sum + Math.abs(n.current || 0), 0);
+              const totalStatus = currentLimits.getTotalCurrentStatus(totalAbsCurrentA, esp32WifiService.breakerTotalA);
+              return (
+                <div
+                  className="mb-3 rounded-xl border px-3 py-2.5"
+                  style={{
+                    borderColor: 'var(--border-card)',
+                    backgroundColor: 'var(--bg-card-alt)',
+                  }}
+                >
+                  <CurrentLimitBar
+                    currentA={totalStatus.totalAbsCurrentA}
+                    limitA={totalStatus.limitA}
+                    prefix={uk ? 'Сума:' : 'Total:'}
+                    source={totalStatus.limitA !== null ? 'global_breaker' : null}
+                  />
+                </div>
+              );
+            })()}
+
+            {forgetError && (
+              <div
+                role="alert"
+                className="mb-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2"
+              >
+                <span>{forgetError}</span>
+                <button
+                  type="button"
+                  onClick={() => setForgetError(null)}
+                  className="font-bold opacity-80 hover:opacity-100 cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
+            {knownNodes.length === 0 ? (
+              <div
+                className="rounded-xl border border-dashed p-6 text-center text-sm"
+                style={{
+                  borderColor: 'var(--border-card)',
+                  backgroundColor: 'var(--bg-card-alt)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                {uk ? 'Немає батарей: підключіть пристрій' : 'No batteries: connect a device'}
+              </div>
+            ) : (() => {
+              const sortedKnown = [...knownNodes]
                 .sort((a, b) => {
                   const aHub = a.local || a.id === 1 ? 0 : 1;
                   const bHub = b.local || b.id === 1 ? 0 : 1;
                   if (aHub !== bHub) return aHub - bHub;
                   return a.id - b.id;
                 })
-                .slice(0, 10)
-                .map((node) => (
-                  <BatteryIcon
-                    key={node.id}
-                    node={node}
-                    isSelected={selectedNodeId === node.id}
-                    onSelect={handleSelectNode}
-                    tempWarningThreshold={tempWarnThreshold}
-                  />
-                ))}
-            </div>
+                .slice(0, 10);
+              const cnt = sortedKnown.length;
+              const layoutClass =
+                cnt === 1
+                  ? 'grid grid-cols-1 gap-3'
+                  : cnt <= 5
+                  ? 'grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5'
+                  : 'grid grid-cols-3 sm:grid-cols-5 gap-1.5 sm:gap-2.5';
+
+              return (
+                <div className={layoutClass}>
+                  {sortedKnown.map((node) => {
+                    const isHub = Boolean(node.local || node.id === 1);
+                    const canForget = !node.online && !isHub && node.id >= 2;
+                    const isRow = cnt >= 2 && cnt <= 5;
+                    const wrapCls = isRow ? 'sm:flex-1 sm:min-w-[110px]' : '';
+                    return (
+                      <div key={node.id} className={`flex flex-col gap-1.5 min-w-0 ${wrapCls}`}>
+                        <BatteryIcon
+                          node={node}
+                          isSelected={selectedNodeId === node.id}
+                          onSelect={handleSelectNode}
+                          tempWarningThreshold={tempWarnThreshold}
+                          variant={cnt === 1 ? 'large' : 'compact'}
+                          subtitleOverride={
+                            !node.online
+                              ? `${uk ? 'Офлайн, остання відома:' : 'Offline, last seen:'} ${formatLastSeen(node.lastSeenSec, uk)}`
+                              : undefined
+                          }
+                        />
+                        {canForget && (
+                          confirmForgetId === node.id ? (
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmForget(node.id)}
+                                className="flex-1 min-h-[28px] px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                {uk ? 'Підтвердити' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmForgetId(null)}
+                                className="min-h-[28px] px-2 py-1 rounded-lg border text-[10px] font-semibold cursor-pointer"
+                                style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
+                              >
+                                {uk ? 'Ні' : 'No'}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmForgetId(node.id)}
+                              className="w-full min-h-[28px] px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span>{uk ? 'Забути' : 'Forget'}</span>
+                            </button>
+                          )
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </section>
         </div>
 
@@ -851,24 +1036,38 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 </h3>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
                   {t.controls.subtitle} ({t.controls.targetNode} #{selectedNodeId}
-                  {selectedNode?.name ? ` · ${selectedNode.name}` : ''})
+                  {selectedNode ? ` · ${getBatteryDisplayName(selectedNode.id, selectedNode.name, selectedNode.bmsName, uk)}` : ''})
                 </p>
               </div>
               {selectedNodeWebUrl && (
-                <a
-                  href={selectedNodeWebUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors hover:brightness-110 shrink-0"
-                  style={{
-                    backgroundColor: 'rgba(34, 211, 238, 0.10)',
-                    borderColor: 'rgba(34, 211, 238, 0.35)',
-                    color: 'var(--accent-cyan)',
-                  }}
-                >
-                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{selectedNode?.ip}</span>
-                </a>
+                isRemoteMqtt ? (
+                  <span
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold opacity-60 shrink-0"
+                    style={{
+                      backgroundColor: 'var(--bg-card-alt)',
+                      borderColor: 'var(--border-card)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{uk ? 'Адреса доступна лише в тій самій Wi-Fi мережі' : 'Address is available only on the same Wi-Fi network'}</span>
+                  </span>
+                ) : (
+                  <a
+                    href={selectedNodeWebUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors hover:brightness-110 shrink-0"
+                    style={{
+                      backgroundColor: 'rgba(34, 211, 238, 0.10)',
+                      borderColor: 'rgba(34, 211, 238, 0.35)',
+                      color: 'var(--accent-cyan)',
+                    }}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{selectedNode?.ip || esp32WifiService.getHubWebIp()}</span>
+                  </a>
+                )
               )}
             </div>
 

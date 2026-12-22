@@ -166,6 +166,22 @@ inline int8_t findScannedAddrType(const String& mac) {
   return -1;
 }
 
+inline String findScannedName(const String& mac) {
+  for (int i = 0; i < bmsCount; i++) {
+    int p1 = availableBMS[i].indexOf('|');
+    if (p1 > 0) {
+      String dMac = availableBMS[i].substring(0, p1);
+      if (dMac.equalsIgnoreCase(mac)) {
+        int p2 = availableBMS[i].indexOf('|', p1 + 1);
+        String dName = (p2 > p1) ? availableBMS[i].substring(p1 + 1, p2) : availableBMS[i].substring(p1 + 1);
+        if (dName.startsWith("Unknown_")) return "";
+        return sanitizeBmsName(dName);
+      }
+    }
+  }
+  return "";
+}
+
 // ─── NimBLE Callbacks ──────────────────────────────────────
 class MyAdvertisedDeviceCallbacks : public NimBLEAdvertisedDeviceCallbacks {
   void onResult(NimBLEAdvertisedDevice* advertisedDevice) override {
@@ -500,6 +516,98 @@ inline bool readCellVoltages(int slotIdx) {
   return true;
 }
 
+// Read JBD hardware version string (0x05)
+inline String readHardwareVersion(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return "";
+  BmsSlot& sl = bmsSlots[slotIdx];
+  uint8_t cmd[7] = {0xDD, 0xA5, 0x05, 0x00, 0x00, 0x00, 0x77};
+  uint16_t cs = jbdChecksum(&cmd[2], 2);
+  cmd[4] = (cs >> 8) & 0xFF;
+  cmd[5] = cs & 0xFF;
+
+  if (!sendBMSCommand(cmd, sizeof(cmd), 600, slotIdx)) {
+    return "";
+  }
+  if (sl.bmsResponseLength < 7 || sl.bmsResponse[1] != 0x05 || sl.bmsResponse[2] != 0x00) {
+    return "";
+  }
+  uint8_t payloadLen = sl.bmsResponse[3];
+  if (payloadLen == 0 || (size_t)(4 + payloadLen + 3) > sl.bmsResponseLength) {
+    return "";
+  }
+  String raw;
+  raw.reserve(payloadLen);
+  for (uint8_t i = 0; i < payloadLen; i++) {
+    char c = (char)sl.bmsResponse[4 + i];
+    if (c == '\0') break;
+    raw += c;
+  }
+  String clean = sanitizeBmsName(raw);
+  if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    sl.data.hardwareVersion = clean;
+    xSemaphoreGive(bmsDataMutex);
+  } else {
+    sl.data.hardwareVersion = clean;
+  }
+  return clean;
+}
+
+// Read JBD device name (0xA0 -> 0x05 hardwareVersion -> BLE adv name fallback)
+inline String readBMSDeviceName(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return "";
+  BmsSlot& sl = bmsSlots[slotIdx];
+  String resolved = "";
+
+  // 1) Try register 0xA0 (REG_DEV_NAME)
+  uint8_t cmd[7] = {0xDD, 0xA5, REG_DEV_NAME, 0x00, 0x00, 0x00, 0x77};
+  uint16_t cs = jbdChecksum(&cmd[2], 2);
+  cmd[4] = (cs >> 8) & 0xFF;
+  cmd[5] = cs & 0xFF;
+  if (sendBMSCommand(cmd, sizeof(cmd), 600, slotIdx) &&
+      sl.bmsResponseLength >= 7 && sl.bmsResponse[1] == REG_DEV_NAME && sl.bmsResponse[2] == 0x00) {
+    uint8_t payloadLen = sl.bmsResponse[3];
+    if (payloadLen > 0 && (size_t)(4 + payloadLen + 3) <= sl.bmsResponseLength) {
+      String raw;
+      raw.reserve(payloadLen);
+      for (uint8_t i = 0; i < payloadLen; i++) {
+        char c = (char)sl.bmsResponse[4 + i];
+        if (c == '\0') break;
+        raw += c;
+      }
+      resolved = sanitizeBmsName(raw);
+      if (resolved.length() > 0) {
+        Serial.printf("[BMS][S%d] Device name from 0xA0: '%s'\n", slotIdx, resolved.c_str());
+      }
+    }
+  }
+
+  // 2) Fallback: command 0x05 (hardwareVersion string)
+  if (resolved.length() == 0) {
+    delay(60);
+    String hw = readHardwareVersion(slotIdx);
+    if (hw.length() > 0) {
+      resolved = hw;
+      Serial.printf("[BMS][S%d] Device name fallback from 0x05: '%s'\n", slotIdx, resolved.c_str());
+    }
+  }
+
+  // 3) Fallback: BLE advertised name
+  if (resolved.length() == 0) {
+    String advName = findScannedName(sl.mac);
+    if (advName.length() == 0 && sl.name.length() > 0 &&
+        sl.name != "JBD-BMS" && !sl.name.startsWith("Unknown_") && !isDefaultBatteryName(sl.name.c_str())) {
+      advName = sanitizeBmsName(sl.name);
+    }
+    if (advName.length() > 0) {
+      resolved = advName;
+      Serial.printf("[BMS][S%d] Device name fallback from BLE adv: '%s'\n", slotIdx, resolved.c_str());
+    }
+  }
+
+  sl.bmsName = resolved;
+  return resolved;
+}
+
 // MOSFET control (0xE1)
 inline void controlMOSFET(uint8_t mask, int slotIdx) {
   if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
@@ -743,6 +851,10 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
   sl.name = name.length() > 0 ? name : String("JBD-BMS");
   sl.addrType = usedType;
 
+  // Read BMS hardware/device name once after each successful BLE connection
+  delay(100);
+  readBMSDeviceName(slotIdx);
+
 #if defined(FW_ROLE_HUB)
   sl.virtualNodeId = 1;
   BMS_MAC = sl.mac;
@@ -750,8 +862,8 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
 #endif
 
   saveBMSConfig(slotIdx, sl.mac, sl.name, sl.virtualNodeId, sl.addrType);
-  Serial.printf("[BLE][S%d] Connected OK: %s (%s), vNodeId=%u\n",
-                slotIdx, sl.name.c_str(), sl.mac.c_str(), (unsigned)sl.virtualNodeId);
+  Serial.printf("[BLE][S%d] Connected OK: %s (bmsName='%s', %s), vNodeId=%u\n",
+                slotIdx, sl.name.c_str(), sl.bmsName.c_str(), sl.mac.c_str(), (unsigned)sl.virtualNodeId);
   return true;
 }
 

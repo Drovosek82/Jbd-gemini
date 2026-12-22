@@ -22,6 +22,77 @@ export interface MeshNodeInfo {
   chip?: string;
   ip?: string;
   local?: boolean;
+  known?: boolean;
+  bmsName?: string;
+  limitA?: number;
+  loadState?: number;
+}
+
+export function isDefaultBatteryName(name?: string): boolean {
+  const s = (name || '').trim();
+  if (!s) return true;
+  if (/^JBD-BMS$/i.test(s)) return true;
+  return /^(Node|Battery|Slot|Батарея|Акумулятор)[\s\-_]*\d+$/i.test(s);
+}
+
+export function isNodeKnown(n?: Partial<MeshNodeInfo> | null): boolean {
+  if (!n) return false;
+  if (typeof n.known === 'boolean') return n.known;
+  if (n.online) return true;
+  if (typeof n.lastSeenSec === 'number' && n.lastSeenSec < 999999) return true;
+  if (!isDefaultBatteryName(n.name)) return true;
+  return false;
+}
+
+export function getBatteryDisplayName(
+  id: number,
+  userName?: string,
+  bmsName?: string,
+  uk: boolean = langManager.lang === 'uk'
+): string {
+  const u = (userName || '').trim();
+  if (u && !isDefaultBatteryName(u)) return u;
+  const b = (bmsName || '').trim();
+  if (b) return b;
+  return uk ? `Батарея ${id}` : `Battery ${id}`;
+}
+
+export function getBatterySubtitle(
+  id: number,
+  userName?: string,
+  bmsName?: string,
+  uk: boolean = langManager.lang === 'uk'
+): string | null {
+  const b = (bmsName || '').trim();
+  if (!b) return null;
+  const shown = getBatteryDisplayName(id, userName, bmsName, uk);
+  return b === shown ? null : b;
+}
+
+export function formatLastSeen(sec: number, uk: boolean = langManager.lang === 'uk'): string {
+  if (!Number.isFinite(sec) || sec < 0 || sec >= 999999) return '—';
+  if (sec < 60) return uk ? `${Math.round(sec)} с тому` : `${Math.round(sec)}s ago`;
+  if (sec < 3600) return uk ? `${Math.floor(sec / 60)} хв тому` : `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return uk ? `${Math.floor(sec / 3600)} год тому` : `${Math.floor(sec / 3600)}h ago`;
+  return uk ? `${Math.floor(sec / 86400)} д тому` : `${Math.floor(sec / 86400)}d ago`;
+}
+
+export function formatBatteryCountLabel(
+  total: number,
+  online: number,
+  uk: boolean = langManager.lang === 'uk'
+): string {
+  const n = Math.max(0, Math.floor(total));
+  const m = Math.max(0, Math.floor(online));
+  if (uk) {
+    const mod10 = n % 10;
+    const mod100 = n % 100;
+    let word = 'батарей';
+    if (mod10 === 1 && mod100 !== 11) word = 'батарея';
+    else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) word = 'батареї';
+    return `${n} ${word} · ${m} онлайн`;
+  }
+  return `${n} ${n === 1 ? 'battery' : 'batteries'} · ${m} online`;
 }
 
 export interface IdConflict {
@@ -38,6 +109,48 @@ export function getNodeWebUrl(ip?: string): string | null {
     return Number.isInteger(num) && num >= 0 && num <= 255;
   });
   return valid ? `http://${trimmed}` : null;
+}
+
+export function isAppOnLocalNetwork(): boolean {
+  if (typeof window === 'undefined') return true;
+  const h = (window.location.hostname || '').trim().toLowerCase();
+  if (!h) return true;
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local')) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+  if (m172) {
+    const b = Number(m172[1]);
+    if (b >= 16 && b <= 31) return true;
+  }
+  return false;
+}
+
+export interface NetworkDeviceInfo {
+  mac: string;
+  role: number; // 1=Node, 2=Repeater, 3=Hub
+  roleLabel?: string;
+  name: string;
+  version: string;
+  imageKey?: string;
+  bmsSlots: number;
+  ip?: string;
+  apSsid?: string;
+  uptimeSec?: number;
+  lastSeenSec: number;
+  online: boolean;
+  self?: boolean;
+}
+
+export interface DevicesRegistry {
+  total: number;
+  online: number;
+  counts: { hub: number; node: number; repeater: number };
+  list: NetworkDeviceInfo[];
+  hubIp: string;
+  fallback?: boolean;
+  source: 'wifi' | 'mqtt' | 'fallback';
+  updatedAt: number;
 }
 
 export interface Esp32Device {
@@ -85,6 +198,11 @@ class Esp32WifiService {
   public totalCapacityAh: number = 0;
   public remainingCapacityAh: number = 0;
   public onlineCount: number = 0;
+  public knownCount: number = 0;
+  public breakerTotalA: number = 0;
+  public totalLoadState: number = 0;
+  public hasHubSnapshot: boolean = false;
+  public lastNodesFetchMs: number = 0;
   public idConflicts: IdConflict[] = [];
   public isDemoMode: boolean = false;
   public hubOtaState: string = 'idle';
@@ -101,13 +219,25 @@ class Esp32WifiService {
     updatedAt: number;
   } | null = null;
 
-  // 10-battery mesh nodes state (initialized with 10 slots)
+  public devicesRegistry: DevicesRegistry = {
+    total: 0,
+    online: 0,
+    counts: { hub: 0, node: 0, repeater: 0 },
+    list: [],
+    hubIp: '',
+    source: 'fallback',
+    updatedAt: 0,
+  };
+
+  // 10-battery mesh nodes state (initialized with 10 unknown slots)
   public nodesList: MeshNodeInfo[] = Array.from({ length: 10 }, (_, i) => ({
     id: i + 1,
-    name: langManager.lang === 'uk' ? `Акумулятор ${i + 1}` : `Battery ${i + 1}`,
+    name: langManager.lang === 'uk' ? `Батарея ${i + 1}` : `Battery ${i + 1}`,
+    bmsName: '',
+    known: false,
     online: false,
     bmsConnected: false,
-    lastSeenSec: 9999,
+    lastSeenSec: 999999,
     voltage: 0,
     current: 0,
     soc: 0,
@@ -227,9 +357,11 @@ class Esp32WifiService {
         return {
           id,
           name: uk ? `DEMO • Батарея #${id}` : `DEMO • Battery #${id}`,
+          bmsName: '',
+          known: false,
           online: false,
           bmsConnected: false,
-          lastSeenSec: 9999,
+          lastSeenSec: 999999,
           voltage: 0,
           current: 0,
           soc: 0,
@@ -250,6 +382,8 @@ class Esp32WifiService {
       return {
         id,
         name: uk ? `DEMO • Батарея #${id}` : `DEMO • Battery #${id}`,
+        bmsName: `JBD-SP16S020-${id}`,
+        known: true,
         online: true,
         bmsConnected: true,
         lastSeenSec: 1 + idx,
@@ -264,6 +398,8 @@ class Esp32WifiService {
         cellVoltages,
       };
     });
+    this.hasHubSnapshot = true;
+    this.knownCount = this.nodesList.filter((n) => n.known).length;
 
     const onlineNodes = this.nodesList.filter((n) => n.online);
     this.onlineCount = onlineNodes.length;
@@ -288,6 +424,8 @@ class Esp32WifiService {
 
   public stopDemoFleet() {
     this.isDemoMode = false;
+    this.hasHubSnapshot = false;
+    this.knownCount = 0;
     this.onlineCount = 0;
     this.totalPower = 0;
     this.totalCapacityAh = 0;
@@ -296,10 +434,12 @@ class Esp32WifiService {
     const uk = langManager.lang === 'uk';
     this.nodesList = Array.from({ length: 10 }, (_, i) => ({
       id: i + 1,
-      name: uk ? `Акумулятор ${i + 1}` : `Battery ${i + 1}`,
+      name: uk ? `Батарея ${i + 1}` : `Battery ${i + 1}`,
+      bmsName: '',
+      known: false,
       online: false,
       bmsConnected: false,
-      lastSeenSec: 9999,
+      lastSeenSec: 999999,
       voltage: 0,
       current: 0,
       soc: 0,
@@ -426,6 +566,7 @@ class Esp32WifiService {
       this.status.lastError = null;
       this.startPolling();
       await this.fetchNodes();
+      await this.fetchDevices();
       this.notify();
       return true;
     } else {
@@ -442,6 +583,17 @@ class Esp32WifiService {
 
   public disconnect() {
     this.stopPolling();
+    this.hasHubSnapshot = false;
+    this.lastNodesFetchMs = 0;
+    this.devicesRegistry = {
+      total: 0,
+      online: 0,
+      counts: { hub: 0, node: 0, repeater: 0 },
+      list: [],
+      hubIp: '',
+      source: 'fallback',
+      updatedAt: 0,
+    };
     this.status = {
       ...this.status,
       state: 'disconnected',
@@ -450,6 +602,58 @@ class Esp32WifiService {
     };
     bleManager.resetToZero(langManager.lang === 'uk' ? 'Відключено' : 'Disconnected');
     this.notify();
+  }
+
+  public async forgetNode(nodeId: number): Promise<{ ok: boolean; error?: string }> {
+    const uk = langManager.lang === 'uk';
+    const nid = Math.trunc(nodeId);
+    if (nid < 2 || nid > 10) {
+      return { ok: false, error: uk ? 'Батарею #1 не можна забути (дозволено 2–10)' : 'Battery #1 cannot be forgotten (allowed 2–10)' };
+    }
+    if (this.isDemoMode) {
+      const idx = nid - 1;
+      if (this.nodesList[idx]) {
+        this.nodesList[idx] = { ...this.nodesList[idx], known: false, online: false, lastSeenSec: 999999 };
+        this.knownCount = this.nodesList.filter((n) => n.known).length;
+        if (this.selectedNodeId === nid) this.selectedNodeId = 1;
+        this.notify();
+      }
+      return { ok: true };
+    }
+    if (!this.isConnected()) {
+      return {
+        ok: false,
+        error: uk
+          ? 'Видалення доступне при прямому Wi-Fi підключенні до хаба'
+          : 'Forget is available when connected directly to the Hub via Wi-Fi',
+      };
+    }
+    try {
+      const baseUrl = this.getBaseUrl();
+      const res = await fetch(`${baseUrl}/api/nodes/forget`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ id: nid }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: data.error || (uk ? 'Не вдалося забути батарею' : 'Failed to forget battery') };
+      }
+      const idx = nid - 1;
+      if (this.nodesList[idx]) {
+        this.nodesList[idx] = { ...this.nodesList[idx], known: false, online: false, lastSeenSec: 999999, bmsName: '' };
+      }
+      this.knownCount = this.nodesList.filter(isNodeKnown).length;
+      if (this.selectedNodeId === nid) {
+        const nextKnown = this.nodesList.find(isNodeKnown);
+        this.selectedNodeId = nextKnown ? nextKnown.id : 1;
+      }
+      this.notify();
+      await this.fetchNodes();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: uk ? 'Хаб не відповідає' : 'Hub not responding' };
+    }
   }
 
   private startPolling() {
@@ -461,7 +665,215 @@ class Esp32WifiService {
       if (this.pollCycleCounter % 3 === 0) {
         await this.fetchNodes();
       }
+      if (this.pollCycleCounter % 6 === 0) {
+        await this.fetchDevices();
+      }
     }, 1500);
+  }
+
+  public getHubWebIp(): string {
+    const regIp = getNodeWebUrl(this.devicesRegistry.hubIp) ? this.devicesRegistry.hubIp : '';
+    if (regIp) return regIp;
+    const hubItem = this.devicesRegistry.list.find((d) => d.role === 3 && getNodeWebUrl(d.ip));
+    if (hubItem?.ip) return hubItem.ip;
+    const localNode = this.nodesList[0];
+    if (localNode?.ip && getNodeWebUrl(localNode.ip)) return localNode.ip;
+    if (this.isConnected() && this.status.activeIp && getNodeWebUrl(this.status.activeIp)) {
+      return this.status.activeIp;
+    }
+    return '';
+  }
+
+  public buildFallbackDevicesRegistry(
+    source: 'wifi' | 'mqtt',
+    hubOnline: boolean = true
+  ): DevicesRegistry {
+    const list: NetworkDeviceInfo[] = [];
+    const uk = langManager.lang === 'uk';
+    const localSlot = this.nodesList.find((n) => n.local || n.id === 1);
+    const hubIp =
+      localSlot?.ip && getNodeWebUrl(localSlot.ip)
+        ? localSlot.ip
+        : source === 'wifi' && this.status.activeIp && getNodeWebUrl(this.status.activeIp)
+        ? this.status.activeIp
+        : '';
+
+    if (this.hasHubSnapshot || source === 'wifi') {
+      list.push({
+        mac: 'HUB-1',
+        role: 3,
+        name: uk ? 'Wi-Fi Хаб' : 'Wi-Fi Hub',
+        version: this.hubVersion || localSlot?.version || '',
+        imageKey: this.hubImageKey || localSlot?.imageKey || '',
+        bmsSlots: localSlot?.bmsConnected ? 1 : 0,
+        ip: hubIp || '',
+        lastSeenSec: hubOnline ? 0 : 999999,
+        online: hubOnline,
+        self: true,
+      });
+    }
+
+    for (const n of this.nodesList) {
+      if (n.local || n.id === 1) continue;
+      if (!isNodeKnown(n)) continue;
+      const online = hubOnline && Boolean(n.online);
+      list.push({
+        mac: `NODE-${n.id}`,
+        role: 1,
+        name: getBatteryDisplayName(n.id, n.name, n.bmsName, uk),
+        version: n.version || '',
+        imageKey: n.imageKey || '',
+        bmsSlots: n.bmsConnected ? 1 : 0,
+        ip: n.ip || '',
+        lastSeenSec: n.lastSeenSec ?? (online ? 0 : 999999),
+        online,
+      });
+    }
+
+    return {
+      total: list.length,
+      online: list.filter((d) => d.online).length,
+      counts: {
+        hub: list.filter((d) => d.role === 3).length,
+        node: list.filter((d) => d.role === 1).length,
+        repeater: list.filter((d) => d.role === 2).length,
+      },
+      list,
+      hubIp: hubIp || '',
+      fallback: true,
+      source: 'fallback',
+      updatedAt: Date.now(),
+    };
+  }
+
+  public async fetchDevices(): Promise<DevicesRegistry> {
+    if (this.isDemoMode) {
+      this.devicesRegistry = this.buildFallbackDevicesRegistry('wifi', true);
+      return this.devicesRegistry;
+    }
+    if (!this.isConnected()) return this.devicesRegistry;
+
+    try {
+      const baseUrl = this.getBaseUrl();
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2500);
+
+      const res = await fetch(`${baseUrl}/api/devices`, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: this.getHeaders(),
+      }).catch(() => null);
+
+      clearTimeout(timeoutId);
+
+      if (!res || res.status === 404 || !res.ok) {
+        this.devicesRegistry = this.buildFallbackDevicesRegistry('wifi', true);
+        this.notify();
+        return this.devicesRegistry;
+      }
+
+      const data = await res.json().catch(() => null);
+      if (data && Array.isArray(data.devices)) {
+        const parseRole = (r: any): number => {
+          if (r === 'hub' || Number(r) === 3) return 3;
+          if (r === 'repeater' || Number(r) === 2) return 2;
+          return 1;
+        };
+        const list: NetworkDeviceInfo[] = data.devices.map((d: any) => {
+          const role = parseRole(d.role ?? d.roleCode);
+          return {
+            mac: String(d.mac || ''),
+            role,
+            roleLabel: typeof d.roleLabel === 'string' ? d.roleLabel : undefined,
+            name: String(d.name || ''),
+            version: String(d.fwVersion || d.version || d.ver || ''),
+            imageKey: typeof d.imageKey === 'string' ? d.imageKey : '',
+            bmsSlots: Number(d.bmsCount ?? d.bmsSlots ?? d.batt ?? 0),
+            ip: typeof d.ip === 'string' ? d.ip.trim() : '',
+            apSsid: typeof d.apSsid === 'string' ? d.apSsid.trim() : undefined,
+            uptimeSec: typeof d.uptimeSec === 'number' ? d.uptimeSec : undefined,
+            lastSeenSec: Number(d.lastSeenSec ?? 0),
+            online: Boolean(d.online),
+            self: Boolean(d.self) || role === 3,
+          };
+        });
+        const hubSelf = list.find((x) => (x.self || x.role === 3) && getNodeWebUrl(x.ip));
+        const hubIp =
+          (hubSelf?.ip) ||
+          (this.status.activeIp && getNodeWebUrl(this.status.activeIp) ? this.status.activeIp : '');
+        const rawCounts = (data.byRole && typeof data.byRole === 'object')
+          ? data.byRole
+          : (data.counts && typeof data.counts === 'object' ? data.counts : null);
+        const counts = rawCounts
+          ? {
+              hub: Number(rawCounts.hub || 0),
+              node: Number(rawCounts.node || 0),
+              repeater: Number(rawCounts.repeater || 0),
+            }
+          : {
+              hub: list.filter((x) => x.role === 3).length,
+              node: list.filter((x) => x.role === 1).length,
+              repeater: list.filter((x) => x.role === 2).length,
+            };
+        this.devicesRegistry = {
+          total: typeof data.total === 'number' ? Number(data.total) : list.length,
+          online: typeof data.online === 'number' ? Number(data.online) : list.filter((x) => x.online).length,
+          counts,
+          list,
+          hubIp,
+          fallback: false,
+          source: 'wifi',
+          updatedAt: Date.now(),
+        };
+        this.notify();
+        return this.devicesRegistry;
+      }
+    } catch {
+      // graceful fallback on error
+    }
+    this.devicesRegistry = this.buildFallbackDevicesRegistry('wifi', true);
+    this.notify();
+    return this.devicesRegistry;
+  }
+
+  public async forgetDevice(mac: string): Promise<{ ok: boolean; error?: string }> {
+    const uk = langManager.lang === 'uk';
+    const cleanMac = mac.trim();
+    if (!cleanMac) {
+      return { ok: false, error: uk ? 'Невірна MAC-адреса' : 'Invalid MAC address' };
+    }
+    if (!this.isConnected() || this.isDemoMode) {
+      return {
+        ok: false,
+        error: uk
+          ? 'Видалення доступне при прямому Wi-Fi підключенні до хаба'
+          : 'Forget is available when connected directly to the Hub via Wi-Fi',
+      };
+    }
+    try {
+      const baseUrl = this.getBaseUrl();
+      const res = await fetch(`${baseUrl}/api/devices/forget`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ mac: cleanMac }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: data.error || (uk ? 'Не вдалося забути пристрій' : 'Failed to forget device'),
+        };
+      }
+      this.devicesRegistry = {
+        ...this.devicesRegistry,
+        list: this.devicesRegistry.list.filter((d) => d.mac !== cleanMac),
+      };
+      this.notify();
+      await this.fetchDevices();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: uk ? 'Хаб не відповідає' : 'Hub not responding' };
+    }
   }
 
   private stopPolling() {
@@ -501,6 +913,8 @@ class Esp32WifiService {
           if (data.totalCapacityAh !== undefined) this.totalCapacityAh = Number(data.totalCapacityAh);
           if (data.remainingCapacityAh !== undefined) this.remainingCapacityAh = Number(data.remainingCapacityAh);
           if (data.onlineCount !== undefined) this.onlineCount = Number(data.onlineCount);
+          if (data.breakerTotalA !== undefined) this.breakerTotalA = Number(data.breakerTotalA || 0);
+          if (data.totalLoadState !== undefined) this.totalLoadState = Number(data.totalLoadState || 0);
           if (typeof data.otaState === 'string') this.hubOtaState = data.otaState;
           if (typeof data.otaMessage === 'string') this.hubOtaMessage = data.otaMessage;
           if (typeof data.otaPercent === 'number') this.hubOtaPercent = data.otaPercent;
@@ -529,18 +943,31 @@ class Esp32WifiService {
           }
 
           if (Array.isArray(data.nodes)) {
+            this.hasHubSnapshot = true;
+            this.lastNodesFetchMs = Date.now();
             data.nodes.forEach((n: any) => {
               const id = Number(n.id || 1);
               const idx = id - 1;
               if (idx >= 0 && idx < 10) {
+                const rawOnline = id === 1 && n.local ? true : Boolean(n.online);
+                const lastSeenSec = Number(n.lastSeenSec ?? 999999);
+                const rawName = String(n.name || (langManager.lang === 'uk' ? `Батарея ${id}` : `Battery ${id}`));
+                const bmsName = typeof n.bmsName === 'string' ? n.bmsName.trim() : '';
+                const known = typeof n.known === 'boolean'
+                  ? n.known
+                  : isNodeKnown({ online: rawOnline, lastSeenSec, name: rawName });
                 this.nodesList[idx] = {
                   id,
-                  name: n.name || (langManager.lang === 'uk' ? `Акумулятор ${id}` : `Battery ${id}`),
-                  online: id === 1 && n.local ? true : Boolean(n.online),
+                  name: rawName,
+                  bmsName,
+                  known,
+                  online: rawOnline,
                   bmsConnected: Boolean(n.bmsConnected),
-                  lastSeenSec: Number(n.lastSeenSec || 0),
+                  lastSeenSec,
                   voltage: Number(n.voltage || 0),
                   current: Number(n.current || 0),
+                  limitA: typeof n.limitA === 'number' ? Number(n.limitA) : undefined,
+                  loadState: typeof n.loadState === 'number' ? Number(n.loadState) : undefined,
                   soc: Number(n.soc || 0),
                   power: Number(n.power || 0),
                   capacityRemaining: Number(n.capacityRemaining || 0),
@@ -553,6 +980,9 @@ class Esp32WifiService {
                 };
               }
             });
+            this.knownCount = typeof data.knownCount === 'number'
+              ? Number(data.knownCount)
+              : this.nodesList.filter(isNodeKnown).length;
             this.notify();
           }
         }
@@ -641,7 +1071,9 @@ class Esp32WifiService {
       if (typeof payload.imageKey === 'string') this.hubImageKey = payload.imageKey;
 
       const isBmsOnline = payload.is_online !== false && payload.bms_connected !== false;
-      const deviceName = payload.device_name || (uk ? `Батарея #${this.selectedNodeId}` : `Battery #${this.selectedNodeId}`);
+      const rawNodeName = typeof payload.nodeName === 'string' ? payload.nodeName : (typeof payload.device_name === 'string' ? payload.device_name : '');
+      const rawBmsName = typeof payload.bmsName === 'string' ? payload.bmsName.trim() : (typeof payload.bmsInfo === 'string' ? payload.bmsInfo.trim() : '');
+      const deviceName = getBatteryDisplayName(this.selectedNodeId, rawNodeName, rawBmsName, uk);
 
       if (!isBmsOnline) {
         // ESP32 is online, but BMS for this node is offline
@@ -676,13 +1108,19 @@ class Esp32WifiService {
       // Also update matching slot in nodesList
       const nodeIdx = this.selectedNodeId - 1;
       if (nodeIdx >= 0 && nodeIdx < 10) {
+        const nextKnown = typeof payload.known === 'boolean' ? payload.known : true;
         this.nodesList[nodeIdx] = {
           ...this.nodesList[nodeIdx],
-          name: deviceName,
+          name: rawNodeName || this.nodesList[nodeIdx].name,
+          bmsName: rawBmsName || this.nodesList[nodeIdx].bmsName || '',
+          known: nextKnown,
           online: true,
           bmsConnected: true,
+          lastSeenSec: 0,
           voltage: Number(payload.total_voltage || 0),
           current: Number(payload.current || 0),
+          limitA: typeof payload.limitA === 'number' ? Number(payload.limitA) : this.nodesList[nodeIdx].limitA,
+          loadState: typeof payload.loadState === 'number' ? Number(payload.loadState) : this.nodesList[nodeIdx].loadState,
           power: Number(payload.power || 0),
           soc: Number(payload.soc || 0),
           capacityRemaining: Number(payload.remaining_capacity || 0),
@@ -690,6 +1128,11 @@ class Esp32WifiService {
           temperatures: payload.temperatures || [],
           cellVoltages: payload.cell_voltages || [],
         };
+        if (typeof payload.breakerTotalA === 'number') this.breakerTotalA = Number(payload.breakerTotalA || 0);
+        if (typeof payload.totalLoadState === 'number') this.totalLoadState = Number(payload.totalLoadState || 0);
+        this.hasHubSnapshot = true;
+        this.lastNodesFetchMs = Date.now();
+        this.knownCount = this.nodesList.filter(isNodeKnown).length;
       }
 
       this.status.lastFetchTime = new Date().toLocaleTimeString(langManager.lang === 'uk' ? 'uk-UA' : 'en-GB');

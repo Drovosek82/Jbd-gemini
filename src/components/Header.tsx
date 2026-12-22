@@ -71,7 +71,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
     { id: 'more', label: uk ? 'Ще' : 'More', badge: fwUpdateCount > 0 ? 0 : 0, dotLabel: fwUpdateCount > 0 ? (uk ? '!' : '!') : '' },
   ];
 
-  const isMoreActive = ['more', 'connection', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'about'].includes(activeTab);
+  const isMoreActive = ['more', 'connection', 'devices', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'about'].includes(activeTab);
 
   return (
     <header

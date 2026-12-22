@@ -209,6 +209,15 @@ export interface NotificationThresholds {
   currentChargeMax: number;    // e.g. 50A
   currentEnabled: boolean;
 
+  // Current limit (%) monitoring thresholds
+  currentLimitEnabled: boolean;
+  currentWarnPct: number;         // e.g. 80%
+  currentWarnDurationSec: number; // e.g. 10s
+  currentCritPct: number;         // e.g. 95%
+  currentCritDurationSec: number; // e.g. 3s
+  currentHysteresisPct: number;   // e.g. 5%
+  currentRepeatMin: number;       // e.g. 5 min
+
   // Cell Delta threshold (mV)
   deltaVoltageMax: number;     // e.g. 40mV
   deltaEnabled: boolean;

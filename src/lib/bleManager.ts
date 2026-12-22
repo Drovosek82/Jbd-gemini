@@ -9,6 +9,7 @@ import {
 } from '../types/bms';
 import { playWarningBeep, playDangerAlarm } from './soundAlerts';
 import { esp32WifiService } from './esp32WifiService';
+import { currentLimits, CurrentLimitAlertPayload } from './currentLimits';
 import { langManager } from './i18n';
 import {
   JBD_SERVICE_UUID,
@@ -114,6 +115,14 @@ export const DEFAULT_THRESHOLDS: NotificationThresholds = {
   currentDischargeMax: 100,
   currentChargeMax: 50,
   currentEnabled: true,
+
+  currentLimitEnabled: true,
+  currentWarnPct: 80,
+  currentWarnDurationSec: 10,
+  currentCritPct: 95,
+  currentCritDurationSec: 3,
+  currentHysteresisPct: 5,
+  currentRepeatMin: 5,
 
   deltaVoltageMax: 40,
   deltaEnabled: true,
@@ -530,6 +539,7 @@ export class BmsBleManager {
     this.lastExternalNodeOnline = false;
     this.lastExternalBmsConnected = false;
     this.lastExternalUpdateMs = 0;
+    currentLimits.resetMonitors();
 
     let changed = false;
     // Close active threshold toast created from live data
@@ -1818,6 +1828,54 @@ export class BmsBleManager {
     this.notify();
   }
 
+  public pushCurrentLimitAlert(item: CurrentLimitAlertPayload) {
+    if (this.isSimulationMode) return;
+    const locale = langManager.lang === 'uk' ? 'uk-UA' : 'en-GB';
+    const fullItem: AlertNotificationItem = {
+      id: `cur-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      timestamp: new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      isoTime: new Date().toISOString(),
+      paramKey: 'current',
+      title: item.title,
+      message: item.message,
+      currentValue: item.currentValue,
+      thresholdValue: item.thresholdValue,
+      unit: item.unit,
+      severity: item.severity,
+      isRead: false,
+      origin: 'live',
+      isStale: false,
+    };
+
+    this.notifications = [fullItem, ...this.notifications.slice(0, 99)];
+    this.activeToastAlert = fullItem;
+
+    try {
+      localStorage.setItem('jbd_bms_notifications', JSON.stringify(this.notifications));
+    } catch (e) {}
+
+    if (this.thresholds.soundEnabled) {
+      if (item.severity === 'danger') {
+        playDangerAlarm();
+      } else {
+        playWarningBeep();
+      }
+    }
+
+    if (
+      this.thresholds.browserNotificationsEnabled &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      try {
+        new Notification(fullItem.title, { body: fullItem.message });
+      } catch (e) {}
+    }
+
+    this.notify();
+  }
+
   public checkNotificationThresholds() {
     if (!this.hasLiveValidTelemetry()) return;
     const d = this.bmsData;
@@ -2092,6 +2150,11 @@ export class BmsBleManager {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
       this.mergeRawEepromIntoParameters(data);
+      const chgA = typeof data.chgoc === 'number' && data.chgoc > 0 ? data.chgoc / 100 : null;
+      const dsgA = typeof data.dsgoc === 'number' && data.dsgoc > 0 ? data.dsgoc / 100 : null;
+      if (chgA !== null || dsgA !== null) {
+        currentLimits.recordBmsProtectionLimits(nodeId, chgA, dsgA);
+      }
       this.addLog(
         'rx',
         `200 OK (/api/bms/eeprom?node=${nodeId})`,
@@ -2263,6 +2326,11 @@ export class BmsBleManager {
       await unpackDelays(EEPROM_REGS.DSGOC_DELAYS, 'dsgoc_delay', 'dsgoc_rel');
 
       this.mergeRawEepromIntoParameters(raw);
+      const chgA = typeof raw.chgoc === 'number' && raw.chgoc > 0 ? raw.chgoc / 100 : null;
+      const dsgA = typeof raw.dsgoc === 'number' && raw.dsgoc > 0 ? raw.dsgoc / 100 : null;
+      if (!this.isSimulationMode && (chgA !== null || dsgA !== null)) {
+        currentLimits.recordBmsProtectionLimits(1, chgA, dsgA);
+      }
       this.addLog(
         'info',
         '',

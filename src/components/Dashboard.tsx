@@ -1,9 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
-import { esp32WifiService, getNodeWebUrl } from '../lib/esp32WifiService';
+import {
+  esp32WifiService,
+  getNodeWebUrl,
+  isNodeKnown,
+  getBatteryDisplayName,
+  getBatterySubtitle,
+} from '../lib/esp32WifiService';
 import { mqttCloudService } from '../lib/mqttCloudService';
+import { currentLimits } from '../lib/currentLimits';
 import { langManager, translations } from '../lib/i18n';
 import { RuntimeEstimator } from './RuntimeEstimator';
+import { CurrentLimitBar } from './CurrentLimitBar';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
 import { InfoTip } from './InfoTip';
 import {
@@ -33,12 +41,14 @@ export const Dashboard: React.FC = () => {
     const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
     const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
+    const unsubLim = currentLimits.subscribe(() => setTick((t) => t + 1));
     const timer = window.setInterval(() => setTick((t) => t + 1), 5000);
     return () => {
       unsubBle();
       unsubWifi();
       unsubMqtt();
       unsubLang();
+      unsubLim();
       window.clearInterval(timer);
     };
   }, []);
@@ -56,10 +66,11 @@ export const Dashboard: React.FC = () => {
     !esp32WifiService.isDemoMode &&
     !mqttCloudService.isHubOnline;
 
-  // Aggregate metrics across all online batteries in the mesh
+  // Aggregate metrics across all known online batteries in the mesh
+  const knownNodes = esp32WifiService.nodesList.filter(isNodeKnown);
   const onlineNodes = isMqttHubOffline
     ? []
-    : esp32WifiService.nodesList.filter((n) => n.online);
+    : knownNodes.filter((n) => n.online);
   const connectedOnlineNodes = onlineNodes.filter((n) => n.bmsConnected);
   const rawSelectedNode = esp32WifiService.nodesList.find((n) => n.id === esp32WifiService.selectedNodeId);
   const selectedNode = rawSelectedNode && isMqttHubOffline ? { ...rawSelectedNode, online: false } : rawSelectedNode;
@@ -193,7 +204,7 @@ export const Dashboard: React.FC = () => {
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono font-bold text-emerald-400 shrink-0">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               <span>
-                {onlineNodes.length}/10 {tAgg.onlineBadge}
+                {onlineNodes.length}/{knownNodes.length} {tAgg.onlineBadge}
               </span>
             </div>
           </div>
@@ -254,6 +265,21 @@ export const Dashboard: React.FC = () => {
               <div className="text-[10px] text-slate-500 mt-1">
                 {onlineNodes.length} BMS Σ
               </div>
+              {(() => {
+                const aggAbs = connectedOnlineNodes.reduce((sum, n) => sum + Math.abs(n.current || 0), 0);
+                const tot = currentLimits.getTotalCurrentStatus(aggAbs, esp32WifiService.breakerTotalA);
+                return (
+                  <CurrentLimitBar
+                    currentA={tot.totalAbsCurrentA}
+                    limitA={tot.limitA}
+                    prefix={lang === 'uk' ? 'Сума:' : 'Total:'}
+                    source={tot.limitA !== null ? 'global_breaker' : null}
+                    compact
+                    forceDark
+                    className="mt-2"
+                  />
+                );
+              })()}
             </div>
 
             {/* Avg Voltage */}
@@ -335,6 +361,19 @@ export const Dashboard: React.FC = () => {
                         <div className="text-[10px] font-mono text-slate-500 mt-0.5">
                           {node.power > 0 ? `+${node.power.toFixed(0)}` : node.power.toFixed(0)}W • {node.capacityRemaining.toFixed(0)}/{node.capacityTotal}Ah
                         </div>
+                        {(() => {
+                          const eff = currentLimits.getEffectiveBatteryLimit(node.id, node.current || 0, node.limitA);
+                          return (
+                            <CurrentLimitBar
+                              currentA={eff.absCurrentA}
+                              limitA={eff.limitA}
+                              source={eff.source}
+                              compact
+                              forceDark
+                              className="mt-1.5"
+                            />
+                          );
+                        })()}
                       </>
                     )}
                   </button>
@@ -348,14 +387,36 @@ export const Dashboard: React.FC = () => {
       {(hasAggregated || selectedNode?.online) && (
         <div className="space-y-2.5 pt-1">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <h3 className="text-sm font-bold text-slate-300 flex items-center gap-2">
-              <Battery className="w-4 h-4 text-cyan-400" />
-              <span>
-                {tAgg.selectedBatteryHeader}:{' '}
-                <span className="font-mono text-white">
-                  {selectedNode?.name || bms.hardwareName || `#${esp32WifiService.selectedNodeId}`}
+            <h3 className="text-sm font-bold text-slate-300 flex items-center gap-2 min-w-0">
+              <Battery className="w-4 h-4 text-cyan-400 shrink-0" />
+              <div className="min-w-0">
+                <span className="block truncate">
+                  {tAgg.selectedBatteryHeader}:{' '}
+                  <span className="font-mono text-white">
+                    {getBatteryDisplayName(
+                      esp32WifiService.selectedNodeId,
+                      selectedNode?.name,
+                      selectedNode?.bmsName || bms.hardwareName,
+                      lang === 'uk'
+                    )}
+                  </span>
                 </span>
-              </span>
+                {getBatterySubtitle(
+                  esp32WifiService.selectedNodeId,
+                  selectedNode?.name,
+                  selectedNode?.bmsName || bms.hardwareName,
+                  lang === 'uk'
+                ) && (
+                  <span className="block text-[11px] font-normal text-slate-400 truncate">
+                    {getBatterySubtitle(
+                      esp32WifiService.selectedNodeId,
+                      selectedNode?.name,
+                      selectedNode?.bmsName || bms.hardwareName,
+                      lang === 'uk'
+                    )}
+                  </span>
+                )}
+              </div>
             </h3>
 
             {selectedNodeWebUrl ? (
@@ -513,11 +574,25 @@ export const Dashboard: React.FC = () => {
                 <span className="text-sm font-normal text-slate-400">{t.ampUnit}</span>
               </div>
             </div>
-            <div className="text-xs text-slate-400 flex justify-between pt-1 border-t border-slate-800/80">
-              <span>{t.direction}</span>
-              <span className="text-slate-300">
-                {isCharging ? t.chargingFull : isDischarging ? t.dischargingFull : t.noCurrent}
-              </span>
+            <div className="space-y-2 pt-1 border-t border-slate-800/80">
+              <div className="text-xs text-slate-400 flex justify-between">
+                <span>{t.direction}</span>
+                <span className="text-slate-300">
+                  {isCharging ? t.chargingFull : isDischarging ? t.dischargingFull : t.noCurrent}
+                </span>
+              </div>
+              {(() => {
+                const eff = currentLimits.getEffectiveBatteryLimit(esp32WifiService.selectedNodeId, bms.current || 0, selectedNode?.limitA);
+                return (
+                  <CurrentLimitBar
+                    currentA={eff.absCurrentA}
+                    limitA={eff.limitA}
+                    source={eff.source}
+                    compact
+                    forceDark
+                  />
+                );
+              })()}
             </div>
           </div>
 

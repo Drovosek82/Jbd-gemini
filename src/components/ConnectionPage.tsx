@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   Power,
   RefreshCw,
+  Network,
+  ChevronRight,
 } from 'lucide-react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService } from '../lib/esp32WifiService';
@@ -22,12 +24,14 @@ interface ConnectionPageProps {
   onOpenConnectModal: () => void;
   onStartAddDevice: () => void;
   onOpenMqttSetup?: () => void;
+  onOpenDevices?: () => void;
 }
 
 export const ConnectionPage: React.FC<ConnectionPageProps> = ({
   onOpenConnectModal,
   onStartAddDevice,
   onOpenMqttSetup,
+  onOpenDevices,
 }) => {
   const [, setTick] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
@@ -54,6 +58,7 @@ export const ConnectionPage: React.FC<ConnectionPageProps> = ({
   const isWifi = esp32WifiService.isConnected() && !esp32WifiService.isDemoMode;
   const isMqtt = mqttCloudService.connectionState === 'connected';
   const isDemo = bleManager.isSimulationMode || esp32WifiService.isDemoMode;
+  const devicesReg = esp32WifiService.devicesRegistry;
 
   const handleQuickBle = async () => {
     setBusy('ble');
@@ -245,6 +250,36 @@ export const ConnectionPage: React.FC<ConnectionPageProps> = ({
           </p>
         </button>
       </div>
+
+      {onOpenDevices && (
+        <button
+          type="button"
+          onClick={onOpenDevices}
+          className="w-full jbd-card rounded-2xl p-4 sm:p-5 text-left flex items-center justify-between gap-3 hover:border-cyan-500/60 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-cyan-500/15 text-cyan-500 flex items-center justify-center shrink-0">
+              <Network className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {uk ? 'Пристрої' : 'Devices'}
+                </span>
+                <span className="px-2 py-0.5 rounded-lg border border-cyan-500/35 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 text-[11px] font-bold tabular-nums">
+                  ESP32: {devicesReg.total}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                {uk
+                  ? 'Реєстр усіх плат ESP32 у мережі (хаб, вузли, репітери) та швидкий перехід на їхній веб-інтерфейс.'
+                  : 'Registry of all ESP32 boards on the network (Hub, Nodes, Repeaters) with quick web UI links.'}
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-5 h-5 shrink-0" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 };

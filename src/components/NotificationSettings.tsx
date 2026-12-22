@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
+import { currentLimits, formatAmpsValue } from '../lib/currentLimits';
+import { esp32WifiService, isNodeKnown, getBatteryDisplayName } from '../lib/esp32WifiService';
 import { langManager, translations } from '../lib/i18n';
 import { NotificationThresholds } from '../types/bms';
 import { playWarningBeep, playDangerAlarm } from '../lib/soundAlerts';
@@ -25,9 +27,13 @@ export const NotificationSettings: React.FC = () => {
   useEffect(() => {
     const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
+    const unsubLim = currentLimits.subscribe(() => setTick((t) => t + 1));
+    const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
     return () => {
       unsubBle();
       unsubLang();
+      unsubLim();
+      unsubWifi();
     };
   }, []);
 
@@ -69,6 +75,13 @@ export const NotificationSettings: React.FC = () => {
       currentDischargeMax: 100,
       currentChargeMax: 50,
       currentEnabled: true,
+      currentLimitEnabled: true,
+      currentWarnPct: 80,
+      currentWarnDurationSec: 10,
+      currentCritPct: 95,
+      currentCritDurationSec: 3,
+      currentHysteresisPct: 5,
+      currentRepeatMin: 5,
       deltaVoltageMax: 40,
       deltaEnabled: true,
       soundEnabled: true,
@@ -395,6 +408,211 @@ export const NotificationSettings: React.FC = () => {
                     color: 'var(--text-primary)',
                   }}
                 />
+              </div>
+            </div>
+          </div>
+
+          {/* 5. Current Limit (%) Monitoring & Breakers */}
+          <div className="jbd-card rounded-2xl p-5 sm:p-6 shadow-lg space-y-4 md:col-span-2">
+            <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border-card)' }}>
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    {uk ? 'Контроль струму відносно лімітів' : 'Current Limit Monitoring'}
+                  </h3>
+                  <p className="text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                    {uk
+                      ? 'Ліміт батареї = менше зі зчитаного порогу BMS і номіналу автомата. Зберігається локально в додатку.'
+                      : 'Battery limit = min(read BMS threshold, breaker rating). Stored locally in the app.'}
+                  </p>
+                </div>
+              </div>
+              {renderToggle(
+                formState.currentLimitEnabled,
+                (v) => handleChange('currentLimitEnabled', v),
+                uk ? 'Контроль струму відносно лімітів' : 'Current Limit Monitoring',
+                'peer-checked:bg-rose-600'
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                  {uk ? 'Увага (%)' : 'Warning (%)'}
+                </label>
+                <input
+                  type="number"
+                  min="10"
+                  max="100"
+                  value={formState.currentWarnPct}
+                  onChange={(e) => handleChange('currentWarnPct', Math.max(1, Number(e.target.value)))}
+                  className={inputCls}
+                  style={{
+                    backgroundColor: 'var(--bg-card-alt)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                  {uk ? 'Час уваги (с)' : 'Warn delay (s)'}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="600"
+                  value={formState.currentWarnDurationSec}
+                  onChange={(e) => handleChange('currentWarnDurationSec', Math.max(0, Number(e.target.value)))}
+                  className={inputCls}
+                  style={{
+                    backgroundColor: 'var(--bg-card-alt)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                  {uk ? 'Критично (%)' : 'Critical (%)'}
+                </label>
+                <input
+                  type="number"
+                  min="10"
+                  max="150"
+                  value={formState.currentCritPct}
+                  onChange={(e) => handleChange('currentCritPct', Math.max(1, Number(e.target.value)))}
+                  className={inputCls}
+                  style={{
+                    backgroundColor: 'var(--bg-card-alt)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                  {uk ? 'Час крит. (с)' : 'Crit delay (s)'}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="600"
+                  value={formState.currentCritDurationSec}
+                  onChange={(e) => handleChange('currentCritDurationSec', Math.max(0, Number(e.target.value)))}
+                  className={inputCls}
+                  style={{
+                    backgroundColor: 'var(--bg-card-alt)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                  {uk ? 'Гістерезис (%)' : 'Hysteresis (%)'}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="30"
+                  value={formState.currentHysteresisPct}
+                  onChange={(e) => handleChange('currentHysteresisPct', Math.max(0, Number(e.target.value)))}
+                  className={inputCls}
+                  style={{
+                    backgroundColor: 'var(--bg-card-alt)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                  {uk ? 'Повтор (хв)' : 'Repeat (min)'}
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="120"
+                  value={formState.currentRepeatMin}
+                  onChange={(e) => handleChange('currentRepeatMin', Math.max(1, Number(e.target.value)))}
+                  className={inputCls}
+                  style={{
+                    backgroundColor: 'var(--bg-card-alt)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="border-t pt-4 space-y-3" style={{ borderColor: 'var(--border-card)' }}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    {uk ? 'Загальний автомат, А' : 'Main breaker, A'}
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder={uk ? 'напр. 125' : 'e.g. 125'}
+                    value={currentLimits.globalBreakerA ?? ''}
+                    onChange={(e) => currentLimits.setGlobalBreakerA(e.target.value)}
+                    className={inputCls}
+                    style={{
+                      backgroundColor: 'var(--bg-card-alt)',
+                      borderColor: 'var(--border-card)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </label>
+
+                {esp32WifiService.nodesList.filter(isNodeKnown).map((node) => {
+                  const cfg = currentLimits.getBatteryConfig(node.id);
+                  const disp = getBatteryDisplayName(node.id, node.name, node.bmsName, uk);
+                  const ampUnit = uk ? 'А' : 'A';
+                  const bmsHint =
+                    cfg.bmsDischargeLimitA !== null || cfg.bmsChargeLimitA !== null
+                      ? uk
+                        ? `BMS: ↓${cfg.bmsDischargeLimitA !== null ? formatAmpsValue(cfg.bmsDischargeLimitA) : '—'} / ↑${cfg.bmsChargeLimitA !== null ? formatAmpsValue(cfg.bmsChargeLimitA) : '—'} ${ampUnit}`
+                        : `BMS: ↓${cfg.bmsDischargeLimitA !== null ? formatAmpsValue(cfg.bmsDischargeLimitA) : '—'} / ↑${cfg.bmsChargeLimitA !== null ? formatAmpsValue(cfg.bmsChargeLimitA) : '—'} ${ampUnit}`
+                      : uk
+                      ? 'BMS: не зчитано'
+                      : 'BMS: not read';
+                  return (
+                    <label key={node.id} className="flex flex-col gap-1 text-xs">
+                      <span className="flex items-center justify-between gap-1">
+                        <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                          #{node.id} {disp} · {uk ? 'Автомат, А' : 'Breaker, A'}
+                        </span>
+                        <span className="text-[10px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                          {bmsHint}
+                        </span>
+                      </span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder={uk ? 'Не задано' : 'Not set'}
+                        value={cfg.breakerA ?? ''}
+                        onChange={(e) => currentLimits.setBatteryBreakerA(node.id, e.target.value)}
+                        className={inputCls}
+                        style={{
+                          backgroundColor: 'var(--bg-card-alt)',
+                          borderColor: 'var(--border-card)',
+                          color: 'var(--text-primary)',
+                        }}
+                      />
+                    </label>
+                  );
+                })}
               </div>
             </div>
           </div>

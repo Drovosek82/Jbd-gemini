@@ -112,6 +112,12 @@ void setup() {
     strncpy(hubNodes[0].chipCode, FW_BOARD_CODE, sizeof(hubNodes[0].chipCode) - 1);
     hubNodes[0].chipCode[sizeof(hubNodes[0].chipCode) - 1] = '\0';
     hubNodes[0].staIp = wifiConnected ? (uint32_t)localIP : 0;
+    if (bmsSlots[0].mac.length() > 0 || (bmsSlots[0].connected && bmsSlots[0].data.totalVoltage > 0.0f)) {
+      markHubNodeKnown(1);
+    }
+    if (bmsSlots[0].bmsName.length() > 0) {
+      updateHubNodeBmsName(1, bmsSlots[0].bmsName.c_str());
+    }
   }
 #endif
 
@@ -163,6 +169,17 @@ static void syncLocalBmsToHubSlot0() {
   st.softwareVersion = sl.connected ? d.softwareVersion : 0;
   st.tempSensorCount = sl.connected ? d.tempSensorCount : 0;
   st.staIp = wifiConnected ? (uint32_t)localIP : 0;
+  updateLoadState(sl.connected ? fabsf(d.current) : 0.0f,
+                  bmsSlots[0].limitA, bmsSlots[0].loadState,
+                  bmsSlots[0].loadWarnSinceMs, bmsSlots[0].loadCritSinceMs, millis());
+  st.limitA = bmsSlots[0].limitA;
+  st.loadState = bmsSlots[0].loadState;
+  if (sl.bmsName.length() > 0) {
+    updateHubNodeBmsName(1, sl.bmsName.c_str());
+  }
+  if (sl.mac.length() > 0 || (sl.connected && d.totalVoltage > 0.0f)) {
+    markHubNodeKnown(1);
+  }
   if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
 }
 #endif
@@ -205,6 +222,11 @@ void loop() {
     syncLocalBmsToHubSlot0();
     lastBMSUpdate = millis();
   }
+  static unsigned long lastHubTotalEvalMs = 0;
+  if (millis() - lastHubTotalEvalMs >= 1000UL) {
+    lastHubTotalEvalMs = millis();
+    updateHubTotalLoadState(lastHubTotalEvalMs);
+  }
 
   static unsigned long lastBMSReconnect = 0;
   if (!nodeOtaInProgress && !isScanning && bmsSlots[0].mac.length() > 0 && !bmsSlots[0].connected &&
@@ -233,6 +255,9 @@ void loop() {
           updateBMSData(s);
         }
         sl.lastPollMs = millis();
+        updateLoadState(sl.connected ? fabsf(sl.data.current) : 0.0f,
+                        sl.limitA, sl.loadState,
+                        sl.loadWarnSinceMs, sl.loadCritSinceMs, sl.lastPollMs);
         if (sl.virtualNodeId >= 2 && sl.virtualNodeId <= MESH_MAX_NODES) {
           meshBroadcastTelemetry(s);
         }

@@ -15,7 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import { mqttCloudService, MqttNodeOtaStatus } from '../lib/mqttCloudService';
-import { esp32WifiService } from '../lib/esp32WifiService';
+import {
+  esp32WifiService,
+  getBatteryDisplayName,
+  getBatterySubtitle,
+} from '../lib/esp32WifiService';
+import { bleManager } from '../lib/bleManager';
 import { firmwareUpdates, resolveLocalizedNotes } from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
 import { FirmwareManifest } from '../lib/espWebFlasher';
@@ -31,6 +36,7 @@ interface NodesOtaTabProps {
 interface NodeDisplayItem {
   id: number;
   name: string;
+  bmsSub?: string | null;
   online: boolean;
   bmsConnected: boolean;
   imageKey: string;
@@ -85,44 +91,43 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   const lang = langManager.lang;
   const t = translations[lang].flasherPage;
 
-  // Hub (battery #1) row — combined single row, never duplicated as node #1
+  // Hub (battery #1) row — strictly live online only
   const hubRow = useMemo(() => {
-    const isDemo = esp32WifiService.isDemoMode;
-    const wifiConn = !isDemo && esp32WifiService.isConnected();
-    const mqttLive = !isDemo && mqttCloudService.isHubOnline;
+    const isDemo = esp32WifiService.isDemoMode || bleManager.isSimulationMode;
+    if (isDemo) return null;
+    const wifiLive =
+      esp32WifiService.isConnected() &&
+      (esp32WifiService.lastNodesFetchMs === 0 ||
+        Date.now() - esp32WifiService.lastNodesFetchMs <= 30000);
+    const mqttLive = mqttCloudService.isHubOnline;
+    const online = wifiLive || mqttLive;
+    if (!online) return null;
+
     const mqttNodes = mqttCloudService.lastState?.nodes || [];
     const wifiNodes = esp32WifiService.nodesList || [];
     const localSlot =
       mqttNodes.find((n: any) => n.id === 1 || n.local) ||
       wifiNodes.find((n) => n.id === 1 || n.local);
-    const savedHub = firmwareUpdates.getDevices().find((d) => d.id === 'hub');
 
     const imageKey =
-      (wifiConn ? esp32WifiService.hubImageKey : '') ||
-      (!isDemo ? mqttCloudService.hubImageKey : '') ||
-      (!isDemo ? esp32WifiService.hubImageKey : '') ||
-      (!isDemo ? localSlot?.imageKey : '') ||
-      savedHub?.imageKey ||
+      (wifiLive ? esp32WifiService.hubImageKey : '') ||
+      (mqttLive ? mqttCloudService.hubImageKey : '') ||
+      localSlot?.imageKey ||
       '';
     const version =
-      (wifiConn ? esp32WifiService.hubVersion : '') ||
-      (!isDemo ? mqttCloudService.fwVersion : '') ||
-      (!isDemo ? esp32WifiService.hubVersion : '') ||
-      (!isDemo ? localSlot?.version : '') ||
-      savedHub?.currentVersion ||
+      (wifiLive ? esp32WifiService.hubVersion : '') ||
+      (mqttLive ? mqttCloudService.fwVersion : '') ||
+      localSlot?.version ||
       'unknown';
     const chip =
-      (!isDemo ? localSlot?.chip : '') ||
-      savedHub?.chip ||
+      localSlot?.chip ||
       (imageKey.includes('c3') ? 'ESP32-C3' : imageKey.includes('s3') ? 'ESP32-S3' : 'ESP32-S3');
-    const online = !isDemo && (wifiConn || mqttLive);
-    const bmsConnected = online && Boolean(localSlot?.bmsConnected);
+    const bmsConnected = Boolean(localSlot?.bmsConnected);
 
-    if (!online && !imageKey && version === 'unknown') return null;
     const ev = firmwareUpdates.evaluateVersion(imageKey, version);
     return {
       name: lang === 'uk' ? 'Хаб (батарея №1)' : 'Hub (Battery #1)',
-      online,
+      online: true,
       bmsConnected,
       imageKey,
       version,
@@ -133,103 +138,100 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
       notesUk: ev.notesUk,
       notesEn: ev.notesEn,
       notesLang: ev.notesLang,
-      hasUpdate: online && ev.status === 'update',
-      isUpToDate: online && ev.status === 'uptodate',
-      isUnknownVersion: !online || ev.status === 'unknown',
+      hasUpdate: ev.status === 'update',
+      isUpToDate: ev.status === 'uptodate',
+      isUnknownVersion: ev.status === 'unknown',
     };
-  }, [manifest, mqttCloudService.lastState, mqttCloudService.fwVersion, mqttCloudService.hubImageKey, mqttCloudService.hubStatus, mqttCloudService.lastUpdateMs, esp32WifiService.nodesList, esp32WifiService.hubVersion, esp32WifiService.hubImageKey, esp32WifiService.isDemoMode, lang, tick]);
+  }, [manifest, mqttCloudService.lastState, mqttCloudService.fwVersion, mqttCloudService.hubImageKey, mqttCloudService.hubStatus, mqttCloudService.lastUpdateMs, esp32WifiService.nodesList, esp32WifiService.hubVersion, esp32WifiService.hubImageKey, esp32WifiService.isDemoMode, esp32WifiService.status.state, esp32WifiService.lastNodesFetchMs, bleManager.isSimulationMode, lang, tick]);
 
-  // Aggregate mesh nodes (#2..#10 only; #1 / local is Hub's own battery) + saved offline devices
+  // Aggregate mesh nodes (#2..#10 only; #1 / local is Hub's own battery) — strictly live online only
   const nodes: NodeDisplayItem[] = useMemo(() => {
     const result: NodeDisplayItem[] = [];
-    const seenIds = new Set<number>();
-    const isDemo = esp32WifiService.isDemoMode;
-    const wifiConn = !isDemo && esp32WifiService.isConnected();
-    const mqttLive = !isDemo && mqttCloudService.isHubOnline;
-    const sourceLive = !isDemo && (wifiConn || mqttLive);
+    const isDemo = esp32WifiService.isDemoMode || bleManager.isSimulationMode;
+    if (isDemo) return result;
+    const wifiLive =
+      esp32WifiService.isConnected() &&
+      (esp32WifiService.lastNodesFetchMs === 0 ||
+        Date.now() - esp32WifiService.lastNodesFetchMs <= 30000);
+    const mqttLive = mqttCloudService.isHubOnline;
+    const sourceLive = wifiLive || mqttLive;
+    if (!sourceLive) return result;
+
     const mqttNodes = mqttCloudService.lastState?.nodes || [];
     const wifiNodes = esp32WifiService.nodesList || [];
-    const savedDevices = firmwareUpdates.getDevices().filter((d) => d.source === 'saved' && d.id !== 'hub');
 
     for (let id = 2; id <= 10; id++) {
-      const mn = !isDemo ? mqttNodes.find((n: any) => n.id === id) : undefined;
-      const wn = !isDemo ? wifiNodes.find((n) => n.id === id) : undefined;
-      const sv = savedDevices.find((d) => d.nodeId === id);
+      const mn = mqttLive ? mqttNodes.find((n: any) => n.id === id) : undefined;
+      const wn = wifiLive ? wifiNodes.find((n) => n.id === id) : undefined;
       if (mn?.local || wn?.local) continue;
 
       const rawOnline = mn ? Boolean(mn.online) : wn ? Boolean(wn.online) : false;
-      const online = sourceLive && rawOnline;
-      const bmsConnected = online && (mn ? Boolean(mn.bmsConnected) : wn ? Boolean(wn.bmsConnected) : false);
-      const name = mn?.name || wn?.name || sv?.name || `Node ${id}`;
-      const imageKey = mn?.imageKey || wn?.imageKey || sv?.imageKey || '';
-      const version = mn?.version || wn?.version || sv?.currentVersion || 'unknown';
-      const chip = mn?.chip || wn?.chip || sv?.chip || (imageKey.includes('c3') ? 'ESP32-C3' : imageKey.includes('s3') ? 'ESP32-S3' : '');
+      if (!rawOnline) continue;
+
+      const activeNode = mn || wn;
+      const bmsConnected = Boolean(activeNode?.bmsConnected);
+      const rawName = activeNode?.name || '';
+      const rawBmsName = (activeNode?.bmsName || '').trim();
+      const name = getBatteryDisplayName(id, rawName, rawBmsName, lang === 'uk');
+      const bmsSub = getBatterySubtitle(id, rawName, rawBmsName, lang === 'uk');
+      const imageKey = activeNode?.imageKey || '';
+      const version = activeNode?.version || 'unknown';
+      const chip = activeNode?.chip || (imageKey.includes('c3') ? 'ESP32-C3' : imageKey.includes('s3') ? 'ESP32-S3' : '');
 
       const ev = firmwareUpdates.evaluateVersion(imageKey, version);
       const latestVer = ev.latestVersion;
-      const hasUpdate = online && ev.status === 'update';
-      const isUpToDate = online && ev.status === 'uptodate';
-      const isUnknownVersion = !online || ev.status === 'unknown';
+      const hasUpdate = ev.status === 'update';
+      const isUpToDate = ev.status === 'uptodate';
+      const isUnknownVersion = ev.status === 'unknown';
 
-      // Show live nodes or previously saved offline devices
-      if (online || Boolean(sv) || Boolean(imageKey) || (mn && mn.lastSeenSec < 999999)) {
-        seenIds.add(id);
-        result.push({
-          id,
-          name,
-          online,
-          bmsConnected,
-          imageKey,
-          version,
-          chip,
-          latestVer,
-          buildDate: ev.buildDate,
-          notes: ev.notes,
-          notesUk: ev.notesUk,
-          notesEn: ev.notesEn,
-          notesLang: ev.notesLang,
-          hasUpdate,
-          isUpToDate,
-          isUnknownVersion,
-        });
-      }
-    }
-
-    // Also include saved local/repeater devices without a mesh nodeId
-    let synthId = 100;
-    for (const sv of savedDevices) {
-      if (sv.nodeId !== undefined && seenIds.has(sv.nodeId)) continue;
-      if (sv.nodeId !== undefined && sv.nodeId >= 2 && sv.nodeId <= 10) continue;
       result.push({
-        id: synthId++,
-        name: sv.name,
-        online: false,
-        bmsConnected: false,
-        imageKey: sv.imageKey,
-        version: sv.currentVersion || 'unknown',
-        chip: sv.chip || '',
-        latestVer: sv.latestVersion,
-        buildDate: sv.buildDate,
-        notes: sv.notes,
-        notesUk: sv.notesUk,
-        notesEn: sv.notesEn,
-        notesLang: sv.notesLang,
-        hasUpdate: false,
-        isUpToDate: false,
-        isUnknownVersion: true,
+        id,
+        name,
+        bmsSub,
+        online: true,
+        bmsConnected,
+        imageKey,
+        version,
+        chip,
+        latestVer,
+        buildDate: ev.buildDate,
+        notes: ev.notes,
+        notesUk: ev.notesUk,
+        notesEn: ev.notesEn,
+        notesLang: ev.notesLang,
+        hasUpdate,
+        isUpToDate,
+        isUnknownVersion,
       });
     }
 
     return result;
-  }, [manifest, mqttCloudService.lastState, mqttCloudService.hubStatus, mqttCloudService.lastUpdateMs, esp32WifiService.nodesList, esp32WifiService.isDemoMode, tick]);
+  }, [manifest, mqttCloudService.lastState, mqttCloudService.hubStatus, mqttCloudService.lastUpdateMs, esp32WifiService.nodesList, esp32WifiService.isDemoMode, esp32WifiService.status.state, esp32WifiService.lastNodesFetchMs, bleManager.isSimulationMode, lang, tick]);
 
-  const otaStatus: MqttNodeOtaStatus | null = mqttCloudService.nodeOtaStatus;
+  const mqttNodeOta = mqttCloudService.nodeOtaStatus;
+  const wifiNodeOta = esp32WifiService.nodeOtaStatus;
+  const rawOtaStatus: MqttNodeOtaStatus | null =
+    mqttNodeOta && (!wifiNodeOta || mqttNodeOta.updatedAt >= wifiNodeOta.updatedAt)
+      ? mqttNodeOta
+      : wifiNodeOta;
+  const otaSig = rawOtaStatus
+    ? `node:${rawOtaStatus.node}:${rawOtaStatus.state}:${rawOtaStatus.error || ''}:${rawOtaStatus.version || ''}`
+    : '';
+  const otaFinished =
+    rawOtaStatus !== null && (rawOtaStatus.state === 'ok' || rawOtaStatus.state === 'error');
+  const otaStatus: MqttNodeOtaStatus | null =
+    rawOtaStatus &&
+    rawOtaStatus.state !== 'idle' &&
+    !(otaFinished && otaSig === mqttCloudService.dismissedNodeOtaSig) &&
+    Date.now() - rawOtaStatus.updatedAt < 660000
+      ? rawOtaStatus
+      : null;
+
   const isOtaInProgress =
     otaStatus !== null &&
     otaStatus.state !== 'idle' &&
     otaStatus.state !== 'ok' &&
-    otaStatus.state !== 'error' &&
-    Date.now() - otaStatus.updatedAt < 660000;
+    otaStatus.state !== 'error';
 
   // Single node update execution
   const executeSingleNodeUpdate = async (nodeItem: NodeDisplayItem) => {
@@ -490,6 +492,7 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                   onClick={() => {
                     mqttCloudService.dismissedNodeOtaSig = `node:${otaStatus.node}:${otaStatus.state}:${otaStatus.error || ''}:${otaStatus.version || ''}`;
                     mqttCloudService.nodeOtaStatus = null;
+                    esp32WifiService.nodeOtaStatus = null;
                     setTick((v) => v + 1);
                   }}
                   className="p-1 rounded-lg hover:bg-white/10 opacity-75 hover:opacity-100 cursor-pointer"
@@ -588,16 +591,35 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
       {/* Nodes Table / Cards */}
       <div className={`rounded-2xl border overflow-hidden ${cardClass}`}>
         {!hubRow && nodes.length === 0 ? (
-          <div className="p-8 text-center space-y-2 opacity-75">
-            <Radio className="w-8 h-8 mx-auto text-slate-500 animate-pulse" />
-            <p className="text-sm font-semibold">
-              {lang === 'uk' ? 'Вузли сітки ще не виявлені' : 'No mesh nodes discovered yet'}
+          <div className="p-8 text-center space-y-3">
+            <Radio className="w-8 h-8 mx-auto text-slate-500 opacity-75" />
+            <p className="text-sm font-semibold opacity-80">
+              {t.updatesEmpty}
             </p>
-            <p className="text-xs max-w-md mx-auto opacity-75">
-              {lang === 'uk'
-                ? 'Коли вузли або репітери передадуть свої пакети телеметрії на Хаб, вони автоматично з’являться тут.'
-                : 'As nodes and repeaters broadcast telemetry packets to the Hub, they will appear here automatically.'}
-            </p>
+            <div>
+              <button
+                type="button"
+                disabled={firmwareUpdates.isChecking}
+                onClick={() => {
+                  firmwareUpdates.checkForUpdates();
+                  if (esp32WifiService.isConnected()) {
+                    esp32WifiService.fetchNodes();
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                  firmwareUpdates.isChecking
+                    ? 'opacity-60 cursor-not-allowed'
+                    : isDark
+                    ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                    : 'border-slate-300 hover:bg-slate-50 text-slate-700'
+                }`}
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${firmwareUpdates.isChecking ? 'animate-spin' : ''}`}
+                />
+                <span>{firmwareUpdates.isChecking ? t.checkingNowBtn : t.checkNowBtn}</span>
+              </button>
+            </div>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -771,14 +793,21 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                     >
                       {/* Name & ID */}
                       <td className="px-4 py-3">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-start gap-2">
                           <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${
+                            className={`w-2 h-2 rounded-full shrink-0 mt-1.5 ${
                               node.online ? 'bg-emerald-400' : 'bg-slate-500'
                             }`}
                           />
-                          <span className="font-bold">{node.name}</span>
-                          <span className="text-[11px] opacity-60 font-mono">#{node.id}</span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold truncate">{node.name}</span>
+                              <span className="text-[11px] opacity-60 font-mono">#{node.id}</span>
+                            </div>
+                            {node.bmsSub && (
+                              <div className="text-[10px] opacity-65 truncate">{node.bmsSub}</div>
+                            )}
+                          </div>
                         </div>
                       </td>
 

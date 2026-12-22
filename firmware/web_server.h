@@ -206,8 +206,12 @@ inline void handleApiEspnow() {
       if (isHubNodeOnline(i)) onlineCnt++;
     }
   }
-#elif defined(FW_ROLE_NODE)
-  onlineCnt = (lastHubHeartbeat > 0 && (now - lastHubHeartbeat) <= NODE_HUB_LOST_MS) ? 1 : 0;
+#elif defined(FW_ROLE_NODE) || defined(FW_ROLE_REPEATER)
+  bool hbLinked = (lastHubHeartbeat > 0 && (now - lastHubHeartbeat) <= NODE_HUB_LOST_MS);
+  onlineCnt = hbLinked ? 1 : 0;
+  doc["hubLinked"] = hbLinked;
+  doc["hubLastSeenSec"] = (lastHubHeartbeat > 0) ? (unsigned long)((now - lastHubHeartbeat) / 1000UL) : 999999UL;
+  doc["hubIp"] = (knownHubIp != 0) ? IPAddress(knownHubIp).toString() : "";
 #endif
   doc["onlineCount"] = onlineCnt;
   doc["totalHeard"] = (uint32_t)espnowHeardTotal;
@@ -394,12 +398,16 @@ inline void handleApiNodes() {
       JsonObject o = arr.createNestedObject();
       o["id"] = i + 1;
       if (i == 0) o["local"] = true;
+      o["known"] = isHubNodeKnown(i);
       o["name"] = sanitizeJsonString(String(st.name));
+      o["bmsName"] = sanitizeJsonString(String(st.bmsName));
       o["online"] = online;
       o["bmsConnected"] = online && st.bmsConnected;
       o["lastSeenSec"] = (i == 0) ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL);
       o["voltage"] = st.totalVoltage;
       o["current"] = st.current;
+      o["limitA"] = st.limitA;
+      o["loadState"] = (online && st.bmsConnected) ? st.loadState : 0;
       o["soc"] = st.soc;
       o["power"] = pwr;
       o["capacityRemaining"] = st.capacityRemaining;
@@ -432,6 +440,9 @@ inline void handleApiNodes() {
   doc["totalCapacityAh"] = totalCap;
   doc["remainingCapacityAh"] = remCap;
   doc["onlineCount"] = onlineCnt;
+  doc["knownCount"] = getHubKnownCount();
+  doc["breakerTotalA"] = hubBreakerTotalA;
+  doc["totalLoadState"] = hubTotalLoadState;
   if (hubNodeOtaTargetNode > 0 && hubNodeOtaStateStr != "idle") {
     JsonObject no = doc.createNestedObject("nodeOta");
     no["active"] = hubNodeOtaActive;
@@ -459,11 +470,15 @@ inline void handleApiNodes() {
     o["id"] = (sl.virtualNodeId >= 2) ? sl.virtualNodeId : nodeId;
     o["virtualNodeId"] = sl.virtualNodeId;
     o["name"] = sanitizeJsonString(sl.name.length() > 0 ? sl.name : (i == 0 && nodeName.length() > 0 ? nodeName : ("Slot-" + String(i + 1))));
+    o["bmsName"] = sanitizeJsonString(sl.bmsName);
+    o["known"] = configured || sl.connected;
     o["online"] = true;
     o["bmsConnected"] = sl.connected;
     o["lastSeenSec"] = 0;
     o["voltage"] = sl.connected ? sl.data.totalVoltage : 0.0f;
     o["current"] = sl.connected ? sl.data.current : 0.0f;
+    o["limitA"] = sl.limitA;
+    o["loadState"] = sl.connected ? sl.loadState : 0;
     o["soc"] = sl.connected ? sl.data.soc : 0;
     float pwr = sl.connected ? (sl.data.totalVoltage * sl.data.current) : 0.0f;
     o["power"] = pwr;
@@ -485,11 +500,242 @@ inline void handleApiNodes() {
   doc["totalCapacityAh"] = totCap;
   doc["remainingCapacityAh"] = remCap;
   doc["onlineCount"] = onlineCnt;
+  doc["knownCount"] = onlineCnt;
   doc["maxSlots"] = MAX_LOCAL_BMS;
 
   String response;
   serializeJson(doc, response);
   server.send(200, "application/json", response);
+#endif
+}
+
+// ─── handleApiDevices — GET /api/devices ──────────────────
+static bool _parseMacStr(const String& s, uint8_t out[6]) {
+  unsigned int b[6];
+  if (sscanf(s.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
+    return false;
+  }
+  for (int i = 0; i < 6; i++) {
+    if (b[i] > 255) return false;
+    out[i] = (uint8_t)b[i];
+  }
+  return true;
+}
+
+inline void handleApiDevices() {
+  markWebActivity();
+  sendCorsHeaders();
+#if !defined(FW_ROLE_HUB)
+  server.send(404, "application/json", "{\"error\":\"Hub only\"}");
+  return;
+#else
+  PSRAM_JSON_DOC(doc, 8192);
+  uint8_t total = 0, online = 0, noBat = 0, hubCnt = 0, nodeCnt = 0, repCnt = 0;
+  getHubDeviceCounts(total, online, noBat, hubCnt, nodeCnt, repCnt);
+  doc["total"] = total;
+  doc["online"] = online;
+  doc["noBattery"] = noBat;
+  JsonObject br = doc.createNestedObject("byRole");
+  br["hub"] = hubCnt;
+  br["node"] = nodeCnt;
+  br["repeater"] = repCnt;
+
+  JsonArray arr = doc.createNestedArray("devices");
+  unsigned long now = millis();
+  uint8_t selfMac[6];
+  _getLocalStaMac(selfMac);
+  for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+    const HubDeviceEntry& d = hubDevices[i];
+    if (!d.used) continue;
+    char macStr[18];
+    formatMacAddress(d.mac, macStr, sizeof(macStr));
+    bool isSelf = (memcmp(d.mac, selfMac, 6) == 0);
+    bool isOnl = isSelf || isHubDeviceOnline(d.lastSeenMs);
+    unsigned long ageSec = isSelf ? 0UL : (d.lastSeenMs > 0 ? (unsigned long)((now - d.lastSeenMs) / 1000UL) : 999999UL);
+    const char* roleCode = (d.role == ROLE_WIFI_HUB) ? "hub" : (d.role == ROLE_REPEATER ? "repeater" : "node");
+
+    JsonObject o = arr.createNestedObject();
+    o["mac"] = macStr;
+    o["role"] = d.role;
+    o["roleCode"] = roleCode;
+    o["name"] = String(d.name);
+    o["fwVersion"] = String(d.fwVersion);
+    o["imageKey"] = String(d.imageKey);
+    o["bmsCount"] = d.bmsCount;
+    o["ip"] = (d.staIp != 0) ? IPAddress(d.staIp).toString() : "";
+    o["apSsid"] = String(d.apSsid);
+    o["uptimeSec"] = d.uptimeSec;
+    o["lastSeenSec"] = ageSec;
+    o["online"] = isOnl;
+    o["self"] = isSelf;
+  }
+
+  String res;
+  serializeJson(doc, res);
+  server.send(200, "application/json", res);
+#endif
+}
+
+// ─── handleApiDevicesForget — POST /api/devices/forget {mac} ─
+inline void handleApiDevicesForget() {
+  markWebActivity();
+  sendCorsHeaders();
+#if !defined(FW_ROLE_HUB)
+  server.send(404, "application/json", "{\"error\":\"Hub only\"}");
+  return;
+#else
+  String body = server.arg("plain");
+  StaticJsonDocument<192> doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok) {
+    server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  String macStr = doc["mac"] | "";
+  macStr.trim();
+  uint8_t mac[6];
+  if (!_parseMacStr(macStr, mac)) {
+    server.send(400, "application/json", "{\"error\":\"" STR_ERR_DEV_BAD_MAC "\"}");
+    return;
+  }
+  int errCode = 0;
+  if (!forgetHubDevice(mac, errCode)) {
+    if (errCode == 2) {
+      server.send(400, "application/json", "{\"error\":\"" STR_ERR_DEV_SELF "\"}");
+    } else if (errCode == 3) {
+      server.send(409, "application/json", "{\"error\":\"" STR_ERR_DEV_ONLINE "\"}");
+    } else {
+      server.send(404, "application/json", "{\"error\":\"" STR_ERR_DEV_NOT_FOUND "\"}");
+    }
+    return;
+  }
+  server.send(200, "application/json", "{\"status\":\"ok\"}");
+#endif
+}
+
+// ─── handleApiNodesForget — POST /api/nodes/forget {id} ───
+inline void handleApiNodesForget() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+#if !defined(FW_ROLE_HUB)
+  server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"Hub only\"}");
+  return;
+#else
+  int id = -1;
+  if (server.hasArg("plain") && server.arg("plain").length() > 0) {
+    StaticJsonDocument<128> doc;
+    if (deserializeJson(doc, server.arg("plain"))) {
+      server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+      return;
+    }
+    if (doc.containsKey("id")) id = doc["id"].as<int>();
+  } else if (server.hasArg("id")) {
+    id = server.arg("id").toInt();
+  }
+  if (id == 1) {
+    server.send(400, "application/json", jsonErr(STR_ERR_FORGET_LOCAL));
+    return;
+  }
+  if (id < 2 || id > MESH_MAX_NODES) {
+    server.send(400, "application/json", jsonErr(STR_ERR_FORGET_ID_RANGE));
+    return;
+  }
+  if (isHubNodeOnline((uint8_t)(id - 1))) {
+    server.send(409, "application/json", jsonErr(STR_ERR_FORGET_ONLINE));
+    return;
+  }
+  forgetHubNode((uint8_t)id);
+  StaticJsonDocument<160> resp;
+  resp["status"] = "ok";
+  resp["id"] = id;
+  resp["knownCount"] = getHubKnownCount();
+  String res;
+  serializeJson(resp, res);
+  server.send(200, "application/json", res);
+#endif
+}
+
+// ─── handleApiBmsLimit — POST /api/bms/limit {slot, limitA} ─
+inline void handleApiBmsLimit() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+#if defined(FW_ROLE_REPEATER)
+  server.send(400, "application/json", jsonErr(STR_ERR_REPEATER_NO_BMS));
+  return;
+#else
+  StaticJsonDocument<192> doc;
+  if (!server.hasArg("plain") || deserializeJson(doc, server.arg("plain"))) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+#if defined(FW_ROLE_HUB)
+  int slot = 0;
+  if (doc.containsKey("id") && doc["id"].as<int>() != 1) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_SLOT));
+    return;
+  }
+#else
+  int slot = doc.containsKey("slot") ? doc["slot"].as<int>() : parseSlotArg(selectedLocalSlot);
+  if (slot < 0 || slot >= MAX_LOCAL_BMS) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_SLOT));
+    return;
+  }
+#endif
+  int rawLimit = doc.containsKey("limitA") ? doc["limitA"].as<int>() : 0;
+  if (rawLimit < 0) rawLimit = 0;
+  if (rawLimit > 2000) rawLimit = 2000;
+  if (!saveBMSLimit(slot, (uint16_t)rawLimit)) {
+    server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"NVS save failed\"}");
+    return;
+  }
+#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
+  if (hubNodes != nullptr) {
+    hubNodes[0].limitA = bmsSlots[0].limitA;
+    hubNodes[0].loadState = bmsSlots[0].loadState;
+  }
+#elif defined(FW_ROLE_NODE)
+  if (bmsSlots[slot].virtualNodeId >= 2 && bmsSlots[slot].virtualNodeId <= MESH_MAX_NODES) {
+    meshBroadcastTelemetry(slot);
+  }
+#endif
+  StaticJsonDocument<160> resp;
+  resp["status"] = "ok";
+  resp["slot"] = slot;
+  resp["limitA"] = bmsSlots[slot].limitA;
+  resp["loadState"] = bmsSlots[slot].loadState;
+  String res;
+  serializeJson(resp, res);
+  server.send(200, "application/json", res);
+#endif
+}
+
+// ─── handleApiHubBreaker — POST /api/hub/breaker {breakerTotalA} ─
+inline void handleApiHubBreaker() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+#if !defined(FW_ROLE_HUB)
+  server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"Hub only\"}");
+  return;
+#else
+  StaticJsonDocument<160> doc;
+  if (!server.hasArg("plain") || deserializeJson(doc, server.arg("plain"))) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+  int raw = doc.containsKey("breakerTotalA") ? doc["breakerTotalA"].as<int>() : 0;
+  if (raw < 0) raw = 0;
+  if (raw > 5000) raw = 5000;
+  saveHubBreakerTotalA((uint16_t)raw);
+  updateHubTotalLoadState(millis());
+  StaticJsonDocument<160> resp;
+  resp["status"] = "ok";
+  resp["breakerTotalA"] = hubBreakerTotalA;
+  resp["totalLoadState"] = hubTotalLoadState;
+  String res;
+  serializeJson(resp, res);
+  server.send(200, "application/json", res);
 #endif
 }
 
@@ -553,14 +799,21 @@ inline void handleData() {
 
     doc["nodeId"] = n;
     if (n == 1) doc["local"] = true;
+    doc["known"] = isHubNodeKnown(n - 1);
+    doc["knownCount"] = getHubKnownCount();
     doc["nodeName"] = sanitizeJsonString(String(st.name));
+    doc["bmsName"] = sanitizeJsonString(String(st.bmsName));
     doc["nodeOnline"] = nodeOnline;
     doc["lastSeenSec"] = (n == 1) ? 0UL : (st.hasData ? (unsigned long)((millis() - st.lastSeenMs) / 1000UL) : 999999UL);
     doc["bmsConnected"] = bmsOk;
-    doc["bmsInfo"] = bmsOk ? sanitizeJsonString(String(st.name)) : (nodeOnline ? String("Node offline BMS") : String(""));
+    doc["bmsInfo"] = bmsOk ? sanitizeJsonString(String(st.bmsName[0] ? st.bmsName : st.name)) : (nodeOnline ? String("Node offline BMS") : String(""));
 
     doc["voltage"] = bmsOk ? st.totalVoltage : 0.0f;
     doc["current"] = bmsOk ? st.current : 0.0f;
+    doc["limitA"] = st.limitA;
+    doc["loadState"] = bmsOk ? st.loadState : 0;
+    doc["breakerTotalA"] = hubBreakerTotalA;
+    doc["totalLoadState"] = hubTotalLoadState;
     doc["soc"] = bmsOk ? st.soc : 0;
     doc["capacity"] = bmsOk ? st.capacityRemaining : 0.0f;
     doc["totalCapacity"] = bmsOk ? st.capacityTotal : 0.0f;
@@ -621,6 +874,7 @@ inline void handleData() {
   doc["nodeId"] = (sl.virtualNodeId >= 2) ? sl.virtualNodeId : nodeId;
   doc["idReservedWarning"] = (nodeId == 1 || sl.virtualNodeId == 1);
   doc["nodeName"] = sanitizeJsonString(sl.name.length() > 0 ? sl.name : nodeName);
+  doc["bmsName"] = sanitizeJsonString(sl.bmsName);
   doc["bmsMac"] = sanitizeJsonString(sl.mac);
   doc["bmsSavedName"] = sanitizeJsonString(sl.name);
   doc["autoPolling"] = autoPolling;
@@ -633,14 +887,19 @@ inline void handleData() {
     so["slot"] = i;
     so["mac"] = sanitizeJsonString(sItem.mac);
     so["name"] = sanitizeJsonString(sItem.name);
+    so["bmsName"] = sanitizeJsonString(sItem.bmsName);
     so["virtualNodeId"] = sItem.virtualNodeId;
     so["connected"] = sItem.connected;
     so["bmsConnected"] = sItem.connected;
     so["soc"] = sItem.connected ? sItem.data.soc : 0;
     so["voltage"] = sItem.connected ? sItem.data.totalVoltage : 0.0f;
     so["current"] = sItem.connected ? sItem.data.current : 0.0f;
+    so["limitA"] = sItem.limitA;
+    so["loadState"] = sItem.connected ? sItem.loadState : 0;
     so["cellCount"] = sItem.connected ? sItem.data.cellCount : 0;
   }
+  doc["limitA"] = sl.limitA;
+  doc["loadState"] = sl.connected ? sl.loadState : 0;
 
   if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
     bool isConn = sl.connected;
@@ -1024,11 +1283,18 @@ inline void handleConnect() {
 
   if (connectToBMS(slot, mac, name)) {
     selectedLocalSlot = (uint8_t)slot;
-    StaticJsonDocument<256> resp;
+#if defined(FW_ROLE_HUB)
+    markHubNodeKnown(1);
+    if (bmsSlots[0].bmsName.length() > 0) {
+      updateHubNodeBmsName(1, bmsSlots[0].bmsName.c_str());
+    }
+#endif
+    StaticJsonDocument<320> resp;
     resp["status"] = "connected";
     resp["slot"] = slot;
     resp["mac"] = mac;
     resp["name"] = name;
+    resp["bmsName"] = sanitizeJsonString(bmsSlots[slot].bmsName);
     resp["virtualNodeId"] = bmsSlots[slot].virtualNodeId;
     String res;
     serializeJson(resp, res);
@@ -1082,6 +1348,12 @@ inline void handleApiBmsSlot() {
     server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"NVS save failed\"}");
     return;
   }
+  if (doc.containsKey("limitA")) {
+    int rawLimit = doc["limitA"].as<int>();
+    if (rawLimit < 0) rawLimit = 0;
+    if (rawLimit > 2000) rawLimit = 2000;
+    saveBMSLimit(slot, (uint16_t)rawLimit);
+  }
 
   StaticJsonDocument<256> resp;
   resp["status"] = "ok";
@@ -1089,6 +1361,8 @@ inline void handleApiBmsSlot() {
   resp["mac"] = sl.mac;
   resp["name"] = sl.name;
   resp["virtualNodeId"] = sl.virtualNodeId;
+  resp["limitA"] = sl.limitA;
+  resp["loadState"] = sl.loadState;
   String res;
   serializeJson(resp, res);
   server.send(200, "application/json", res);
@@ -1886,6 +2160,12 @@ inline void initWebServer() {
   server.on("/data",            HTTP_OPTIONS, handleOptions);
   server.on("/api/nodes",       HTTP_GET,     handleApiNodes);
   server.on("/api/nodes",       HTTP_OPTIONS, handleOptions);
+  server.on("/api/nodes/forget", HTTP_POST,   handleApiNodesForget);
+  server.on("/api/nodes/forget", HTTP_OPTIONS, handleOptions);
+  server.on("/api/devices",      HTTP_GET,     handleApiDevices);
+  server.on("/api/devices",      HTTP_OPTIONS, handleOptions);
+  server.on("/api/devices/forget", HTTP_POST,    handleApiDevicesForget);
+  server.on("/api/devices/forget", HTTP_OPTIONS, handleOptions);
   server.on("/api/history",     HTTP_GET,     handleApiHistory);
   server.on("/api/history",     HTTP_OPTIONS, handleOptions);
   server.on("/api/cloud",       HTTP_GET,     handleApiCloud);
@@ -1910,6 +2190,10 @@ inline void initWebServer() {
   server.on("/connect",         HTTP_OPTIONS, handleOptions);
   server.on("/api/bms/slot",    HTTP_POST,    handleApiBmsSlot);
   server.on("/api/bms/slot",    HTTP_OPTIONS, handleOptions);
+  server.on("/api/bms/limit",   HTTP_POST,    handleApiBmsLimit);
+  server.on("/api/bms/limit",   HTTP_OPTIONS, handleOptions);
+  server.on("/api/hub/breaker", HTTP_POST,    handleApiHubBreaker);
+  server.on("/api/hub/breaker", HTTP_OPTIONS, handleOptions);
   server.on("/disconnect",      HTTP_GET,     handleDisconnect);
   server.on("/disconnect",      HTTP_OPTIONS, handleOptions);
   server.on("/reset-bms",       HTTP_GET,     handleResetBMS);

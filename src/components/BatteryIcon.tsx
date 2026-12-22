@@ -1,5 +1,7 @@
 import React, { useId } from 'react';
-import { MeshNodeInfo } from '../lib/esp32WifiService';
+import { MeshNodeInfo, getBatteryDisplayName, getBatterySubtitle } from '../lib/esp32WifiService';
+import { currentLimits } from '../lib/currentLimits';
+import { CurrentLimitBar } from './CurrentLimitBar';
 import { langManager, translations } from '../lib/i18n';
 
 interface BatteryIconProps {
@@ -7,6 +9,8 @@ interface BatteryIconProps {
   isSelected: boolean;
   onSelect: (node: MeshNodeInfo) => void;
   tempWarningThreshold?: number;
+  variant?: 'compact' | 'large';
+  subtitleOverride?: string;
 }
 
 export const BatteryIcon: React.FC<BatteryIconProps> = ({
@@ -14,9 +18,15 @@ export const BatteryIcon: React.FC<BatteryIconProps> = ({
   isSelected,
   onSelect,
   tempWarningThreshold = 45,
+  variant = 'compact',
+  subtitleOverride,
 }) => {
   const uid = useId().replace(/:/g, '');
+  const uk = langManager.lang === 'uk';
   const t = translations[langManager.lang].fleetHome.bank;
+  const displayName = getBatteryDisplayName(node.id, node.name, node.bmsName, uk);
+  const bmsSub = getBatterySubtitle(node.id, node.name, node.bmsName, uk);
+  const isLarge = variant === 'large';
 
   const isOnline = node.online;
   const maxNodeTemp =
@@ -66,15 +76,15 @@ export const BatteryIcon: React.FC<BatteryIconProps> = ({
     <button
       type="button"
       onClick={() => onSelect(node)}
-      aria-label={`${node.name || `#${node.id}`}: ${isOnline && !isNoBms ? `${socClamped}%` : statusLabel}, ${statusLabel}`}
-      className="group flex flex-col items-center justify-between p-1.5 sm:p-2.5 rounded-xl border transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+      aria-label={`${displayName}: ${isOnline && !isNoBms ? `${socClamped}%` : statusLabel}, ${subtitleOverride || statusLabel}`}
+      className={`group w-full flex ${isLarge ? 'flex-row items-center gap-4 p-4 text-left' : 'flex-col items-center justify-between p-1.5 sm:p-2.5 text-center'} rounded-xl border transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400`}
       style={{
         backgroundColor: isSelected ? 'rgba(34, 211, 238, 0.08)' : 'var(--bg-card-alt)',
         borderColor: isSelected ? 'var(--accent-cyan)' : 'var(--border-card)',
-        opacity: isOnline ? 1 : 0.72,
+        opacity: isOnline ? 1 : 0.78,
       }}
     >
-      <div className="w-8 h-12 sm:w-10 sm:h-14 flex items-center justify-center">
+      <div className={isLarge ? 'w-14 h-20 flex items-center justify-center shrink-0' : 'w-8 h-12 sm:w-10 sm:h-14 flex items-center justify-center'}>
         <svg
           viewBox="0 0 40 66"
           className="w-full h-full overflow-visible"
@@ -154,24 +164,27 @@ export const BatteryIcon: React.FC<BatteryIconProps> = ({
         </svg>
       </div>
 
-      {/* Labels below battery: %, #id, short status */}
-      <div className="w-full text-center mt-1 leading-tight">
+      {/* Labels below/beside battery: %, #id, name, optional bmsName, short status */}
+      <div className={`${isLarge ? 'flex-1 min-w-0 text-left' : 'w-full text-center mt-1'} leading-tight`}>
         <div
-          className="text-[11px] sm:text-xs font-bold tabular-nums"
+          className={`${isLarge ? 'text-2xl' : 'text-[11px] sm:text-xs'} font-bold tabular-nums`}
           style={{
             color: !isOnline ? 'var(--text-muted)' : hasWarning ? 'var(--accent-amber)' : 'var(--text-primary)',
           }}
         >
           {isOnline && !isNoBms ? `${socClamped}%` : '—'}
         </div>
-        <div className="flex items-center justify-center gap-1 text-[10px] font-semibold tabular-nums" style={{ color: 'var(--text-muted)' }}>
-          <span>
+        <div
+          className={`flex items-center ${isLarge ? 'justify-start mt-0.5 text-sm' : 'justify-center text-[10px]'} gap-1 font-semibold min-w-0`}
+          style={{ color: isLarge ? 'var(--text-primary)' : 'var(--text-muted)' }}
+        >
+          <span className="truncate">
             {t.nodeShort}
-            {node.id}
+            {node.id} · {displayName}
           </span>
           {(node.local || node.id === 1) && (
             <span
-              className="px-1 py-0.2 rounded text-[8px] font-bold uppercase tracking-tight leading-tight border"
+              className="px-1 py-0.2 rounded text-[8px] font-bold uppercase tracking-tight leading-tight border shrink-0"
               style={{
                 backgroundColor: 'rgba(34, 211, 238, 0.14)',
                 borderColor: 'rgba(34, 211, 238, 0.4)',
@@ -182,8 +195,16 @@ export const BatteryIcon: React.FC<BatteryIconProps> = ({
             </span>
           )}
         </div>
+        {bmsSub && (
+          <div
+            className={`${isLarge ? 'text-xs' : 'text-[9px]'} truncate opacity-75`}
+            style={{ color: 'var(--text-muted)' }}
+          >
+            {bmsSub}
+          </div>
+        )}
         <div
-          className="text-[9px] sm:text-[10px] font-medium truncate"
+          className={`${isLarge ? 'text-xs mt-1' : 'text-[9px] sm:text-[10px]'} font-medium truncate`}
           style={{
             color: !isOnline
               ? 'var(--text-muted)'
@@ -192,8 +213,20 @@ export const BatteryIcon: React.FC<BatteryIconProps> = ({
               : 'var(--accent-emerald)',
           }}
         >
-          {statusLabel}
+          {subtitleOverride || statusLabel}
         </div>
+        {isOnline && !isNoBms && (() => {
+          const eff = currentLimits.getEffectiveBatteryLimit(node.id, node.current || 0, node.limitA);
+          return (
+            <CurrentLimitBar
+              currentA={eff.absCurrentA}
+              limitA={eff.limitA}
+              source={eff.source}
+              compact={!isLarge}
+              className={isLarge ? 'mt-2.5' : 'mt-1.5'}
+            />
+          );
+        })()}
       </div>
     </button>
   );

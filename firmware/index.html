@@ -78,15 +78,29 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 
 .bank-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
 @media(min-width:640px){.bank-grid{gap:10px}}
+.bank-grid.bg-1{grid-template-columns:minmax(0,1fr)}
+.bank-grid.bg-row{display:flex;flex-wrap:wrap;gap:8px}
+.bank-grid.bg-row>.bat-btn,.bank-grid.bg-row>.bat-card{flex:1 1 0;min-width:92px}
 .bat-btn{background:var(--sur2);border:1px solid var(--brd);border-radius:12px;padding:7px 4px;display:flex;flex-direction:column;align-items:center;cursor:pointer;color:var(--txt);font-family:inherit;transition:border-color .15s,background-color .15s;min-width:0}
 .bat-btn:hover{border-color:var(--ac)}
 .bat-btn.on{border-color:var(--ac);background:rgba(34,211,238,.09)}
-.bat-btn.off{opacity:.72}
+.bat-btn.off{opacity:.78}
+.bat-card{background:var(--sur2);border:1px solid var(--brd);border-radius:12px;padding:7px 6px;display:flex;flex-direction:column;align-items:center;color:var(--txt);min-width:0;opacity:.85}
+.bat-card.on{border-color:var(--ac);background:rgba(34,211,238,.09)}
+.bat-card-main{background:none;border:none;padding:0;margin:0;color:inherit;font:inherit;display:flex;flex-direction:column;align-items:center;cursor:pointer;width:100%}
+.bat-btn.bg-lg,.bat-card.bg-lg{flex-direction:row;gap:14px;padding:12px 16px;align-items:center;justify-content:flex-start}
+.bat-btn.bg-lg .bat-svg,.bat-card.bg-lg .bat-svg{width:46px;height:68px;flex-shrink:0}
+.bat-btn.bg-lg .bat-info,.bat-card.bg-lg .bat-info{display:flex;flex-direction:column;align-items:flex-start;min-width:0;flex:1;text-align:left}
+.bat-info{display:flex;flex-direction:column;align-items:center;min-width:0;max-width:100%}
 .bat-svg{width:30px;height:46px}
 @media(min-width:640px){.bat-svg{width:36px;height:54px}}
 .bat-pct{font-size:11px;font-weight:700;margin-top:3px}
-.bat-id{font-size:10px;color:var(--mut);font-weight:600}
+.bat-id{font-size:10px;color:var(--mut);font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bat-bms-sub{font-size:9px;color:var(--mut);opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bat-st{font-size:9px;font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bat-forget{margin-top:5px;padding:2px 7px;font-size:9px;border-radius:6px;border:1px solid rgba(248,113,113,.45);background:rgba(248,113,113,.12);color:var(--err);cursor:pointer;font-family:inherit;font-weight:600}
+.bat-forget:hover{background:rgba(248,113,113,.22)}
+.bat-empty{grid-column:1/-1;width:100%;padding:18px 12px;text-align:center;color:var(--mut);font-size:12px;border:1px dashed var(--brd);border-radius:12px;background:var(--sur2)}
 
 @keyframes waveSlide{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}
 @keyframes dashFlow{0%{stroke-dashoffset:24}100%{stroke-dashoffset:0}}
@@ -211,6 +225,21 @@ nav::-webkit-scrollbar{display:none}
 .cell-mm{font-size:11px;color:var(--mut);display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px}
 .cell-mm b{color:var(--txt)}
 .bat-hub-tag{display:inline-block;font-size:8px;font-weight:800;text-transform:uppercase;letter-spacing:.3px;padding:1px 4px;border-radius:4px;background:rgba(34,211,238,.18);color:var(--ac);margin-left:3px;vertical-align:middle}
+.load-wrap{width:100%;margin-top:5px}
+.load-bar{height:5px;border-radius:999px;background:var(--brd);overflow:hidden;width:100%}
+.load-fill{height:100%;border-radius:999px;transition:width .3s,background-color .3s}
+.load-fill.lg{background:var(--ac2)}
+.load-fill.ly{background:var(--warn)}
+.load-fill.lr{background:var(--err)}
+.load-txt{font-size:9px;color:var(--mut);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bat-meta{font-size:9px;color:var(--mut);margin-top:2px;white-space:nowrap}
+.load-hero{margin-top:12px;padding:9px 11px;background:var(--sur2);border:1px solid var(--brd);border-radius:10px}
+.load-hero-top{display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:5px;gap:8px}
+.limit-row{margin-top:10px;padding:9px 11px;background:var(--sur2);border:1px solid var(--brd);border-radius:10px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.limit-row input{width:92px;background:var(--sur);border:1px solid var(--brd);color:var(--txt);font-family:inherit;font-size:12px;padding:6px 8px;border-radius:8px;outline:none}
+.limit-row input:focus{border-color:var(--ac)}
+.src-add-btn{background:transparent;border:1px dashed var(--ac);color:var(--ac);padding:7px 11px;border-radius:10px;font-size:11px;font-weight:600;cursor:pointer}
+.src-add-btn:hover{background:rgba(34,211,238,.10)}
 /*/ROLE:hub,node*/
 </style>
 </head>
@@ -294,6 +323,10 @@ function gNav(id, el) {
         <span id="espnowCh" class="num">ch6</span>
         <span>·</span>
         <span id="espnowSub">--</span>
+      </button>
+      <button type="button" class="chip chip-btn" id="esp32CntChip" onclick="gNav('espnow',document.getElementById('tab-espnow'))" title="{{Реєстр ESP32||ESP32 Registry}}">
+        <span>ESP32:</span>
+        <b id="esp32DashCnt" class="num">0</b>
       </button>
       <span class="chip" id="mqttChip">MQTT --</span>
       <button type="button" class="icon-btn" id="themeBtn" onclick="toggleHubTheme()" title="{{Змінити тему||Toggle theme}}" aria-label="{{Змінити тему||Toggle theme}}">☀</button>
@@ -379,6 +412,13 @@ function gNav(id, el) {
           <span id="efDirLbl" style="font-weight:700">{{Очікування...||Waiting...}}</span>
           <span id="efEtaLbl" class="num" style="color:var(--mut)">--</span>
         </div>
+        <div id="hubTotalLoadWrap" style="display:none;margin-top:8px">
+          <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:4px;gap:6px">
+            <span id="hubTotalLoadTxt" class="num" style="font-weight:600">--</span>
+            <span id="hubTotalLoadPct" class="num" style="color:var(--mut)">--</span>
+          </div>
+          <div class="load-bar"><div class="load-fill lg" id="hubTotalLoadBar" style="width:0%"></div></div>
+        </div>
       </div>
 
       <div class="mgrid3">
@@ -402,7 +442,7 @@ function gNav(id, el) {
       <div class="box" id="nodeBar">
         <div class="stitle">
           <span>{{Батарейний банк||Battery Bank}}</span>
-          <span class="ssub"><b id="hubOnlineCnt" style="color:var(--ac2)">0</b>/10 {{онлайн||online}} · Ch <b id="hubChLbl" style="color:var(--ac)">6</b> · <b id="hubTotCap" style="color:var(--ac2)">0 / 0 {{Аг||Ah}}</b></span>
+          <span class="ssub"><span id="hubBankCountLbl">0 {{батарей||batteries}} · <b id="hubOnlineCnt" style="color:var(--ac2)">0</b> {{онлайн||online}}</span> · Ch <b id="hubChLbl" style="color:var(--ac)">6</b> · <b id="hubTotCap" style="color:var(--ac2)">0 / 0 {{Аг||Ah}}</b></span>
         </div>
         <div class="bank-grid" id="nodeGrid"></div>
       </div>
@@ -492,7 +532,10 @@ function gNav(id, el) {
 
   <div class="box" style="margin-bottom:14px">
     <div class="stitle">
-      <span>{{Батарея||Battery}}: <b id="bmsName" style="color:var(--ac)">--</b></span>
+      <div style="min-width:0">
+        <span>{{Батарея||Battery}}: <b id="bmsName" style="color:var(--ac)">--</b></span>
+        <div id="bmsSubLine" style="font-size:10px;color:var(--mut);margin-top:2px;display:none"></div>
+      </div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
         <!--ROLE:hub-->
         <a id="nodeWebLink" href="#" target="_blank" rel="noopener noreferrer" class="chip" style="display:none;text-decoration:none;color:var(--ac);border-color:rgba(34,211,238,.45)">↗ {{Веб нода||Node Web}}</a>
@@ -500,6 +543,10 @@ function gNav(id, el) {
         <span id="balInd" style="font-size:10px;color:var(--warn);display:none">⚡ {{Балансування||Balancing}}</span>
         <span class="chip" id="cellChip">-- {{клітин||cells}}</span>
       </div>
+    </div>
+    <div id="bmsDevNameRow" style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--mut);padding:5px 9px;margin-bottom:10px;background:var(--sur2);border:1px solid var(--brd);border-radius:8px">
+      <span>{{Ім'я BMS||BMS name}}</span>
+      <b id="bmsDevNameVal" style="color:var(--txt);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:68%">—</b>
     </div>
 
     <div id="nodeNoBmsAlert" style="display:none;margin-bottom:10px;padding:7px 10px;border-radius:8px;border:1px solid rgba(251,191,36,.45);background:rgba(251,191,36,.10);color:var(--warn);font-size:11px;font-weight:600">{{⚠ BMS не підключено по Bluetooth||⚠ BMS not connected over Bluetooth}}</div>
@@ -543,6 +590,26 @@ function gNav(id, el) {
           <div class="mtile-val num" id="bMaxT">-- °C</div>
         </div>
       </div>
+    </div>
+
+    <div class="load-hero" id="batLoadWrap" style="display:none">
+      <div class="load-hero-top">
+        <span id="batLoadTxt" class="num" style="font-weight:600">--</span>
+        <span id="batLoadPct" class="num" style="color:var(--mut)">--</span>
+      </div>
+      <div class="load-bar" style="height:7px"><div class="load-fill lg" id="batLoadBar" style="width:0%"></div></div>
+    </div>
+
+    <div class="limit-row" id="batLimitWrap">
+      <div style="min-width:0">
+        <div style="font-size:11px;font-weight:700;color:var(--txt)">{{Автомат, А||Breaker, A}}</div>
+        <div id="batLimitHint" style="font-size:10px;color:var(--mut)">{{0 — ліміт не задано||0 = limit not set}}</div>
+      </div>
+      <div id="batLimitCtrl" style="display:flex;gap:6px;align-items:center">
+        <input id="batLimitInput" type="number" min="0" max="2000" placeholder="0">
+        <button type="button" class="bac2" id="batLimitSaveBtn" onclick="saveCurrentBatteryLimit()">💾 {{Зберегти||Save}}</button>
+      </div>
+      <div id="batLimitReadOnly" style="display:none;font-size:12px;font-weight:700;color:var(--ac)" class="num">--</div>
     </div>
   </div>
 
@@ -649,10 +716,11 @@ function gNav(id, el) {
     <div class="src-sw show" id="nodeSlotBarBle" role="tablist" aria-label="{{Слот BMS||BMS slot}}" style="margin-bottom:10px"></div>
 
     <div class="field" style="margin-bottom:10px">
-      <label>{{ESP-NOW Node ID для вибраного слота (0 — вимк, 2–10 — активно; 1 зарезервовано)||ESP-NOW Node ID for selected slot (0 = off, 2–10 = active; 1 reserved)}}</label>
+      <label>{{ESP-NOW Node ID та власна назва для слота (0 — вимк, 2–10 — активно; 1 зарезервовано)||ESP-NOW Node ID and custom name for slot (0 = off, 2–10 = active; 1 reserved)}}</label>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <input id="bSlotNodeId" type="number" min="0" max="10" placeholder="0" style="width:96px">
-        <button type="button" class="bac2" id="bSlotSaveBtn" onclick="saveNodeSlotMeta()">💾 {{Зберегти Node ID||Save Node ID}}</button>
+        <input id="bSlotNodeId" type="number" min="0" max="10" placeholder="0" style="width:82px">
+        <input id="bSlotCustomName" type="text" maxlength="23" placeholder="{{Власна назва (необов'язково)||Custom name (optional)}}" style="flex:1;min-width:140px">
+        <button type="button" class="bac2" id="bSlotSaveBtn" onclick="saveNodeSlotMeta()">💾 {{Зберегти||Save}}</button>
         <button type="button" class="ber" id="bSlotResetBtn" onclick="bleResetSlot()">🗑 {{Очистити слот||Clear slot}}</button>
       </div>
       <div id="bSlotErr" style="display:none;color:var(--err);font-size:11px;margin-top:4px;font-weight:600"></div>
@@ -763,7 +831,25 @@ function gNav(id, el) {
       <!--/ROLE:hub,repeater-->
     </div>
     <div class="hint">{{Для надійного зв'язку усі пристрої ESP-NOW (Хаб, Вузли, Репітери) мають працювати на одному радіоканалі (1–13).||All ESP-NOW devices (Hub, Nodes, Repeaters) must share the same radio channel (1–13).}}</div>
+    <!--ROLE:node,repeater-->
+    <div id="espnowHubRow" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--brd);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px">
+      <span id="espnowHubStatus" style="color:var(--mut)">{{Хаб: перевірка зв'язку...||Hub: checking link...}}</span>
+      <a id="espnowHubLink" href="#" target="_blank" rel="noopener noreferrer" class="chip" style="display:none;text-decoration:none;color:var(--ac);border-color:rgba(34,211,238,.45)">↗ {{Відкрити хаб||Open Hub}}</a>
+    </div>
+    <!--/ROLE:node,repeater-->
   </div>
+
+  <!--ROLE:hub-->
+  <div class="sg" id="hubDevicesCard">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--brd);flex-wrap:wrap">
+      <h3 style="margin:0;padding:0;border:none" id="hubDevicesTitle">{{ESP32 у мережі: 0||ESP32 on network: 0}}</h3>
+      <button type="button" onclick="loadHubDevices()" style="padding:4px 9px;font-size:11px">⟳</button>
+    </div>
+    <div id="hubDevicesBody" style="display:flex;flex-direction:column;gap:8px">
+      <div style="font-size:11px;color:var(--mut);text-align:center;padding:12px">{{Завантаження списку ESP32...||Loading ESP32 list...}}</div>
+    </div>
+  </div>
+  <!--/ROLE:hub-->
 
   <div class="sg">
     <h3>🔀 {{Параметри ролі та ESP-NOW Mesh||Role Info &amp; ESP-NOW Mesh}}</h3>
@@ -814,6 +900,17 @@ function gNav(id, el) {
   </div>
 <!--/ROLE:repeater-->
 <!--ROLE:hub-->
+  <div class="sg" id="hubBreakerCard">
+    <h3>⚡ {{Загальний автомат хаба||Hub Main Breaker}}</h3>
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+      <div class="field" style="margin-bottom:0;flex:1;min-width:140px">
+        <label>{{Загальний автомат, А (0 — не задано)||Main breaker, A (0 = not set)}}</label>
+        <input id="hubBreakerInput" type="number" min="0" max="5000" placeholder="0">
+      </div>
+      <button type="button" class="bac2" style="align-self:flex-end" onclick="saveHubBreaker()">💾 {{Зберегти||Save}}</button>
+    </div>
+    <div class="hint">{{Використовується для індикації та попереджень сумарного струму всіх онлайн-батарей.||Used for total current load bar and overload warnings across all online batteries.}}</div>
+  </div>
   <div class="sg" id="wifiStaCard">
     <h3>📶 {{Wi-Fi STA — підключення ESP32 до мережі||Wi-Fi STA — Connect ESP32 to Router}}</h3>
     <div class="hint" style="margin-bottom:10px">
@@ -1386,6 +1483,22 @@ function escHtml(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function validIpv4(ip) {
+  if (typeof ip !== 'string') return '';
+  const s = ip.trim();
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(s) || s === '0.0.0.0') return '';
+  return s.split('.').every(p => Number(p) >= 0 && Number(p) <= 255) ? s : '';
+}
+
+function fmtAgo(sec) {
+  const s = Number(sec);
+  if (!Number.isFinite(s) || s < 0 || s >= 999999) return '—';
+  if (s < 60) return Math.round(s) + ' {{с тому||s ago}}';
+  if (s < 3600) return Math.floor(s / 60) + ' {{хв тому||m ago}}';
+  if (s < 86400) return Math.floor(s / 3600) + ' {{год тому||h ago}}';
+  return Math.floor(s / 86400) + ' {{д тому||d ago}}';
+}
+
 function toggleHubTheme() {
   const cur = document.documentElement.getAttribute('data-theme');
   const next = cur === 'light' ? 'dark' : 'light';
@@ -1458,12 +1571,13 @@ function loadBoardInfo() {
       boardInfo = Object.assign(boardInfo, info || {});
       currentRole = Number(boardInfo.role || 1);
       applyRoleLabels();
+      const apSsid = boardInfo.apSsid || boardInfo.apName;
       const apBadge = document.getElementById('apSsidBadge');
-      if (apBadge && boardInfo.apName) apBadge.textContent = boardInfo.apName;
+      if (apBadge && apSsid) apBadge.textContent = apSsid;
       const repSsid = document.getElementById('repApSsid');
-      if (repSsid && boardInfo.apName) repSsid.textContent = boardInfo.apName;
+      if (repSsid && apSsid) repSsid.textContent = apSsid;
       const repInfoSsid = document.getElementById('repInfoSsid');
-      if (repInfoSsid && boardInfo.apName) repInfoSsid.textContent = 'AP: ' + boardInfo.apName;
+      if (repInfoSsid && apSsid) repInfoSsid.textContent = 'AP: ' + apSsid;
       const cv = document.getElementById('cloudVerBadge');
       if (cv) cv.textContent = 'FW: v' + (boardInfo.version || 'dev');
       const cb = document.getElementById('cloudBoardBadge');
@@ -1594,8 +1708,9 @@ function updateEspnowHeaderUI(d) {
 
   if (currentRole === 3) {
     const cnt = Number(d.onlineCount ?? 0);
+    const kCnt = d.knownCount !== undefined ? Number(d.knownCount) : (cachedNodes.filter(isNodeKnown).length || cnt);
     dotCls = !init ? 'off' : (cnt > 0 ? 'ok' : 'wn');
-    subTxt = '{{пристроїв підключено||devices connected}} ' + cnt + '/10';
+    subTxt = '{{пристроїв підключено||devices connected}} ' + cnt + '/' + kCnt;
   } else if (currentRole === 1) {
     const lnk = !!d.hubLinked;
     dotCls = !init ? 'off' : (lnk ? 'ok' : 'wn');
@@ -1716,8 +1831,33 @@ function loadEspnowDiscovery() {
           gBox.innerHTML = '';
         }
       }
+
+      /*ROLE:node,repeater*/
+      const hubStatEl = document.getElementById('espnowHubStatus');
+      const hubLnkEl = document.getElementById('espnowHubLink');
+      if (hubStatEl) {
+        const lnk = !!d.hubLinked;
+        const agoTxt = fmtAgo(d.hubLastSeenSec);
+        hubStatEl.innerHTML = (lnk ? '<b style="color:var(--ac2)">{{Хаб: підключено||Hub: connected}}</b>' : '<b style="color:var(--warn)">{{Хаб: немає зв\'язку||Hub: offline}}</b>') +
+          (agoTxt !== '—' ? (' · {{останній кадр||last frame}} <span class="num">' + agoTxt + '</span>') : '');
+      }
+      if (hubLnkEl) {
+        const hip = validIpv4(d.hubIp);
+        if (hip) {
+          hubLnkEl.href = 'http://' + hip;
+          hubLnkEl.textContent = '↗ {{Відкрити хаб||Open Hub}} (' + hip + ')';
+          hubLnkEl.style.display = '';
+        } else {
+          hubLnkEl.removeAttribute('href');
+          hubLnkEl.style.display = 'none';
+        }
+      }
+      /*/ROLE:node,repeater*/
     })
     .catch(() => {});
+  /*ROLE:hub*/
+  loadHubDevices();
+  /*/ROLE:hub*/
 }
 
 function loadCloudConfig() {
@@ -2018,12 +2158,88 @@ function otaUpload() {
 let cachedHistory = [];
 let dismissedOtaSig = '';
 let idConflictsList = [];
+let devPollTick = 0;
 
-function validIpv4(ip) {
-  if (typeof ip !== 'string') return '';
-  const s = ip.trim();
-  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(s) || s === '0.0.0.0') return '';
-  return s.split('.').every(p => Number(p) >= 0 && Number(p) <= 255) ? s : '';
+function loadHubDevices() {
+  fetch('/api/devices')
+    .then(r => r.json())
+    .then(d => {
+      const list = Array.isArray(d.devices) ? d.devices : [];
+      const tot = Number(d.total ?? list.length);
+      const onl = Number(d.online ?? list.filter(x => x.online).length);
+      const by = d.byRole || {};
+      const cntEl = document.getElementById('esp32DashCnt');
+      if (cntEl) cntEl.textContent = String(tot);
+      const ttlEl = document.getElementById('hubDevicesTitle');
+      if (ttlEl) {
+        ttlEl.textContent = '{{ESP32 у мережі||ESP32 network}}: ' + tot + ' · {{онлайн||online}} ' + onl +
+          ' ({{хаб||hub}} ' + Number(by.hub || 0) + ', {{вузлів||nodes}} ' + Number(by.node || 0) + ', {{репітерів||repeaters}} ' + Number(by.repeater || 0) + ')';
+      }
+      const body = document.getElementById('hubDevicesBody');
+      if (!body) return;
+      if (!list.length) {
+        body.innerHTML = '<div style="font-size:11px;color:var(--mut);text-align:center;padding:12px">{{Ще немає виявлених ESP32||No ESP32 devices discovered yet}}</div>';
+        return;
+      }
+      body.innerHTML = list.map(dev => {
+        const r = Number(dev.role || 1);
+        const ico = r === 3 ? '⚡' : (r === 2 ? '📡' : '🔋');
+        const rLbl = r === 3 ? '{{Хаб||Hub}}' : (r === 2 ? '{{Репітер||Repeater}}' : '{{Вузол||Node}}');
+        const bCnt = Number(dev.bmsCount ?? 0);
+        const batTxt = r === 2
+          ? '{{ретранслятор||repeater}}'
+          : (bCnt > 0 ? ('{{батарей||batteries}}: ' + bCnt) : '{{без батарей||no batteries}}');
+        const ip = validIpv4(dev.ip);
+        const on = !!dev.online;
+        const ver = dev.fwVersion ? ('v' + escHtml(dev.fwVersion)) : '—';
+        const stBadge = on
+          ? '<span class="chip ok">{{онлайн||online}}</span>'
+          : ('<span class="chip">{{офлайн||offline}} · ' + fmtAgo(dev.lastSeenSec) + '</span>');
+        const openHtml = ip
+          ? `<a href="http://${ip}" target="_blank" rel="noopener noreferrer" class="chip" style="text-decoration:none;color:var(--ac);border-color:rgba(34,211,238,.45)">↗ {{Відкрити||Open}} (${ip})</a>`
+          : (dev.apSsid ? `<div style="font-size:10px;color:var(--mut);margin-top:4px">{{Підключіться до його Wi-Fi||Connect to its Wi-Fi}} <code>${escHtml(dev.apSsid)}</code> ({{пароль||password}} <code>12345678</code>) {{і відкрийте||and open}} <code>192.168.4.1</code></div>` : '');
+        const forgetHtml = (!on && !dev.self && dev.mac)
+          ? `<button type="button" class="ber" style="padding:4px 8px;font-size:10px" onclick="forgetHubDevice('${escHtml(dev.mac)}')">{{Забути||Forget}}</button>`
+          : '';
+        return `<div style="background:var(--sur2);border:1px solid var(--brd);border-radius:10px;padding:10px 12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
+          <div style="min-width:0;flex:1">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;font-weight:700">
+              <span>${ico}</span>
+              <span>${escHtml(dev.name || rLbl)}</span>
+              <span class="chip" style="font-size:9px;padding:1px 6px">${rLbl}${dev.self ? ' ({{цей пристрій||this}})' : ''}</span>
+              ${stBadge}
+            </div>
+            <div class="num" style="font-size:10px;color:var(--mut);margin-top:3px">
+              ${ver} · ${batTxt} · MAC <code>${escHtml(dev.mac || '—')}</code>${ip ? (' · IP <code>' + ip + '</code>') : ''}
+            </div>
+            ${(!ip && openHtml) ? openHtml : ''}
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            ${ip ? openHtml : ''}
+            ${forgetHtml}
+          </div>
+        </div>`;
+      }).join('');
+    })
+    .catch(() => {});
+}
+
+function forgetHubDevice(mac) {
+  const m = String(mac || '').trim();
+  if (!m) return;
+  if (!confirm('{{Забути пристрій||Forget device}} ' + m + '?')) return;
+  fetch('/api/devices/forget', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mac: m })
+  })
+    .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+    .then(({ ok, d }) => {
+      if (!ok) { toast(d.error || '{{Помилка видалення||Failed to forget}}', 'er'); return; }
+      toast('✓ {{Пристрій видалено||Device forgotten}}', 'ok');
+      loadHubDevices();
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
 
 function updateNodeWebLink(ip) {
@@ -2108,14 +2324,75 @@ function renderOtaBanner(d) {
   bar.style.width = Math.max(4, pct) + '%'; bar.style.background = col;
 }
 
+function isDefaultBatName(name) {
+  const s = String(name || '').trim();
+  if (!s) return true;
+  if (/^JBD-BMS$/i.test(s)) return true;
+  return /^(Node|Battery|Slot|\u0411\u0430\u0442\u0430\u0440\u0435\u044f|\u0410\u043a\u0443\u043c\u0443\u043b\u044f\u0442\u043e\u0440)[\s\-_]*\d+$/i.test(s);
+}
+
+function isNodeKnown(n) {
+  if (!n) return false;
+  if (typeof n.known === 'boolean') return n.known;
+  if (n.online) return true;
+  if (typeof n.lastSeenSec === 'number' && n.lastSeenSec < 999999) return true;
+  if (!isDefaultBatName(n.name)) return true;
+  return false;
+}
+
+function fmtBatName(id, userName, bmsName) {
+  const u = String(userName || '').trim();
+  if (u && !isDefaultBatName(u)) return u;
+  const b = String(bmsName || '').trim();
+  if (b) return b;
+  return '{{Батарея||Battery}} ' + (id || 1);
+}
+
+function fmtBatSubtitle(id, userName, bmsName) {
+  const b = String(bmsName || '').trim();
+  if (!b) return '';
+  const shown = fmtBatName(id, userName, bmsName);
+  return b === shown ? '' : b;
+}
+
+function fmtBatCountLabel(total, online) {
+  const n = Math.max(0, Number(total) || 0);
+  const m = Math.max(0, Number(online) || 0);
+  const mod10 = n % 10, mod100 = n % 100;
+  let w = '{{батарей||batteries}}';
+  if (mod10 === 1 && mod100 !== 11) w = '{{батарея||battery}}';
+  else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) w = '{{батареї||batteries}}';
+  return n + ' ' + w + ' · ' + m + ' {{онлайн||online}}';
+}
+
+function forgetHubNode(id) {
+  const nid = Number(id);
+  if (!nid || nid < 2 || nid > 10) return;
+  if (!confirm('{{Забути батарею #||Forget battery #}}' + nid + '? {{Вона зникне зі списку до наступного підключення.||It will be removed until it connects again.}}')) return;
+  fetch('/api/nodes/forget', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: nid })
+  })
+    .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+    .then(({ ok, d }) => {
+      if (!ok) { toast(d.error || '{{Помилка видалення||Failed to forget}}', 'er'); return; }
+      toast('✓ {{Батарею #||Battery #}}' + nid + ' {{видалено||forgotten}}', 'ok');
+      if (Number(selectedNode) === nid) selectedNode = 1;
+      loadNodes();
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+
 function renderBatterySourceSwitcher(nodes) {
   const bar = document.getElementById('batSourceBar');
   const sel = document.getElementById('eepromNodeSel');
   if (!bar) return;
-  const sources = nodes.filter(n => n.local || Number(n.id) === 1 || n.online);
+  const sources = (nodes || []).filter(isNodeKnown);
   if (sel) {
     sel.innerHTML = sources.map(n => {
-      const lbl = (n.local || Number(n.id) === 1) ? '{{Локальна (#1 Хаб)||Local (#1 Hub)}}' : ('#' + n.id + ' ' + escHtml(n.name || 'Node'));
+      const disp = fmtBatName(n.id, n.name, n.bmsName);
+      const lbl = (n.local || Number(n.id) === 1) ? ('#1 · ' + escHtml(disp) + ' ({{Хаб||Hub}})') : ('#' + n.id + ' · ' + escHtml(disp));
       return `<option value="${n.id}"${Number(n.id)===Number(selectedNode)?' selected':''}>${lbl}</option>`;
     }).join('');
   }
@@ -2130,7 +2407,8 @@ function renderBatterySourceSwitcher(nodes) {
   bar.className = 'src-sw show';
   bar.innerHTML = sources.map(n => {
     const isLoc = n.local || Number(n.id) === 1;
-    const lbl = isLoc ? '{{Локальна (#1 Хаб)||Local (#1 Hub)}}' : ('#' + n.id + (n.name ? ' · ' + escHtml(n.name) : ''));
+    const disp = fmtBatName(n.id, n.name, n.bmsName);
+    const lbl = isLoc ? ('#1 · ' + escHtml(disp) + ' ({{Хаб||Hub}})') : ('#' + n.id + ' · ' + escHtml(disp));
     const act = Number(n.id) === Number(selectedNode) ? ' on' : '';
     return `<button type="button" class="src-btn${act}" onclick="selectNode(${n.id})">${lbl}</button>`;
   }).join('');
@@ -2486,18 +2764,95 @@ function validateNodeSlotId(slotIdx, nid) {
   return '';
 }
 
+function loadClsByPct(pct, loadState) {
+  if (Number(loadState) >= 2) return 'lr';
+  if (Number(loadState) === 1) return 'ly';
+  if (pct > 95) return 'lr';
+  if (pct > 80) return 'ly';
+  return 'lg';
+}
+
+function fmtLoadTxt(absCurr, limitA) {
+  const cStr = Math.abs(Number(absCurr) || 0).toFixed(Math.abs(Number(absCurr) || 0) >= 10 ? 0 : 1);
+  return cStr + ' {{А з||A of}} ' + Math.round(Number(limitA) || 0) + ' {{А||A}}';
+}
+
+function saveCurrentBatteryLimit() {
+  const inp = document.getElementById('batLimitInput');
+  const val = Math.max(0, Math.min(2000, Math.round(Number(inp ? inp.value : 0) || 0)));
+  const body = (currentRole === 1) ? { slot: selectedNodeSlot, limitA: val } : { id: 1, limitA: val };
+  fetch('/api/bms/limit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  })
+    .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+    .then(({ ok, d }) => {
+      if (!ok) { toast(d.error || d.message || '{{Помилка збереження||Save failed}}', 'er'); return; }
+      toast('✓ {{Автомат збережено||Breaker limit saved}}: ' + (d.limitA ? d.limitA + ' {{А||A}}' : '{{не задано||not set}}'), 'ok');
+      pollData();
+      loadNodes();
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+
+/*ROLE:hub*/
+function saveHubBreaker() {
+  const inp = document.getElementById('hubBreakerInput');
+  const val = Math.max(0, Math.min(5000, Math.round(Number(inp ? inp.value : 0) || 0)));
+  fetch('/api/hub/breaker', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ breakerTotalA: val })
+  })
+    .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+    .then(({ ok, d }) => {
+      if (!ok) { toast(d.error || d.message || '{{Помилка збереження||Save failed}}', 'er'); return; }
+      toast('✓ {{Загальний автомат||Main breaker}}: ' + (d.breakerTotalA ? d.breakerTotalA + ' {{А||A}}' : '{{не задано||not set}}'), 'ok');
+      loadNodes();
+      pollData();
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+/*/ROLE:hub*/
+
+function isNodeSlotOccupied(s) {
+  return !!(s && (s.connected || (s.mac && s.mac.length > 0) || Number(s.virtualNodeId) >= 2));
+}
+
+function jumpToAddBatterySlot() {
+  const free = nodeSlotsState.find(s => !isNodeSlotOccupied(s));
+  const targetSlot = free ? Number(free.slot) : 0;
+  gNav('bms', document.getElementById('tab-bms'));
+  selectNodeSlot(targetSlot);
+}
+
 function renderNodeSlotBars() {
-  const html = nodeSlotsState.map(s => {
+  const bleHtml = nodeSlotsState.map(s => {
     const act = Number(s.slot) === Number(selectedNodeSlot) ? ' on' : '';
     const dotCls = s.connected ? 'ok' : (s.mac ? 'wn' : '');
     const nidTxt = Number(s.virtualNodeId) >= 2 ? ('N' + s.virtualNodeId) : '{{вимк||off}}';
     const socTxt = s.connected ? (' · ' + Math.round(s.soc || 0) + '%') : '';
     return `<button type="button" class="src-btn${act}" onclick="selectNodeSlot(${s.slot})"><span class="dot ${dotCls}" style="width:6px;height:6px;display:inline-block;margin-right:5px;vertical-align:middle"></span>S${Number(s.slot)+1} (${nidTxt})${socTxt}</button>`;
   }).join('');
-  ['nodeSlotBarBat', 'nodeSlotBarBle'].forEach(id => {
-    const bar = document.getElementById(id);
-    if (bar) bar.innerHTML = html;
-  });
+  const bleBar = document.getElementById('nodeSlotBarBle');
+  if (bleBar) bleBar.innerHTML = bleHtml;
+
+  const batBar = document.getElementById('nodeSlotBarBat');
+  if (batBar) {
+    const occ = nodeSlotsState.filter(isNodeSlotOccupied);
+    let batHtml = occ.map(s => {
+      const act = Number(s.slot) === Number(selectedNodeSlot) ? ' on' : '';
+      const dotCls = s.connected ? 'ok' : 'wn';
+      const disp = fmtBatName(Number(s.virtualNodeId) >= 2 ? s.virtualNodeId : (Number(s.slot) + 1), s.name, s.bmsName);
+      const socTxt = s.connected ? (' · ' + Math.round(s.soc || 0) + '%') : '';
+      return `<button type="button" class="src-btn${act}" onclick="selectNodeSlot(${s.slot})"><span class="dot ${dotCls}" style="width:6px;height:6px;display:inline-block;margin-right:5px;vertical-align:middle"></span>${escHtml(disp)}${socTxt}</button>`;
+    }).join('');
+    if (occ.length < 3) {
+      batHtml += `<button type="button" class="src-add-btn" onclick="jumpToAddBatterySlot()">+ {{Додати батарею||Add battery}}</button>`;
+    }
+    batBar.innerHTML = batHtml || `<button type="button" class="src-add-btn" onclick="jumpToAddBatterySlot()">+ {{Додати батарею||Add battery}}</button>`;
+  }
 }
 
 function selectNodeSlot(slotIdx) {
@@ -2508,12 +2863,14 @@ function selectNodeSlot(slotIdx) {
   savedBmsName = s.name || '';
   const nidInp = document.getElementById('bSlotNodeId');
   if (nidInp) nidInp.value = String(Number(s.virtualNodeId) || 0);
+  const nameInp = document.getElementById('bSlotCustomName');
+  if (nameInp) nameInp.value = s.name || '';
   const manEl = document.getElementById('bManualMac');
   if (manEl) manEl.value = savedBmsMac;
   const macEl = document.getElementById('bSavedMac');
   if (macEl) macEl.textContent = savedBmsMac || '—';
   const nameEl = document.getElementById('bDevName');
-  if (nameEl) nameEl.textContent = savedBmsName || '—';
+  if (nameEl) nameEl.textContent = s.bmsName || savedBmsName || '—';
   renderNodeSlotBars();
   if (lastBleDevices.length) renderBleList(lastBleDevices);
   pollData();
@@ -2525,11 +2882,13 @@ function saveNodeSlotMeta() {
   const nid = Number.isFinite(raw) ? Math.trunc(raw) : -1;
   const err = validateNodeSlotId(selectedNodeSlot, nid);
   if (err) { setSlotErr(err); toast(err, 'er'); return; }
+  const nameInp = document.getElementById('bSlotCustomName');
+  const customName = nameInp ? nameInp.value.trim().slice(0, 23) : '';
   setSlotErr('');
   fetch('/api/bms/slot', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ slot: selectedNodeSlot, virtualNodeId: nid })
+    body: JSON.stringify({ slot: selectedNodeSlot, virtualNodeId: nid, name: customName })
   })
     .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
     .then(({ ok, d }) => {
@@ -2539,9 +2898,12 @@ function saveNodeSlotMeta() {
         toast(msg, 'er');
         return;
       }
-      if (nodeSlotsState[selectedNodeSlot]) nodeSlotsState[selectedNodeSlot].virtualNodeId = d.virtualNodeId ?? nid;
+      if (nodeSlotsState[selectedNodeSlot]) {
+        nodeSlotsState[selectedNodeSlot].virtualNodeId = d.virtualNodeId ?? nid;
+        nodeSlotsState[selectedNodeSlot].name = customName;
+      }
       renderNodeSlotBars();
-      toast('✓ S' + (selectedNodeSlot + 1) + ' Node ID → ' + (nid || '{{вимк||off}}'), 'ok');
+      toast('✓ S' + (selectedNodeSlot + 1) + ' → ' + (nid || '{{вимк||off}}') + (customName ? (' · ' + customName) : ''), 'ok');
       pollData();
     })
     .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
@@ -2558,6 +2920,8 @@ function bleResetSlot() {
       if (manEl) manEl.value = '';
       const nidInp = document.getElementById('bSlotNodeId');
       if (nidInp) nidInp.value = '0';
+      const nameInp = document.getElementById('bSlotCustomName');
+      if (nameInp) nameInp.value = '';
       pollData();
     })
     .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
@@ -2920,13 +3284,17 @@ function renderBmsStatus(d) {
     if (nidInp && document.activeElement !== nidInp && d.virtualNodeId !== undefined) {
       nidInp.value = String(Number(d.virtualNodeId) || 0);
     }
+    const nameInp = document.getElementById('bSlotCustomName');
+    if (nameInp && document.activeElement !== nameInp && d.slots[selectedNodeSlot]) {
+      nameInp.value = d.slots[selectedNodeSlot].name || '';
+    }
   }
   savedBmsMac = d.bmsMac || '';
-  savedBmsName = d.bmsInfo || d.bmsSavedName || '';
+  savedBmsName = d.bmsName || d.bmsInfo || d.bmsSavedName || '';
   /*/ROLE:node*/
   /*ROLE:hub*/
   if (d.bmsMac) savedBmsMac = d.bmsMac;
-  if (d.bmsInfo || d.bmsSavedName) savedBmsName = d.bmsInfo || d.bmsSavedName;
+  if (d.bmsName || d.bmsInfo || d.bmsSavedName) savedBmsName = d.bmsName || d.bmsInfo || d.bmsSavedName;
   /*/ROLE:hub*/
 
   const bmsDotEl = document.getElementById('bmsDot');
@@ -2934,10 +3302,12 @@ function renderBmsStatus(d) {
   const bmsChipEl = document.getElementById('bmsChip');
   if (bmsChipEl) {
     bmsChipEl.className = 'chip' + (ok?' ok':' er');
-    bmsChipEl.textContent = ok ? ('BMS ' + d.bmsInfo) : 'BMS --';
+    bmsChipEl.textContent = ok ? ('BMS ' + (d.bmsName || d.bmsInfo || 'OK')) : 'BMS --';
   }
   const bmsNameEl = document.getElementById('bmsName');
-  if (bmsNameEl) bmsNameEl.textContent = d.bmsInfo || '--';
+  if (bmsNameEl) bmsNameEl.textContent = d.bmsName || d.bmsInfo || '--';
+  const bmsDevNameVal = document.getElementById('bmsDevNameVal');
+  if (bmsDevNameVal) bmsDevNameVal.textContent = d.bmsName || d.bmsInfo || '—';
 
   const bDot = document.getElementById('bDot');
   const bTxt = document.getElementById('bTxt');
@@ -2951,7 +3321,7 @@ function renderBmsStatus(d) {
   if (bDot) bDot.className = 'dot' + (ok ? ' ok' : '');
   if (bChip) bChip.className = 'chip' + (ok ? ' ok' : (hasBle ? ' er' : ' wn'));
   if (bTxt) bTxt.textContent = ok ? '{{підключено||connected}}' : '{{відключено||disconnected}}';
-  if (bDev) bDev.textContent = d.bmsInfo || d.bmsSavedName || savedBmsName || '—';
+  if (bDev) bDev.textContent = d.bmsName || d.bmsInfo || d.bmsSavedName || savedBmsName || '—';
   if (bMac) bMac.textContent = d.bmsMac || savedBmsMac || '—';
   if (bAp && d.autoPolling !== undefined) bAp.checked = !!d.autoPolling;
   if (bMan && !bMan.value && (d.bmsMac || savedBmsMac) && document.activeElement !== bMan) {
@@ -2989,10 +3359,56 @@ function render(d) {
   const mxT = temps.length ? Math.max(...temps) : null;
   const bMt = document.getElementById('bMaxT'); if (bMt) bMt.textContent = mxT !== null ? mxT.toFixed(1) + ' °C' : '—';
 
+  const curId = Number(d.nodeId || selectedNode || 1);
+  const rawBmsName = d.bmsName || d.bmsInfo || '';
+  const dispName = fmtBatName(curId, d.nodeName, rawBmsName);
+  const subBms = fmtBatSubtitle(curId, d.nodeName, rawBmsName);
   const bn = document.getElementById('bmsName');
-  if (bn) bn.textContent = d.nodeName || (d.bmsInfo || ('#' + (d.nodeId || selectedNode)));
+  if (bn) bn.textContent = dispName;
+  const bsl = document.getElementById('bmsSubLine');
+  if (bsl) {
+    if (subBms) { bsl.textContent = subBms; bsl.style.display = 'block'; }
+    else { bsl.textContent = ''; bsl.style.display = 'none'; }
+  }
   const ml = document.getElementById('mosNodeLbl');
-  if (ml) ml.textContent = (Number(d.nodeId || selectedNode) === 1 && currentRole === 3) ? '{{Локальна (#1 Хаб)||Local (#1 Hub)}}' : ('#' + (d.nodeId || selectedNode));
+  if (ml) ml.textContent = (curId === 1 && currentRole === 3) ? '{{Локальна (#1 Хаб)||Local (#1 Hub)}}' : ('#' + curId);
+
+  const limA = Number(d.limitA || 0);
+  const loadSt = Number(d.loadState || 0);
+  const blw = document.getElementById('batLoadWrap');
+  if (blw) {
+    if (bmsOk && limA > 0) {
+      const absC = Math.abs(curr);
+      const pct = Math.max(0, Math.min(100, (absC / limA) * 100));
+      blw.style.display = 'block';
+      const txtEl = document.getElementById('batLoadTxt');
+      if (txtEl) txtEl.textContent = fmtLoadTxt(absC, limA);
+      const pctEl = document.getElementById('batLoadPct');
+      if (pctEl) pctEl.textContent = Math.round(pct) + '%';
+      const barEl = document.getElementById('batLoadBar');
+      if (barEl) { barEl.style.width = pct.toFixed(1) + '%'; barEl.className = 'load-fill ' + loadClsByPct(pct, loadSt); }
+    } else {
+      blw.style.display = 'none';
+    }
+  }
+  const limCtrl = document.getElementById('batLimitCtrl');
+  const limRo = document.getElementById('batLimitReadOnly');
+  const limHint = document.getElementById('batLimitHint');
+  const limInp = document.getElementById('batLimitInput');
+  const isLocalEditable = (currentRole === 1) || (currentRole === 3 && curId === 1);
+  if (limCtrl && limRo) {
+    if (isLocalEditable) {
+      limCtrl.style.display = 'flex';
+      limRo.style.display = 'none';
+      if (limHint) limHint.textContent = '{{0 — ліміт не задано||0 = limit not set}}';
+      if (limInp && document.activeElement !== limInp) limInp.value = limA > 0 ? String(limA) : '';
+    } else {
+      limCtrl.style.display = 'none';
+      limRo.style.display = 'block';
+      limRo.textContent = limA > 0 ? (limA + ' {{А||A}}') : '{{Не задано||Not set}}';
+      if (limHint) limHint.textContent = '{{Змінюється на веб-сторінці вузла||Change on the node web page}}';
+    }
+  }
 
   updateMosfetUI(d.fetStatus ?? 0, bmsOk);
   const noBmsEl = document.getElementById('nodeNoBmsAlert');
@@ -3012,7 +3428,14 @@ function render(d) {
   if (bn) {
     const sIdx = Number(d.slot ?? selectedNodeSlot) + 1;
     const vid = Number(d.virtualNodeId ?? 0);
-    bn.textContent = 'S' + sIdx + (vid >= 2 ? ' / #' + vid : ' ({{вимк||off}})') + (d.bmsInfo ? ' · ' + d.bmsInfo : '');
+    const sObj = nodeSlotsState[selectedNodeSlot] || {};
+    const sDisp = fmtBatName(vid >= 2 ? vid : sIdx, sObj.name, d.bmsName || d.bmsInfo);
+    const sSub = fmtBatSubtitle(vid >= 2 ? vid : sIdx, sObj.name, d.bmsName || d.bmsInfo);
+    bn.textContent = 'S' + sIdx + (vid >= 2 ? ' / #' + vid : ' ({{вимк||off}})') + ' · ' + sDisp;
+    if (bsl) {
+      if (sSub) { bsl.textContent = sSub; bsl.style.display = 'block'; }
+      else { bsl.textContent = ''; bsl.style.display = 'none'; }
+    }
   }
   if (ml) {
     const sIdx = Number(d.slot ?? selectedNodeSlot) + 1;
@@ -3029,7 +3452,7 @@ function render(d) {
   const vt = document.getElementById('vMaxTemp'); if (vt) vt.textContent = mxT !== null ? mxT.toFixed(1) + ' °C' : '-- °C';
   const vcy = document.getElementById('vCyc'); if (vcy) vcy.textContent = '{{Цикли||Cycles}}: ' + (bmsOk ? (d.cycleCount ?? '--') : '--');
   const setT = (id, val) => { const e = document.getElementById(id); if (e) e.textContent = val; };
-  setT('dashSelName', Number(selectedNode) === 1 ? '#1 ({{Хаб||Hub}})' : ('#' + selectedNode + (d.nodeName ? ' · ' + d.nodeName : '')));
+  setT('dashSelName', Number(selectedNode) === 1 ? ('#1 · ' + dispName + ' ({{Хаб||Hub}})') : ('#' + selectedNode + ' · ' + dispName));
   setT('dashSelSoc', bmsOk ? soc + '%' : '—');
   setT('dashSelBms', bmsOk ? '{{Підключено||Connected}}' : '{{Без BMS||No BMS}}');
   if (d.espUptime !== undefined) setT('espUptime', d.espUptime);
@@ -3075,10 +3498,33 @@ function loadNodes() {
       cachedNodes = nodes;
       idConflictsList = d.idConflicts || [];
       updateHubConflicts(idConflictsList);
-      document.getElementById('hubOnlineCnt').textContent = d.onlineCount ?? 0;
+      const knownNodes = nodes.filter(isNodeKnown);
+      const onlineCnt = d.onlineCount ?? knownNodes.filter(n => n.online).length;
+      const bankLbl = document.getElementById('hubBankCountLbl');
+      if (bankLbl) bankLbl.innerHTML = fmtBatCountLabel(knownNodes.length, onlineCnt).replace(String(onlineCnt) + ' {{онлайн||online}}', `<b id="hubOnlineCnt" style="color:var(--ac2)">${onlineCnt}</b> {{онлайн||online}}`);
+      else { const hoc = document.getElementById('hubOnlineCnt'); if (hoc) hoc.textContent = onlineCnt; }
       document.getElementById('hubChLbl').textContent = d.channel ?? 6;
       document.getElementById('hubTotPwr').textContent = (d.totalPower ?? 0).toFixed(0) + ' {{Вт||W}}';
       document.getElementById('hubTotCap').textContent = (d.remainingCapacityAh ?? 0).toFixed(1) + ' / ' + (d.totalCapacityAh ?? 0).toFixed(1) + ' {{Аг||Ah}}';
+      const brkTot = Number(d.breakerTotalA || 0);
+      const hbInp = document.getElementById('hubBreakerInput');
+      if (hbInp && document.activeElement !== hbInp) hbInp.value = brkTot > 0 ? String(brkTot) : '';
+      const htlw = document.getElementById('hubTotalLoadWrap');
+      if (htlw) {
+        if (brkTot > 0) {
+          const sumAbsC = nodes.filter(x => x.online && x.bmsConnected).reduce((s, x) => s + Math.abs(Number(x.current || 0)), 0);
+          const totPct = Math.max(0, Math.min(100, (sumAbsC / brkTot) * 100));
+          htlw.style.display = 'block';
+          const tlTxt = document.getElementById('hubTotalLoadTxt');
+          if (tlTxt) tlTxt.textContent = '{{Сума||Total}}: ' + fmtLoadTxt(sumAbsC, brkTot);
+          const tlPct = document.getElementById('hubTotalLoadPct');
+          if (tlPct) tlPct.textContent = Math.round(totPct) + '%';
+          const tlBar = document.getElementById('hubTotalLoadBar');
+          if (tlBar) { tlBar.style.width = totPct.toFixed(1) + '%'; tlBar.className = 'load-fill ' + loadClsByPct(totPct, d.totalLoadState || 0); }
+        } else {
+          htlw.style.display = 'none';
+        }
+      }
       const mc = document.getElementById('mqttChip');
       if (mc) {
         mc.className = 'chip ' + (d.mqttConnected ? 'ok' : '');
@@ -3088,25 +3534,46 @@ function loadNodes() {
       renderBatterySourceSwitcher(nodes);
       const grid = document.getElementById('nodeGrid');
       if (grid) {
-        grid.innerHTML = nodes.map(n => {
-          const isLoc = !!n.local || Number(n.id) === 1;
-          const active = Number(n.id) === Number(selectedNode);
-          const on = !!n.online;
-          const noBms = on && !n.bmsConnected;
-          const soc = on && !noBms ? Math.max(0, Math.min(100, Math.round(n.soc || 0))) : 0;
-          const warn = on && (noBms || soc <= 15);
-          const col = !on ? '#64748b' : warn ? '#fbbf24' : '#34d399';
-          const stTxt = !on ? '{{Офлайн||Offline}}' : noBms ? '{{Без BMS||No BMS}}' : warn ? '{{Увага||Warn}}' : (n.current > 0.3 ? '{{Заряд||Charge}}' : n.current < -0.3 ? '{{Розряд||Disch}}' : '{{Норма||OK}}');
-          const fy = 12 + 48 - (soc / 100) * 48, fh = (soc / 100) * 48;
-          const inner = !on
-            ? `<line x1="13" y1="28" x2="27" y2="44" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/><line x1="27" y1="28" x2="13" y2="44" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/>`
-            : noBms
-            ? `<line x1="20" y1="22" x2="20" y2="39" stroke="#fbbf24" stroke-width="3" stroke-linecap="round"/><circle cx="20" cy="46" r="2.2" fill="#fbbf24"/>`
-            : `<defs><clipPath id="bc${n.id}"><rect x="6" y="10" width="28" height="52" rx="5"/></clipPath></defs><g clip-path="url(#bc${n.id})"><rect x="6" y="${fy.toFixed(1)}" width="28" height="${(fh+4).toFixed(1)}" fill="${col}" fill-opacity=".82"/>${soc<98?`<g class="wave-anim"><path d="M0 ${fy.toFixed(1)} Q7 ${(fy-2.4).toFixed(1)} 14 ${fy.toFixed(1)} T28 ${fy.toFixed(1)} T42 ${fy.toFixed(1)} T56 ${fy.toFixed(1)} L56 ${(fy+7).toFixed(1)} L0 ${(fy+7).toFixed(1)} Z" fill="${col}" fill-opacity=".95"/></g>`:''}</g>`;
-          const hubBadge = isLoc ? '<span class="bat-hub-tag">{{Хаб||Hub}}</span>' : '';
-          return `<button type="button" class="bat-btn${active?' on':''}${on?'':' off'}" data-node="${n.id}" onclick="selectNode(${n.id})" aria-label="${escHtml(n.name||('Node '+n.id))}"><svg class="bat-svg" viewBox="0 0 40 66" aria-hidden="true"><rect x="14" y="4" width="12" height="5" rx="2" fill="${col}" opacity="${on?.85:.45}"/><rect x="5" y="9" width="30" height="54" rx="6" fill="rgba(15,23,42,.35)" stroke="${active?'#22d3ee':col}" stroke-width="${active?2.2:1.5}"/>${inner}</svg><div class="bat-pct num" style="color:${!on?'var(--mut)':warn?'var(--warn)':'var(--txt)'}">${on&&!noBms?soc+'%':'—'}</div><div class="bat-id num">#${n.id}${hubBadge}</div><div class="bat-st" style="color:${!on?'var(--mut)':warn?'var(--warn)':'var(--ac2)'}">${stTxt}</div></button>`;
-        }).join('');
+        const cnt = knownNodes.length;
+        grid.className = 'bank-grid' + (cnt === 1 ? ' bg-1' : (cnt >= 2 && cnt <= 5) ? ' bg-row' : '');
+        if (!cnt) {
+          grid.innerHTML = '<div class="bat-empty">{{Немає батарей||No batteries}}</div>';
+        } else {
+          const isLg = cnt === 1;
+          grid.innerHTML = knownNodes.map(n => {
+            const isLoc = !!n.local || Number(n.id) === 1;
+            const active = Number(n.id) === Number(selectedNode);
+            const on = !!n.online;
+            const noBms = on && !n.bmsConnected;
+            const soc = on && !noBms ? Math.max(0, Math.min(100, Math.round(n.soc || 0))) : 0;
+            const nLim = Number(n.limitA || 0);
+            const nAbsC = Math.abs(Number(n.current || 0));
+            const nPct = (on && !noBms && nLim > 0) ? Math.min(100, (nAbsC / nLim) * 100) : 0;
+            const nCls = loadClsByPct(nPct, n.loadState || 0);
+            const warn = on && (noBms || soc <= 15 || Number(n.loadState) >= 1);
+            const col = !on ? '#64748b' : Number(n.loadState) >= 2 ? '#f87171' : warn ? '#fbbf24' : '#34d399';
+            const dispName = fmtBatName(n.id, n.name, n.bmsName);
+            const subBms = fmtBatSubtitle(n.id, n.name, n.bmsName);
+            const stTxt = !on ? ('{{Офлайн, остання відома||Offline, last seen}}: ' + fmtAgo(n.lastSeenSec)) : noBms ? '{{Без BMS||No BMS}}' : Number(n.loadState) >= 2 ? '{{УВАГА! Струм||CRIT! Current}}' : Number(n.loadState) === 1 ? '{{Увага: струм||Warn: current}}' : warn ? '{{Увага||Warn}}' : (n.current > 0.3 ? '{{Заряд||Charge}}' : n.current < -0.3 ? '{{Розряд||Disch}}' : '{{Норма||OK}}');
+            const fy = 12 + 48 - (soc / 100) * 48, fh = (soc / 100) * 48;
+            const inner = !on
+              ? `<line x1="13" y1="28" x2="27" y2="44" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/><line x1="27" y1="28" x2="13" y2="44" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/>`
+              : noBms
+              ? `<line x1="20" y1="22" x2="20" y2="39" stroke="#fbbf24" stroke-width="3" stroke-linecap="round"/><circle cx="20" cy="46" r="2.2" fill="#fbbf24"/>`
+              : `<defs><clipPath id="bc${n.id}"><rect x="6" y="10" width="28" height="52" rx="5"/></clipPath></defs><g clip-path="url(#bc${n.id})"><rect x="6" y="${fy.toFixed(1)}" width="28" height="${(fh+4).toFixed(1)}" fill="${col}" fill-opacity=".82"/>${soc<98?`<g class="wave-anim"><path d="M0 ${fy.toFixed(1)} Q7 ${(fy-2.4).toFixed(1)} 14 ${fy.toFixed(1)} T28 ${fy.toFixed(1)} T42 ${fy.toFixed(1)} T56 ${fy.toFixed(1)} L56 ${(fy+7).toFixed(1)} L0 ${(fy+7).toFixed(1)} Z" fill="${col}" fill-opacity=".95"/></g>`:''}</g>`;
+            const hubBadge = isLoc ? '<span class="bat-hub-tag">{{Хаб||Hub}}</span>' : '';
+            const svg = `<svg class="bat-svg" viewBox="0 0 40 66" aria-hidden="true"><rect x="14" y="4" width="12" height="5" rx="2" fill="${col}" opacity="${on?.85:.45}"/><rect x="5" y="9" width="30" height="54" rx="6" fill="rgba(15,23,42,.35)" stroke="${active?'#22d3ee':col}" stroke-width="${active?2.2:1.5}"/>${inner}</svg>`;
+            const meta = (on && !noBms) ? `<div class="bat-meta num">${Number(n.voltage || 0).toFixed(1)} {{В||V}} · ${Number(n.current || 0) >= 0 ? '+' : '−'}${nAbsC.toFixed(1)} {{А||A}}</div>` : '';
+            const loadHtml = (on && !noBms && nLim > 0) ? `<div class="load-wrap"><div class="load-bar"><div class="load-fill ${nCls}" style="width:${nPct.toFixed(1)}%"></div></div><div class="load-txt num">${fmtLoadTxt(nAbsC, nLim)}</div></div>` : '';
+            const info = `<div class="bat-info"><div class="bat-pct num" style="color:${!on?'var(--mut)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--txt)'}">${on&&!noBms?soc+'%':'—'}</div><div class="bat-id num">#${n.id}${hubBadge} · ${escHtml(dispName)}</div>${subBms?`<div class="bat-bms-sub">${escHtml(subBms)}</div>`:''}${meta}${loadHtml}<div class="bat-st" style="color:${!on?'var(--mut)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--ac2)'}">${stTxt}</div></div>`;
+            if (!on && !isLoc && Number(n.id) >= 2) {
+              return `<div class="bat-card${active?' on':''}${isLg?' bg-lg':''}" data-node="${n.id}"><button type="button" class="bat-card-main" onclick="selectNode(${n.id})" aria-label="${escHtml(dispName)}">${svg}${info}</button><button type="button" class="bat-forget" onclick="forgetHubNode(${n.id})">{{Забути||Forget}}</button></div>`;
+            }
+            return `<button type="button" class="bat-btn${active?' on':''}${on?'':' off'}${isLg?' bg-lg':''}" data-node="${n.id}" onclick="selectNode(${n.id})" aria-label="${escHtml(dispName)}">${svg}${info}</button>`;
+          }).join('');
+        }
       }
+      if ((++devPollTick % 2) === 0) loadHubDevices();
       /*/ROLE:hub*/
       /*ROLE:node*/
       const nodes = d.nodes || [];
@@ -3131,11 +3598,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!pollInterval) pollInterval = setInterval(() => { pollData(); loadNodes(); }, 2500);
     /*/ROLE:hub,node*/
     /*ROLE:hub*/
+    loadHubDevices();
     setTimeout(loadHistory, 800);
     setInterval(loadHistory, 30000);
     /*/ROLE:hub*/
     /*ROLE:repeater*/
     setInterval(loadNodes, 4000);
+    setInterval(loadEspnowDiscovery, 5000);
     /*/ROLE:repeater*/
   } catch (e) {
     console.error('Init error:', e);

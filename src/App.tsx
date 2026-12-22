@@ -11,6 +11,7 @@ import { Esp32FlashingConsole } from './components/Esp32FlashingConsole';
 import { AboutAppPage } from './components/AboutAppPage';
 import { MorePage } from './components/MorePage';
 import { ConnectionPage } from './components/ConnectionPage';
+import { DevicesPage } from './components/DevicesPage';
 import { AddDeviceWizard } from './components/AddDeviceWizard';
 import { BleConnectModal } from './components/BleConnectModal';
 import { AlertToast } from './components/AlertToast';
@@ -21,6 +22,8 @@ import { firmwareUpdates } from './lib/firmwareUpdates';
 import { langManager, translations } from './lib/i18n';
 import { themeManager } from './lib/themeManager';
 import { appSettings } from './lib/appSettings';
+import { currentLimits } from './lib/currentLimits';
+import { runCurrentLimitCheck } from './lib/currentLimitMonitor';
 import { FirmwareRole } from './lib/espWebFlasher';
 import {
   Sparkles,
@@ -73,7 +76,9 @@ export default function App() {
     const unsubTheme = themeManager.subscribe(() => setTick((t) => t + 1));
     const unsubFw = firmwareUpdates.subscribe(() => setTick((t) => t + 1));
     const unsubApp = appSettings.subscribe(() => setTick((t) => t + 1));
+    const unsubLim = currentLimits.subscribe(() => setTick((t) => t + 1));
     const freshTimer = window.setInterval(() => setTick((t) => t + 1), 5000);
+    const limitTimer = window.setInterval(() => runCurrentLimitCheck(Date.now()), 1000);
     return () => {
       unsubBle();
       unsubWifi();
@@ -82,7 +87,9 @@ export default function App() {
       unsubTheme();
       unsubFw();
       unsubApp();
+      unsubLim();
       window.clearInterval(freshTimer);
+      window.clearInterval(limitTimer);
     };
   }, []);
 
@@ -124,7 +131,7 @@ export default function App() {
     setIsConnectModalOpen(true);
   };
 
-  const moreSubIds = ['more', 'connection', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'about'];
+  const moreSubIds = ['more', 'connection', 'devices', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'about'];
 
   const bottomItems = [
     { id: 'home', label: uk ? 'Головна' : 'Home', icon: Home, badge: 0 },
@@ -188,6 +195,7 @@ export default function App() {
               setActiveTab('flasher');
             }}
             onOpenAlerts={() => setActiveTab('alerts')}
+            onOpenDevices={() => setActiveTab('devices')}
           />
         )}
 
@@ -208,7 +216,12 @@ export default function App() {
             onOpenConnectModal={() => openConnectModalWithTab('wifi')}
             onStartAddDevice={() => setActiveTab('add_device')}
             onOpenMqttSetup={() => openConnectModalWithTab('cloud')}
+            onOpenDevices={() => setActiveTab('devices')}
           />
+        )}
+
+        {activeTab === 'devices' && (
+          <DevicesPage onBack={() => setActiveTab('connection')} />
         )}
 
         {activeTab === 'add_device' && (

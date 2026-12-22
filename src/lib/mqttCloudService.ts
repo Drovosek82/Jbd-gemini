@@ -1,5 +1,11 @@
 import mqtt, { MqttClient } from 'mqtt';
-import { esp32WifiService, MeshNodeInfo } from './esp32WifiService';
+import {
+  esp32WifiService,
+  MeshNodeInfo,
+  NetworkDeviceInfo,
+  getBatteryDisplayName,
+  isNodeKnown,
+} from './esp32WifiService';
 import { bleManager } from './bleManager';
 import { langManager } from './i18n';
 
@@ -546,6 +552,16 @@ class MqttCloudService {
     this.lastStateRxMs = 0;
     this.lastParseError = '';
     this.subscribedFilter = '';
+    esp32WifiService.hasHubSnapshot = false;
+    esp32WifiService.devicesRegistry = {
+      total: 0,
+      online: 0,
+      counts: { hub: 0, node: 0, repeater: 0 },
+      list: [],
+      hubIp: '',
+      source: 'fallback',
+      updatedAt: 0,
+    };
     bleManager.handleSourceOffline();
     this.notify();
   }
@@ -556,23 +572,41 @@ class MqttCloudService {
       ...n,
       online: false,
     }));
+    if (esp32WifiService.devicesRegistry.list.length > 0) {
+      esp32WifiService.devicesRegistry = {
+        ...esp32WifiService.devicesRegistry,
+        online: 0,
+        list: esp32WifiService.devicesRegistry.list.map((d) => ({ ...d, online: false })),
+      };
+    }
     bleManager.handleSourceOffline();
     esp32WifiService.notifyExternal();
   }
 
   private applyNodesFromState(d: any, hubIsOnline: boolean) {
     if (!Array.isArray(d.nodes)) return;
+    esp32WifiService.hasHubSnapshot = true;
     const mapped: MeshNodeInfo[] = d.nodes.slice(0, 10).map((n: any, idx: number) => {
       const id = Number(n.id || idx + 1);
       const rawOnline = id === 1 && n.local ? true : Boolean(n.online);
+      const lastSeenSec = Number(n.lastSeenSec ?? 999999);
+      const rawName = String(n.name || `Battery-${idx + 1}`);
+      const bmsName = typeof n.bmsName === 'string' ? n.bmsName.trim() : '';
+      const known = typeof n.known === 'boolean'
+        ? n.known
+        : isNodeKnown({ online: rawOnline, lastSeenSec, name: rawName });
       return {
         id,
-        name: String(n.name || `Battery-${idx + 1}`),
+        name: rawName,
+        bmsName,
+        known,
         online: hubIsOnline ? rawOnline : false,
         bmsConnected: Boolean(n.bmsConnected),
-        lastSeenSec: Number(n.lastSeenSec ?? 9999),
+        lastSeenSec,
         voltage: Number(n.voltage || 0),
         current: Number(n.current || 0),
+        limitA: typeof n.limitA === 'number' ? Number(n.limitA) : undefined,
+        loadState: typeof n.loadState === 'number' ? Number(n.loadState) : undefined,
         soc: Number(n.soc || 0),
         power: Number(n.power || 0),
         capacityRemaining: Number(n.capacityRemaining || 0),
@@ -590,6 +624,9 @@ class MqttCloudService {
     });
     mapped.sort((a, b) => a.id - b.id);
     esp32WifiService.nodesList = mapped;
+    esp32WifiService.knownCount = typeof d.knownCount === 'number'
+      ? Number(d.knownCount)
+      : mapped.filter(isNodeKnown).length;
     esp32WifiService.onlineCount = hubIsOnline
       ? mapped.filter((n) => n.online).length
       : 0;
@@ -600,7 +637,7 @@ class MqttCloudService {
         mapped.find((n) => n.online);
       if (active && active.online) {
         bleManager.updateFromExternalTelemetry({
-          device_name: active.name,
+          device_name: getBatteryDisplayName(active.id, active.name, active.bmsName),
           total_voltage: active.voltage,
           current: active.current,
           power: active.power,
@@ -784,6 +821,8 @@ class MqttCloudService {
         esp32WifiService.totalPower = Number(d.totalPower || 0);
         esp32WifiService.totalCapacityAh = Number(d.totalCapacityAh || 0);
         esp32WifiService.remainingCapacityAh = Number(d.remainingCapacityAh || 0);
+        if (typeof d.breakerTotalA === 'number') esp32WifiService.breakerTotalA = Number(d.breakerTotalA || 0);
+        if (typeof d.totalLoadState === 'number') esp32WifiService.totalLoadState = Number(d.totalLoadState || 0);
         if (isFreshLiveState) {
           esp32WifiService.status.lastFetchTime = new Date().toLocaleTimeString(
             langManager.lang === 'uk' ? 'uk-UA' : 'en-GB'
@@ -802,6 +841,52 @@ class MqttCloudService {
         }
 
         this.applyNodesFromState(d, hubIsOnline);
+
+        if (d.devices && typeof d.devices === 'object' && Array.isArray(d.devices.list)) {
+          const parseRole = (r: any): number => {
+            if (r === 'hub' || Number(r) === 3) return 3;
+            if (r === 'repeater' || Number(r) === 2) return 2;
+            return 1;
+          };
+          const list: NetworkDeviceInfo[] = d.devices.list.map((dev: any) => {
+            const role = parseRole(dev.role);
+            return {
+              mac: String(dev.mac || ''),
+              role,
+              name: String(dev.name || ''),
+              version: String(dev.ver || dev.fwVersion || dev.version || ''),
+              bmsSlots: Number(dev.batt ?? dev.bmsCount ?? dev.bmsSlots ?? 0),
+              ip: typeof dev.ip === 'string' ? dev.ip.trim() : '',
+              apSsid: typeof dev.apSsid === 'string' ? dev.apSsid.trim() : undefined,
+              lastSeenSec: typeof dev.lastSeenSec === 'number' ? dev.lastSeenSec : (dev.online ? 0 : 999999),
+              online: hubIsOnline ? Boolean(dev.online) : false,
+              self: role === 3,
+            };
+          });
+          const hubEntry = list.find((x) => x.role === 3 && x.ip);
+          const fallbackHubIp = typeof d.wifiInfo === 'string' ? d.wifiInfo.trim() : '';
+          esp32WifiService.devicesRegistry = {
+            total: typeof d.devices.total === 'number' ? Number(d.devices.total) : list.length,
+            online: hubIsOnline
+              ? (typeof d.devices.online === 'number'
+                  ? Number(d.devices.online)
+                  : list.filter((x) => x.online).length)
+              : 0,
+            counts: {
+              hub: list.filter((x) => x.role === 3).length,
+              node: list.filter((x) => x.role === 1).length,
+              repeater: list.filter((x) => x.role === 2).length,
+            },
+            list,
+            hubIp: hubEntry?.ip || fallbackHubIp,
+            fallback: false,
+            source: 'mqtt',
+            updatedAt: Date.now(),
+          };
+        } else {
+          esp32WifiService.devicesRegistry = esp32WifiService.buildFallbackDevicesRegistry('mqtt', hubIsOnline);
+        }
+
         esp32WifiService.notifyExternal();
       } catch (err: any) {
         this.lastParseError = err?.message || 'Invalid JSON in /state';

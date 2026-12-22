@@ -208,6 +208,7 @@ inline bool webServerActive = false;
 inline bool softApActive = false;
 inline unsigned long lastWebActivity = 0;
 inline unsigned long lastHubHeartbeat = 0;
+inline uint32_t knownHubIp = 0;
 inline unsigned long repeaterWakeTime = 0;
 inline bool meshInitialized = false;
 inline volatile bool meshRadioScanLocked = false;
@@ -223,9 +224,14 @@ inline bool displayActive = false;
 struct BmsSlot {
   String mac;
   String name;
+  String bmsName;
   uint8_t addrType;
   bool connected;
   uint8_t virtualNodeId; // Node: 0=disabled, 2..10=active; Hub slot 0: 1
+  uint16_t limitA;       // Configured breaker/current limit (A), 0 = unset
+  uint8_t loadState;     // 0=ok, 1=warn (>=80% for 10s), 2=crit (>=95% for 3s)
+  unsigned long loadWarnSinceMs;
+  unsigned long loadCritSinceMs;
   BMSData data;
 #if !defined(FW_ROLE_REPEATER)
   NimBLEClient* pClient;
@@ -318,6 +324,171 @@ inline bool shouldRestart = false;
 inline bool isEEPROMBusy = false;
 inline bool autoPolling = true;
 
+// ─── BMS Name Sanitization & Effective Display Name ───────
+inline String sanitizeBmsName(const String& raw) {
+  const char* s = raw.c_str();
+  size_t len = raw.length();
+  String out;
+  out.reserve(len > 48 ? 48 : len);
+  size_t chars = 0;
+  size_t i = 0;
+  while (i < len && chars < 24) {
+    uint8_t b = (uint8_t)s[i];
+    if (b == 0) break;
+    // Printable ASCII
+    if (b >= 0x20 && b <= 0x7E) {
+      if (out.length() + 1 > 48) break;
+      out += (char)b;
+      i++;
+      chars++;
+      continue;
+    }
+    // Valid 2-byte UTF-8 (skip C1 controls 0xC2 0x80..0x9F)
+    if (b >= 0xC2 && b <= 0xDF && i + 1 < len) {
+      uint8_t b2 = (uint8_t)s[i + 1];
+      if ((b2 & 0xC0) == 0x80 && !(b == 0xC2 && b2 <= 0x9F)) {
+        if (out.length() + 2 > 48) break;
+        out += (char)b;
+        out += (char)b2;
+        i += 2;
+        chars++;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    // Valid 3-byte UTF-8 (skip UTF-8 BOM EF BB BF & surrogates)
+    if (b >= 0xE0 && b <= 0xEF && i + 2 < len) {
+      uint8_t b2 = (uint8_t)s[i + 1];
+      uint8_t b3 = (uint8_t)s[i + 2];
+      bool ok2 = (b2 & 0xC0) == 0x80 && (b != 0xE0 || b2 >= 0xA0) && (b != 0xED || b2 <= 0x9F);
+      bool ok3 = (b3 & 0xC0) == 0x80;
+      bool isBom = (b == 0xEF && b2 == 0xBB && b3 == 0xBF);
+      if (ok2 && ok3 && !isBom) {
+        if (out.length() + 3 > 48) break;
+        out += (char)b;
+        out += (char)b2;
+        out += (char)b3;
+        i += 3;
+        chars++;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    // Valid 4-byte UTF-8
+    if (b >= 0xF0 && b <= 0xF4 && i + 3 < len) {
+      uint8_t b2 = (uint8_t)s[i + 1];
+      uint8_t b3 = (uint8_t)s[i + 2];
+      uint8_t b4 = (uint8_t)s[i + 3];
+      bool ok = ((b2 & 0xC0) == 0x80) && ((b3 & 0xC0) == 0x80) && ((b4 & 0xC0) == 0x80) &&
+                (b != 0xF0 || b2 >= 0x90) && (b != 0xF4 || b2 <= 0x8F);
+      if (ok) {
+        if (out.length() + 4 > 48) break;
+        out += (char)b;
+        out += (char)b2;
+        out += (char)b3;
+        out += (char)b4;
+        i += 4;
+        chars++;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    // Skip control/invalid bytes
+    i++;
+  }
+  out.trim();
+  return out;
+}
+
+inline bool _matchesPrefixDigits(const String& s, const char* prefix) {
+  size_t plen = strlen(prefix);
+  if (s.length() <= plen) return false;
+  if (strncmp(s.c_str(), prefix, plen) != 0) return false;
+  for (size_t i = plen; i < s.length(); i++) {
+    if (!isdigit((unsigned char)s[i])) return false;
+  }
+  return true;
+}
+
+inline bool isDefaultBatteryName(const char* name) {
+  if (!name) return true;
+  String s = String(name);
+  s.trim();
+  if (s.length() == 0) return true;
+  if (s == "JBD-BMS") return true;
+  if (_matchesPrefixDigits(s, "Node-")) return true;
+  if (_matchesPrefixDigits(s, "Node ")) return true;
+  if (_matchesPrefixDigits(s, "Battery-")) return true;
+  if (_matchesPrefixDigits(s, "Battery ")) return true;
+  if (_matchesPrefixDigits(s, "Slot-")) return true;
+  if (_matchesPrefixDigits(s, "Батарея ")) return true;
+  if (_matchesPrefixDigits(s, "Батарея-")) return true;
+  if (_matchesPrefixDigits(s, "Акумулятор ")) return true;
+  if (_matchesPrefixDigits(s, "Акумулятор-")) return true;
+  return false;
+}
+
+inline String getBatteryDisplayName(uint8_t id, const char* userName, const char* bmsName) {
+  if (userName && !isDefaultBatteryName(userName)) {
+    String u = String(userName);
+    u.trim();
+    if (u.length() > 0) return u;
+  }
+  if (bmsName && bmsName[0] != '\0') {
+    String b = String(bmsName);
+    b.trim();
+    if (b.length() > 0) return b;
+  }
+  char defBuf[32];
+  snprintf(defBuf, sizeof(defBuf), STR_FMT_BATTERY_DEFAULT, (int)id);
+  return String(defBuf);
+}
+
+// ─── Shared On-Board Current Overload Evaluation ──────────
+// 0=normal, 1=warn (>=80% for >=10s, clears <75%), 2=crit (>=95% for >=3s, drops <90%)
+inline uint8_t updateLoadState(float absCurrentA, uint16_t limitA,
+                               uint8_t& state, unsigned long& warnSinceMs,
+                               unsigned long& critSinceMs, unsigned long nowMs) {
+  if (limitA == 0) {
+    state = 0;
+    warnSinceMs = 0;
+    critSinceMs = 0;
+    return 0;
+  }
+  float pct = (absCurrentA / (float)limitA) * 100.0f;
+
+  if (pct >= 95.0f) {
+    if (critSinceMs == 0) critSinceMs = (nowMs == 0) ? 1UL : nowMs;
+    if ((nowMs - critSinceMs) >= 3000UL) {
+      state = 2;
+      return state;
+    }
+  } else if (pct < 90.0f) {
+    critSinceMs = 0;
+    if (state == 2) {
+      state = (pct >= 75.0f) ? 1 : 0;
+    }
+  }
+
+  if (state == 2) return 2;
+
+  if (pct >= 80.0f) {
+    if (warnSinceMs == 0) warnSinceMs = (nowMs == 0) ? 1UL : nowMs;
+    if ((nowMs - warnSinceMs) >= 10000UL) {
+      state = 1;
+    }
+  } else if (pct < 75.0f) {
+    warnSinceMs = 0;
+    if (state == 1) {
+      state = 0;
+    }
+  }
+  return state;
+}
+
 // ─── Function Declarations ────────────────────────────────
 #if !defined(FW_ROLE_REPEATER)
 // bms.h
@@ -330,6 +501,8 @@ bool isAnyLocalSlotBusy();
 void controlMOSFET(uint8_t mask, int slotIdx = 0);
 bool readBasicInfo(int slotIdx = 0);
 bool readCellVoltages(int slotIdx = 0);
+String readHardwareVersion(int slotIdx = 0);
+String readBMSDeviceName(int slotIdx = 0);
 bool enterFactoryMode(int slotIdx = 0);
 bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue, int slotIdx = 0);
 bool writeEEPROMReg(uint8_t regAddr, uint16_t value, int slotIdx = 0);
@@ -362,6 +535,7 @@ IPAddress getSTAIP();
 #if !defined(FW_ROLE_REPEATER)
 bool saveBMSConfig(int slotIdx, const String& mac, const String& name, uint8_t virtualNodeId, uint8_t addrType = 0);
 bool saveBMSConfig(const String& mac);
+bool saveBMSLimit(int slotIdx, uint16_t limitA);
 void loadBMSConfig();
 void resetBMSConfig(int slotIdx = 0);
 #endif
@@ -386,6 +560,20 @@ bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, uint8_t& outStatus)
 bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_EEPROM_REGS], uint16_t outErrors[MESH_ERROR_CNTS], uint8_t& outStatus);
 bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs[MESH_EEPROM_REGS], uint64_t writeMask, uint8_t& outStatus);
 bool isHubNodeOnline(uint8_t idx0to9);
+void loadHubKnownState();
+bool isHubNodeKnown(uint8_t idx0to9);
+uint8_t getHubKnownCount();
+void markHubNodeKnown(uint8_t nodeId);
+void updateHubNodeBmsName(uint8_t nodeId, const char* bmsName);
+bool forgetHubNode(uint8_t nodeId);
+void saveHubBreakerTotalA(uint16_t amps);
+float getHubTotalAbsCurrent();
+void updateHubTotalLoadState(unsigned long nowMs);
+void loadHubDevices();
+void refreshHubSelfDevice();
+void getHubDeviceCounts(uint8_t& outTotal, uint8_t& outOnline, uint8_t& outNoBat, uint8_t& outHub, uint8_t& outNode, uint8_t& outRepeater);
+bool isHubDeviceOnline(const unsigned long lastSeenMs);
+bool forgetHubDevice(const uint8_t mac[6], int& outErrCode);
 #endif
 
 // mqtt_cloud.h
@@ -424,6 +612,11 @@ void handleApiDisplay();
 void handleApiEspnow();
 void handleApiEspnowScan();
 void handleApiNodes();
+void handleApiNodesForget();
+void handleApiDevices();
+void handleApiDevicesForget();
+void handleApiBmsLimit();
+void handleApiHubBreaker();
 void handleApiHistory();
 void handleApiCloud();
 #if !defined(FW_ROLE_REPEATER)

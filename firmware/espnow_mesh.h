@@ -15,6 +15,7 @@
 #define MSG_BASIC_INFO    0x01  // Basic telemetry (0x03)
 #define MSG_CELLS_1_16    0x02  // Cell voltages 1..16 (0x04)
 #define MSG_CELLS_17_24   0x03  // Cell voltages 17..24
+#define MSG_DEVICE_INFO   0x04  // Node/Repeater -> Hub: ESP32 device info (MAC-keyed, nodeId may be 0)
 #define MSG_CMD_MOSFET    0x10  // Hub -> Node: MOSFET control
 #define MSG_CMD_EEPROM    0x11  // Hub -> Node: EEPROM read/write
 #define MSG_ACK_RESP      0x20  // Node -> Hub: Command ACK / EEPROM data
@@ -76,6 +77,9 @@ struct MeshBasicInfoPayload {
   char     fwVersion[16];
   char     chipCode[8];
   uint8_t  staIp[4];
+  char     bmsName[49]; // UTF-8 sanitized BMS device name (max 24 chars, 48B + NUL)
+  uint16_t limitA;      // Configured current limit (A), 0 = unset
+  uint8_t  loadState;   // 0=ok, 1=warn, 2=crit
 };
 static_assert(sizeof(MeshHeader) + sizeof(MeshBasicInfoPayload) <= 250, "MeshBasicInfoPayload exceeds ESP-NOW 250B limit");
 
@@ -123,9 +127,22 @@ struct MeshCells17To24Payload {
   uint16_t cells_mV[8];
 };
 
+struct MeshDeviceInfoPayload {
+  uint8_t  mac[6];
+  uint8_t  role;          // ROLE_BMS_NODE=1, ROLE_REPEATER=2, ROLE_WIFI_HUB=3
+  char     name[24];
+  char     fwVersion[16];
+  char     imageKey[32];
+  uint8_t  bmsCount;      // occupied BMS slots (0+)
+  uint8_t  staIp[4];      // STA IPv4 bytes if connected, else 0.0.0.0
+  char     apSsid[32];
+  uint32_t uptimeSec;
+};
+
 struct MeshHeartbeatPayload {
   uint8_t  wifiChannel;
   uint32_t hubTimestamp;
+  uint8_t  hubIp[4];
 };
 
 struct MeshCmdMosfetPayload {
@@ -150,6 +167,8 @@ struct MeshAckPayload {
   uint16_t errorCounts[MESH_ERROR_CNTS];
 };
 #pragma pack(pop)
+static_assert(sizeof(MeshHeader) + sizeof(MeshDeviceInfoPayload) <= 250, "MSG_DEVICE_INFO exceeds 250B ESP-NOW limit");
+static_assert(sizeof(MeshHeader) + sizeof(MeshHeartbeatPayload) <= 250, "MSG_HEARTBEAT exceeds 250B ESP-NOW limit");
 
 // ─── ESP-NOW Peer Discovery & Scan State (All Roles) ──────
 #define MESH_DISCOVERY_MAX       24
@@ -257,6 +276,9 @@ struct HubNodeState {
   char     fwVersion[16];
   char     chipCode[8];
   uint32_t staIp;
+  char     bmsName[49];
+  uint16_t limitA;
+  uint8_t  loadState;
 };
 
 #define HUB_HISTORY_CAP 720 // 6 hours @ 30s per node
@@ -277,6 +299,374 @@ struct HubNodeHistory {
 
 inline HubNodeState*   hubNodes   = nullptr;
 inline HubNodeHistory* hubHistory = nullptr;
+inline uint16_t        hubKnownMask = 0; // Bit (nodeId-1) = known battery 1..10
+inline uint16_t        hubBreakerTotalA = 0;
+inline uint8_t         hubTotalLoadState = 0;
+inline unsigned long   hubTotalWarnSinceMs = 0;
+inline unsigned long   hubTotalCritSinceMs = 0;
+
+inline void _saveHubKnownMask() {
+  Preferences p;
+  p.begin("hub_known", false);
+  p.putUShort("mask", hubKnownMask);
+  p.end();
+}
+
+inline void saveHubBreakerTotalA(uint16_t amps) {
+  hubBreakerTotalA = amps;
+  Preferences p;
+  p.begin("hub_known", false);
+  if (amps > 0) p.putUShort("brk_tot", amps);
+  else p.remove("brk_tot");
+  p.end();
+  hubTotalWarnSinceMs = 0;
+  hubTotalCritSinceMs = 0;
+  if (amps == 0) hubTotalLoadState = 0;
+  Serial.printf("[Hub] breakerTotalA saved: %u A\n", (unsigned)amps);
+}
+
+inline float getHubTotalAbsCurrent() {
+  if (hubNodes == nullptr) return 0.0f;
+  float sum = 0.0f;
+  for (uint8_t i = 0; i < MESH_MAX_NODES; i++) {
+    if (isHubNodeOnline(i) && hubNodes[i].bmsConnected) {
+      sum += fabsf(hubNodes[i].current);
+    }
+  }
+  return sum;
+}
+
+inline void updateHubTotalLoadState(unsigned long nowMs) {
+  float totAbs = getHubTotalAbsCurrent();
+  updateLoadState(totAbs, hubBreakerTotalA, hubTotalLoadState,
+                  hubTotalWarnSinceMs, hubTotalCritSinceMs, nowMs);
+}
+
+inline void loadHubKnownState() {
+  Preferences p;
+  p.begin("hub_known", true);
+  hubKnownMask = p.getUShort("mask", 0) & 0x03FFu;
+  hubBreakerTotalA = p.getUShort("brk_tot", 0);
+  if (hubNodes != nullptr) {
+    for (int i = 0; i < MESH_MAX_NODES; i++) {
+      char key[10];
+      snprintf(key, sizeof(key), "bms_%d", i);
+      String saved = p.getString(key, "");
+      if (saved.length() > 0) {
+        String clean = sanitizeBmsName(saved);
+        strncpy(hubNodes[i].bmsName, clean.c_str(), sizeof(hubNodes[i].bmsName) - 1);
+        hubNodes[i].bmsName[sizeof(hubNodes[i].bmsName) - 1] = '\0';
+      }
+    }
+  }
+  p.end();
+  Serial.printf("[Hub] Loaded knownMask=0x%03X (%u known), breakerTotalA=%u A\n",
+                (unsigned)hubKnownMask, (unsigned)getHubKnownCount(), (unsigned)hubBreakerTotalA);
+}
+
+inline bool isHubNodeKnown(uint8_t idx0to9) {
+  if (idx0to9 >= MESH_MAX_NODES) return false;
+  return (hubKnownMask & (uint16_t)(1u << idx0to9)) != 0;
+}
+
+inline uint8_t getHubKnownCount() {
+  uint8_t c = 0;
+  for (uint8_t i = 0; i < MESH_MAX_NODES; i++) {
+    if (hubKnownMask & (uint16_t)(1u << i)) c++;
+  }
+  return c;
+}
+
+inline void markHubNodeKnown(uint8_t nodeId) {
+  if (nodeId < 1 || nodeId > MESH_MAX_NODES) return;
+  uint16_t bit = (uint16_t)(1u << (nodeId - 1));
+  if ((hubKnownMask & bit) == 0) {
+    hubKnownMask |= bit;
+    _saveHubKnownMask();
+    Serial.printf("[Hub] Node #%u marked KNOWN (mask=0x%03X)\n", (unsigned)nodeId, (unsigned)hubKnownMask);
+  }
+}
+
+inline void updateHubNodeBmsName(uint8_t nodeId, const char* bmsName) {
+  if (hubNodes == nullptr || nodeId < 1 || nodeId > MESH_MAX_NODES || !bmsName) return;
+  uint8_t idx = nodeId - 1;
+  String clean = sanitizeBmsName(String(bmsName));
+  if (clean.length() == 0) return;
+  if (strncmp(hubNodes[idx].bmsName, clean.c_str(), sizeof(hubNodes[idx].bmsName) - 1) != 0) {
+    strncpy(hubNodes[idx].bmsName, clean.c_str(), sizeof(hubNodes[idx].bmsName) - 1);
+    hubNodes[idx].bmsName[sizeof(hubNodes[idx].bmsName) - 1] = '\0';
+    Preferences p;
+    p.begin("hub_known", false);
+    char key[10];
+    snprintf(key, sizeof(key), "bms_%d", (int)idx);
+    p.putString(key, clean);
+    p.end();
+  }
+}
+
+inline bool forgetHubNode(uint8_t nodeId) {
+  if (nodeId < 2 || nodeId > MESH_MAX_NODES) return false;
+  uint8_t idx = nodeId - 1;
+  if (isHubNodeOnline(idx)) return false;
+  uint16_t bit = (uint16_t)(1u << idx);
+  hubKnownMask &= (uint16_t)(~bit);
+  if (hubNodes != nullptr) {
+    hubNodes[idx].hasData = false;
+    hubNodes[idx].bmsConnected = false;
+    hubNodes[idx].lastSeenMs = 0;
+    hubNodes[idx].bmsName[0] = '\0';
+    snprintf(hubNodes[idx].name, sizeof(hubNodes[idx].name), "Node-%d", (int)nodeId);
+  }
+  Preferences p;
+  p.begin("hub_known", false);
+  p.putUShort("mask", hubKnownMask);
+  char key[10];
+  snprintf(key, sizeof(key), "bms_%d", (int)idx);
+  p.remove(key);
+  p.end();
+  Serial.printf("[Hub] Node #%u forgotten (mask=0x%03X)\n", (unsigned)nodeId, (unsigned)hubKnownMask);
+  return true;
+}
+
+// ─── Hub Network ESP32 Device Registry (up to 16 entries, keyed by MAC) ───
+#define HUB_DEVICES_MAX        16
+#define HUB_DEVICE_ONLINE_MS   90000UL
+
+struct HubDeviceEntry {
+  bool          used;
+  bool          known;
+  uint8_t       mac[6];
+  uint8_t       role;
+  char          name[24];
+  char          fwVersion[16];
+  char          imageKey[32];
+  uint8_t       bmsCount;
+  uint32_t      staIp;
+  char          apSsid[32];
+  uint32_t      uptimeSec;
+  unsigned long lastSeenMs;
+};
+
+#pragma pack(push, 1)
+struct HubDevicePersist {
+  uint8_t used;
+  uint8_t mac[6];
+  uint8_t role;
+  char    name[24];
+};
+#pragma pack(pop)
+
+inline HubDeviceEntry hubDevices[HUB_DEVICES_MAX];
+
+inline void _getLocalStaMac(uint8_t outMac[6]) {
+  memset(outMac, 0, 6);
+  if (esp_wifi_get_mac(WIFI_IF_STA, outMac) != ESP_OK) {
+    uint64_t ef = ESP.getEfuseMac();
+    for (int i = 0; i < 6; i++) outMac[i] = (uint8_t)((ef >> (i * 8)) & 0xFF);
+  }
+}
+
+inline bool isHubDeviceOnline(const unsigned long lastSeenMs) {
+  if (lastSeenMs == 0) return false;
+  return (millis() - lastSeenMs) <= HUB_DEVICE_ONLINE_MS;
+}
+
+inline void _saveHubDevicesNvs() {
+  Preferences p;
+  p.begin("hub_devs", false);
+  HubDevicePersist buf[HUB_DEVICES_MAX];
+  memset(buf, 0, sizeof(buf));
+  uint8_t selfMac[6];
+  _getLocalStaMac(selfMac);
+  int w = 0;
+  for (int i = 0; i < HUB_DEVICES_MAX && w < HUB_DEVICES_MAX; i++) {
+    if (!hubDevices[i].used || !hubDevices[i].known) continue;
+    if (memcmp(hubDevices[i].mac, selfMac, 6) == 0) continue; // Hub re-adds itself dynamically
+    buf[w].used = 1;
+    memcpy(buf[w].mac, hubDevices[i].mac, 6);
+    buf[w].role = hubDevices[i].role;
+    strncpy(buf[w].name, hubDevices[i].name, sizeof(buf[w].name) - 1);
+    buf[w].name[sizeof(buf[w].name) - 1] = '\0';
+    w++;
+  }
+  p.putBytes("list", buf, sizeof(buf));
+  p.end();
+}
+
+inline int _findHubDeviceByMac(const uint8_t mac[6]) {
+  for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+    if (hubDevices[i].used && memcmp(hubDevices[i].mac, mac, 6) == 0) return i;
+  }
+  return -1;
+}
+
+inline void refreshHubSelfDevice() {
+  uint8_t selfMac[6];
+  _getLocalStaMac(selfMac);
+  int idx = _findHubDeviceByMac(selfMac);
+  if (idx < 0) {
+    for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+      if (!hubDevices[i].used) { idx = i; break; }
+    }
+    if (idx < 0) idx = 0;
+    memset(&hubDevices[idx], 0, sizeof(HubDeviceEntry));
+    hubDevices[idx].used = true;
+    hubDevices[idx].known = true;
+    memcpy(hubDevices[idx].mac, selfMac, 6);
+  }
+  HubDeviceEntry& d = hubDevices[idx];
+  d.role = ROLE_WIFI_HUB;
+  String selfName = nodeName.length() > 0 ? nodeName : String("Wi-Fi Hub");
+  strncpy(d.name, selfName.c_str(), sizeof(d.name) - 1);
+  d.name[sizeof(d.name) - 1] = '\0';
+  strncpy(d.fwVersion, FW_VERSION, sizeof(d.fwVersion) - 1);
+  d.fwVersion[sizeof(d.fwVersion) - 1] = '\0';
+  strncpy(d.imageKey, FW_IMAGE_KEY, sizeof(d.imageKey) - 1);
+  d.imageKey[sizeof(d.imageKey) - 1] = '\0';
+  uint8_t localBat = 0;
+  if (bmsSlots[0].mac.length() > 0 || bmsSlots[0].connected || (hubNodes && hubNodes[0].bmsConnected)) {
+    localBat = 1;
+  }
+  d.bmsCount = localBat;
+  d.staIp = wifiConnected ? (uint32_t)localIP : 0;
+  String ap = getRoleAPName();
+  strncpy(d.apSsid, ap.c_str(), sizeof(d.apSsid) - 1);
+  d.apSsid[sizeof(d.apSsid) - 1] = '\0';
+  d.uptimeSec = (uint32_t)(millis() / 1000UL);
+  d.lastSeenMs = millis();
+  if (d.lastSeenMs == 0) d.lastSeenMs = 1;
+}
+
+inline void loadHubDevices() {
+  memset(hubDevices, 0, sizeof(hubDevices));
+  Preferences p;
+  p.begin("hub_devs", true);
+  size_t len = p.getBytesLength("list");
+  if (len == sizeof(HubDevicePersist) * HUB_DEVICES_MAX) {
+    HubDevicePersist buf[HUB_DEVICES_MAX];
+    p.getBytes("list", buf, sizeof(buf));
+    for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+      if (!buf[i].used) continue;
+      bool zeroMac = true;
+      for (int b = 0; b < 6; b++) if (buf[i].mac[b] != 0) zeroMac = false;
+      if (zeroMac) continue;
+      int slot = -1;
+      for (int j = 0; j < HUB_DEVICES_MAX; j++) {
+        if (!hubDevices[j].used) { slot = j; break; }
+      }
+      if (slot < 0) break;
+      hubDevices[slot].used = true;
+      hubDevices[slot].known = true;
+      memcpy(hubDevices[slot].mac, buf[i].mac, 6);
+      hubDevices[slot].role = buf[i].role;
+      strncpy(hubDevices[slot].name, buf[i].name, sizeof(hubDevices[slot].name) - 1);
+      hubDevices[slot].name[sizeof(hubDevices[slot].name) - 1] = '\0';
+      hubDevices[slot].lastSeenMs = 0; // offline until heard again
+    }
+  }
+  p.end();
+  refreshHubSelfDevice();
+}
+
+inline void upsertHubDeviceFromInfo(const MeshDeviceInfoPayload& info, const uint8_t* srcMac) {
+  uint8_t devMac[6];
+  bool payloadMacOk = false;
+  for (int b = 0; b < 6; b++) if (info.mac[b] != 0) payloadMacOk = true;
+  if (payloadMacOk) {
+    memcpy(devMac, info.mac, 6);
+  } else if (srcMac != nullptr) {
+    memcpy(devMac, srcMac, 6);
+  } else {
+    return;
+  }
+
+  uint8_t selfMac[6];
+  _getLocalStaMac(selfMac);
+  if (memcmp(devMac, selfMac, 6) == 0) return;
+
+  int idx = _findHubDeviceByMac(devMac);
+  bool persistChanged = false;
+  if (idx < 0) {
+    for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+      if (!hubDevices[i].used) { idx = i; break; }
+    }
+    if (idx < 0) {
+      // Replace oldest offline non-self entry if table is full
+      unsigned long oldestMs = 0xFFFFFFFFUL;
+      for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+        if (memcmp(hubDevices[i].mac, selfMac, 6) == 0) continue;
+        if (!isHubDeviceOnline(hubDevices[i].lastSeenMs) && hubDevices[i].lastSeenMs < oldestMs) {
+          oldestMs = hubDevices[i].lastSeenMs;
+          idx = i;
+        }
+      }
+      if (idx < 0) return;
+    }
+    memset(&hubDevices[idx], 0, sizeof(HubDeviceEntry));
+    hubDevices[idx].used = true;
+    hubDevices[idx].known = true;
+    memcpy(hubDevices[idx].mac, devMac, 6);
+    persistChanged = true;
+  }
+
+  HubDeviceEntry& d = hubDevices[idx];
+  char safeName[24];
+  memset(safeName, 0, sizeof(safeName));
+  strncpy(safeName, info.name, sizeof(safeName) - 1);
+  if (d.role != info.role || strncmp(d.name, safeName, sizeof(d.name) - 1) != 0) {
+    persistChanged = true;
+  }
+  d.role = info.role;
+  strncpy(d.name, safeName, sizeof(d.name) - 1);
+  d.name[sizeof(d.name) - 1] = '\0';
+  strncpy(d.fwVersion, info.fwVersion, sizeof(d.fwVersion) - 1);
+  d.fwVersion[sizeof(d.fwVersion) - 1] = '\0';
+  strncpy(d.imageKey, info.imageKey, sizeof(d.imageKey) - 1);
+  d.imageKey[sizeof(d.imageKey) - 1] = '\0';
+  d.bmsCount = info.bmsCount;
+  d.staIp = (uint32_t)IPAddress(info.staIp[0], info.staIp[1], info.staIp[2], info.staIp[3]);
+  strncpy(d.apSsid, info.apSsid, sizeof(d.apSsid) - 1);
+  d.apSsid[sizeof(d.apSsid) - 1] = '\0';
+  d.uptimeSec = info.uptimeSec;
+  d.lastSeenMs = millis();
+  if (d.lastSeenMs == 0) d.lastSeenMs = 1;
+
+  if (persistChanged) {
+    _saveHubDevicesNvs();
+  }
+}
+
+inline void getHubDeviceCounts(uint8_t& outTotal, uint8_t& outOnline, uint8_t& outNoBat, uint8_t& outHub, uint8_t& outNode, uint8_t& outRepeater) {
+  refreshHubSelfDevice();
+  outTotal = outOnline = outNoBat = outHub = outNode = outRepeater = 0;
+  uint8_t selfMac[6];
+  _getLocalStaMac(selfMac);
+  for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+    const HubDeviceEntry& d = hubDevices[i];
+    if (!d.used) continue;
+    outTotal++;
+    bool isSelf = (memcmp(d.mac, selfMac, 6) == 0);
+    if (isSelf || isHubDeviceOnline(d.lastSeenMs)) outOnline++;
+    if (d.bmsCount == 0 && d.role != ROLE_WIFI_HUB) outNoBat++;
+    if (d.role == ROLE_WIFI_HUB) outHub++;
+    else if (d.role == ROLE_REPEATER) outRepeater++;
+    else outNode++;
+  }
+}
+
+inline bool forgetHubDevice(const uint8_t mac[6], int& outErrCode) {
+  // outErrCode: 0=ok, 1=not found, 2=self, 3=online
+  uint8_t selfMac[6];
+  _getLocalStaMac(selfMac);
+  if (memcmp(mac, selfMac, 6) == 0) { outErrCode = 2; return false; }
+  int idx = _findHubDeviceByMac(mac);
+  if (idx < 0) { outErrCode = 1; return false; }
+  if (isHubDeviceOnline(hubDevices[idx].lastSeenMs)) { outErrCode = 3; return false; }
+  memset(&hubDevices[idx], 0, sizeof(HubDeviceEntry));
+  _saveHubDevicesNvs();
+  outErrCode = 0;
+  return true;
+}
 
 // Hub ID=1 conflict tracking (external devices claiming reserved slot 1)
 #define HUB_ID_CONFLICT_MAX 8
@@ -459,8 +849,9 @@ inline uint16_t nextPacketId() {
 inline bool sendMeshPacket(uint8_t msgType, uint8_t targetOrSrcNode, uint8_t ttl, const void* payload, size_t payloadLen, uint16_t explicitPktId = 0) {
   if (!meshInitialized) return false;
 #if defined(FW_ROLE_NODE)
-  // Block all Node ESP-NOW transmissions while reserved ID=1 is configured in NVS
-  if (nodeId == 1) return false;
+  // Block battery/command/OTA transmissions while reserved ID=1 is configured in NVS.
+  // MSG_DEVICE_INFO uses nodeId=0 and MAC identity, so it remains active for discovery.
+  if (nodeId == 1 && msgType != MSG_DEVICE_INFO) return false;
 #endif
   size_t totalLen = sizeof(MeshHeader) + payloadLen;
   if (totalLen > 250) return false;
@@ -613,6 +1004,8 @@ inline void initHubPSRAM() {
       hubNodes[0].fwVersion[sizeof(hubNodes[0].fwVersion) - 1] = '\0';
       strncpy(hubNodes[0].chipCode, FW_BOARD_CODE, sizeof(hubNodes[0].chipCode) - 1);
       hubNodes[0].chipCode[sizeof(hubNodes[0].chipCode) - 1] = '\0';
+      loadHubKnownState();
+      loadHubDevices();
     }
   }
 
@@ -687,6 +1080,12 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     roleGuess = ROLE_WIFI_HUB;
   } else if (hdr.msgType == MSG_BASIC_INFO || hdr.msgType == MSG_CELLS_1_16 || hdr.msgType == MSG_CELLS_17_24 || hdr.msgType == MSG_ACK_RESP) {
     roleGuess = ROLE_BMS_NODE;
+  } else if (hdr.msgType == MSG_DEVICE_INFO && payloadLen >= sizeof(MeshDeviceInfoPayload)) {
+    MeshDeviceInfoPayload diTmp;
+    memcpy(&diTmp, payload, sizeof(diTmp));
+    if (diTmp.role == ROLE_WIFI_HUB || diTmp.role == ROLE_BMS_NODE || diTmp.role == ROLE_REPEATER) {
+      roleGuess = diTmp.role;
+    }
   }
   uint8_t activeCh = (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh >= 1 && espnowScanCurrentCh <= 13)
                        ? espnowScanCurrentCh
@@ -697,6 +1096,16 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   if (isPacketSeenAndRecord(hdr.nodeId, hdr.packetId)) {
     repeaterDedupCount++;
     return;
+  }
+  if (hdr.msgType == MSG_HEARTBEAT && payloadLen >= 5) {
+    MeshHeartbeatPayload hb;
+    memset(&hb, 0, sizeof(hb));
+    memcpy(&hb, payload, min(payloadLen, sizeof(hb)));
+    lastHubHeartbeat = millis();
+    if (payloadLen >= sizeof(MeshHeartbeatPayload)) {
+      uint32_t hip = (uint32_t)IPAddress(hb.hubIp[0], hb.hubIp[1], hb.hubIp[2], hb.hubIp[3]);
+      if (hip != 0) knownHubIp = hip;
+    }
   }
   if (hdr.ttl > 0 && hdr.msgType != MSG_OTA_REQUEST) {
     uint8_t nextIdx = (relayWriteIdx + 1) % RELAY_QUEUE_SIZE;
@@ -714,11 +1123,16 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   }
   return;
 #elif defined(FW_ROLE_NODE)
-  if (hdr.msgType == MSG_HEARTBEAT && payloadLen >= sizeof(MeshHeartbeatPayload)) {
+  if (hdr.msgType == MSG_HEARTBEAT && payloadLen >= 5) {
     if (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh != hubChannel) return;
     MeshHeartbeatPayload hb;
-    memcpy(&hb, payload, sizeof(hb));
+    memset(&hb, 0, sizeof(hb));
+    memcpy(&hb, payload, min(payloadLen, sizeof(hb)));
     lastHubHeartbeat = millis();
+    if (payloadLen >= sizeof(MeshHeartbeatPayload)) {
+      uint32_t hip = (uint32_t)IPAddress(hb.hubIp[0], hb.hubIp[1], hb.hubIp[2], hb.hubIp[3]);
+      if (hip != 0) knownHubIp = hip;
+    }
     if (srcMac && hdr.ttl == MESH_MAX_TTL) {
       memcpy(knownHubMac, srcMac, 6);
       hasKnownHubMac = true;
@@ -780,6 +1194,14 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   // Do not overwrite Hub fleet telemetry when swept onto a foreign scan channel
   if (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh != hubChannel) return;
 
+  // MSG_DEVICE_INFO is keyed by MAC and may carry nodeId == 0 ("no battery")
+  if (hdr.msgType == MSG_DEVICE_INFO && payloadLen >= sizeof(MeshDeviceInfoPayload)) {
+    MeshDeviceInfoPayload di;
+    memcpy(&di, payload, sizeof(di));
+    upsertHubDeviceFromInfo(di, srcMac);
+    return;
+  }
+
   // Slot #1 is reserved exclusively for Hub's local battery: record conflict & ignore external packets
   if (hdr.nodeId == 1 && (hdr.msgType == MSG_BASIC_INFO || hdr.msgType == MSG_CELLS_1_16 ||
                           hdr.msgType == MSG_CELLS_17_24 || hdr.msgType == MSG_ACK_RESP ||
@@ -839,10 +1261,31 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       st.fwVersion[sizeof(st.fwVersion) - 1] = '\0';
       st.chipCode[0] = '\0';
     }
-    if (payloadLen >= sizeof(MeshBasicInfoPayload)) {
+    if (payloadLen >= offsetof(MeshBasicInfoPayload, bmsName)) {
       st.staIp = (uint32_t)IPAddress(p.staIp[0], p.staIp[1], p.staIp[2], p.staIp[3]);
     } else {
       st.staIp = 0;
+    }
+    if (payloadLen > offsetof(MeshBasicInfoPayload, bmsName)) {
+      p.bmsName[sizeof(p.bmsName) - 1] = '\0';
+      if (p.bmsName[0] != '\0') {
+        updateHubNodeBmsName(hdr.nodeId, p.bmsName);
+      }
+    }
+    if (payloadLen >= offsetof(MeshBasicInfoPayload, limitA) + sizeof(uint16_t)) {
+      st.limitA = p.limitA;
+    }
+    if (payloadLen >= offsetof(MeshBasicInfoPayload, loadState) + sizeof(uint8_t)) {
+      st.loadState = (p.loadState <= 2) ? p.loadState : 0;
+    } else if (st.limitA > 0 && st.bmsConnected) {
+      float pct = (fabsf(st.current) / (float)st.limitA) * 100.0f;
+      st.loadState = (pct > 95.0f) ? 2 : (pct > 80.0f ? 1 : 0);
+    } else {
+      st.loadState = 0;
+    }
+    // Mark node known upon first valid packet with telemetry or node metadata
+    if (p.bmsConnected != 0 || p.voltage_cV > 0 || p.cellCount > 0 || p.nodeName[0] != '\0') {
+      markHubNodeKnown(hdr.nodeId);
     }
     return;
   }
@@ -1083,6 +1526,12 @@ inline void meshBroadcastTelemetry(int slotIdx) {
     info.staIp[2] = nodeStaIp[2];
     info.staIp[3] = nodeStaIp[3];
   }
+  if (sl.bmsName.length() > 0) {
+    strncpy(info.bmsName, sl.bmsName.c_str(), sizeof(info.bmsName) - 1);
+    info.bmsName[sizeof(info.bmsName) - 1] = '\0';
+  }
+  info.limitA = sl.limitA;
+  info.loadState = sl.loadState;
 
   sendMeshPacket(MSG_BASIC_INFO, txNodeId, MESH_MAX_TTL, &info, sizeof(info));
 
@@ -1656,6 +2105,60 @@ inline void handleBootButtonAndPower() {
 #endif
 }
 
+// ─── Periodic Device Info Announcement (Node & Repeater) ─
+#if defined(FW_ROLE_NODE) || defined(FW_ROLE_REPEATER)
+#define DEVICE_INFO_INTERVAL_MS 30000UL
+inline void sendDeviceInfoIfDue(unsigned long now) {
+  if (!meshInitialized || meshRadioScanLocked) return;
+  static bool sentOnce = false;
+  static unsigned long lastSentMs = 0;
+  static uint32_t lastSentIp = 0;
+  uint32_t curIp = wifiConnected ? (uint32_t)localIP : 0;
+  bool ipChanged = (curIp != lastSentIp);
+  if (sentOnce && !ipChanged && (now - lastSentMs) < DEVICE_INFO_INTERVAL_MS) return;
+
+  sentOnce = true;
+  lastSentMs = now;
+  lastSentIp = curIp;
+
+  MeshDeviceInfoPayload di;
+  memset(&di, 0, sizeof(di));
+  if (esp_wifi_get_mac(WIFI_IF_STA, di.mac) != ESP_OK) {
+    uint64_t ef = ESP.getEfuseMac();
+    for (int i = 0; i < 6; i++) di.mac[i] = (uint8_t)((ef >> (i * 8)) & 0xFF);
+  }
+  di.role = DEFAULT_DEVICE_ROLE;
+#if defined(FW_ROLE_REPEATER)
+  strncpy(di.name, "Repeater", sizeof(di.name) - 1);
+  di.bmsCount = 0;
+#else
+  String dn = nodeName.length() > 0 ? nodeName : (String("Node-") + String(nodeId));
+  strncpy(di.name, dn.c_str(), sizeof(di.name) - 1);
+  uint8_t bCnt = 0;
+  for (int i = 0; i < MAX_BMS_SLOTS; i++) {
+    if (bmsSlots[i].mac.length() > 0 || bmsSlots[i].connected) bCnt++;
+  }
+  di.bmsCount = bCnt;
+#endif
+  strncpy(di.fwVersion, FW_VERSION, sizeof(di.fwVersion) - 1);
+  strncpy(di.imageKey, FW_IMAGE_KEY, sizeof(di.imageKey) - 1);
+  if (curIp != 0) {
+    IPAddress ipObj(curIp);
+    di.staIp[0] = ipObj[0]; di.staIp[1] = ipObj[1]; di.staIp[2] = ipObj[2]; di.staIp[3] = ipObj[3];
+  }
+  String ap = getRoleAPName();
+  strncpy(di.apSsid, ap.c_str(), sizeof(di.apSsid) - 1);
+  di.uptimeSec = (uint32_t)(now / 1000UL);
+
+  // Use nodeId=0 ("no battery") or Node ID 2..10; Hub always keys MSG_DEVICE_INFO by MAC
+  uint8_t hdrNode = 0;
+#if defined(FW_ROLE_NODE)
+  hdrNode = (nodeId >= 2 && nodeId <= MESH_MAX_NODES) ? nodeId : 0;
+#endif
+  sendMeshPacket(MSG_DEVICE_INFO, hdrNode, MESH_MAX_TTL, &di, sizeof(di));
+}
+#endif
+
 // ─── Periodic Mesh Loop ───────────────────────────────────
 inline void handleMesh() {
   unsigned long now = millis();
@@ -1673,10 +2176,12 @@ inline void handleMesh() {
     }
     relayReadIdx = (relayReadIdx + 1) % RELAY_QUEUE_SIZE;
   }
+  sendDeviceInfoIfDue(now);
   return;
 #elif defined(FW_ROLE_NODE)
   processNodeOta();
   processPendingNodeCommand();
+  sendDeviceInfoIfDue(now);
   return;
 #elif defined(FW_ROLE_HUB)
   if (meshRadioScanLocked) return;
@@ -1693,8 +2198,12 @@ inline void handleMesh() {
   if (now - lastHb >= HUB_HEARTBEAT_INTERVAL) {
     lastHb = now;
     MeshHeartbeatPayload hb;
+    memset(&hb, 0, sizeof(hb));
     hb.wifiChannel = hubChannel;
     hb.hubTimestamp = (uint32_t)(now / 1000UL);
+    if (wifiConnected) {
+      hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
+    }
     sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
   }
 

@@ -14,6 +14,7 @@ import {
   Globe,
   Type,
   PlusCircle,
+  Network,
 } from 'lucide-react';
 import { appSettings, FontScale } from '../lib/appSettings';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
@@ -74,6 +75,16 @@ export const MorePage: React.FC<MorePageProps> = ({ onNavigate }) => {
         ? 'Покрокове налаштування хаба, вузла або репітера'
         : 'Step-by-step setup for Hub, Node, or Repeater',
       color: 'text-emerald-500',
+    },
+    {
+      id: 'devices',
+      icon: Network,
+      title: uk ? 'Пристрої ESP32' : 'ESP32 Devices',
+      desc: uk
+        ? 'Усі плати у мережі (хаб, вузли, репітери) та їхній веб-інтерфейс'
+        : 'All boards on the network (Hub, Nodes, Repeaters) and their web UIs',
+      color: 'text-cyan-500',
+      badge: esp32WifiService.devicesRegistry.total > 0 ? String(esp32WifiService.devicesRegistry.total) : undefined,
     },
     {
       id: 'thresholds',

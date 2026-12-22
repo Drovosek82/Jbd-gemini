@@ -244,7 +244,7 @@ inline void mqttPublishOtaStatus(const char* state, const String& msg) {
 inline void mqttPublishState() {
   if (!mqttClient.connected()) return;
 
-  PSRAM_JSON_DOC(doc, 12288);
+  PSRAM_JSON_DOC(doc, 16384);
   doc["role"] = deviceRole;
   doc["channel"] = hubChannel;
   doc["fwVersion"] = FW_VERSION;
@@ -297,12 +297,16 @@ inline void mqttPublishState() {
       JsonObject o = arr.createNestedObject();
       o["id"] = i + 1;
       if (i == 0) o["local"] = true;
+      o["known"] = isHubNodeKnown(i);
       o["name"] = String(st.name);
+      o["bmsName"] = String(st.bmsName);
       o["online"] = online;
       o["bmsConnected"] = online && st.bmsConnected;
       o["lastSeenSec"] = (i == 0) ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL);
       o["voltage"] = st.totalVoltage;
       o["current"] = st.current;
+      o["limitA"] = st.limitA;
+      o["loadState"] = (online && st.bmsConnected) ? st.loadState : 0;
       o["soc"] = st.soc;
       o["power"] = pwr;
       o["capacityRemaining"] = st.capacityRemaining;
@@ -328,6 +332,9 @@ inline void mqttPublishState() {
   doc["totalCapacityAh"] = totalCap;
   doc["remainingCapacityAh"] = remCap;
   doc["onlineCount"] = onlineCnt;
+  doc["knownCount"] = getHubKnownCount();
+  doc["breakerTotalA"] = hubBreakerTotalA;
+  doc["totalLoadState"] = hubTotalLoadState;
 
   JsonArray confArr = doc.createNestedArray("idConflicts");
   unsigned long confNow = millis();
@@ -344,6 +351,35 @@ inline void mqttPublishState() {
       co["count"] = hubIdConflicts[i].count;
       co["message"] = String(msgBuf);
     }
+  }
+
+  {
+    uint8_t dTot = 0, dOnl = 0, dNoBat = 0, dHub = 0, dNode = 0, dRep = 0;
+    getHubDeviceCounts(dTot, dOnl, dNoBat, dHub, dNode, dRep);
+    JsonObject dv = doc.createNestedObject("devices");
+    dv["total"] = dTot;
+    dv["online"] = dOnl;
+    JsonArray dl = dv.createNestedArray("list");
+    unsigned long devNow = millis();
+    uint8_t selfMac[6];
+    _getLocalStaMac(selfMac);
+    for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+      const HubDeviceEntry& d = hubDevices[i];
+      if (!d.used) continue;
+      char macStr[18];
+      formatMacAddress(d.mac, macStr, sizeof(macStr));
+      bool isSelf = (memcmp(d.mac, selfMac, 6) == 0);
+      bool onl = isSelf || isHubDeviceOnline(d.lastSeenMs);
+      JsonObject o = dl.createNestedObject();
+      o["mac"] = macStr;
+      o["role"] = (d.role == ROLE_WIFI_HUB) ? "hub" : (d.role == ROLE_REPEATER ? "repeater" : "node");
+      o["name"] = String(d.name);
+      o["ver"] = String(d.fwVersion);
+      o["ip"] = (d.staIp != 0) ? IPAddress(d.staIp).toString() : "";
+      o["batt"] = d.bmsCount;
+      o["online"] = onl;
+    }
+    (void)devNow;
   }
 
   if (doc.overflowed()) {
@@ -1257,7 +1293,7 @@ inline void mqttReconnectNonBlocking() {
     mqttTlsClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
     mqttClient.setServer(mqttHost.c_str(), mqttPort);
     mqttClient.setCallback(onMqttMessage);
-    mqttClient.setBufferSize(8192);
+    mqttClient.setBufferSize(12288);
     mqttClient.setSocketTimeout(5);
     mqttClientConfigured = true;
   }
