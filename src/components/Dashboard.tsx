@@ -74,7 +74,9 @@ export const Dashboard: React.FC = () => {
   const connectedOnlineNodes = onlineNodes.filter((n) => n.bmsConnected);
   const rawSelectedNode = esp32WifiService.nodesList.find((n) => n.id === esp32WifiService.selectedNodeId);
   const selectedNode = rawSelectedNode && isMqttHubOffline ? { ...rawSelectedNode, online: false } : rawSelectedNode;
-  const selectedNodeWebUrl = getNodeWebUrl(selectedNode?.ip);
+  const selectedNodeIp =
+    selectedNode?.ip || (selectedNode?.local || selectedNode?.id === 1 ? esp32WifiService.getHubWebIp() : '');
+  const selectedNodeWebUrl = getNodeWebUrl(selectedNodeIp);
   const selectedNoBms = Boolean(selectedNode?.online && !selectedNode.bmsConnected);
   const hasAggregated = onlineNodes.length > 0;
   const isDemoFleet = esp32WifiService.isDemoMode;
@@ -428,7 +430,7 @@ export const Dashboard: React.FC = () => {
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>
-                  {tAgg.openNodeWeb} ({selectedNode?.ip})
+                  {tAgg.openNodeWeb} ({selectedNodeIp})
                 </span>
               </a>
             ) : (

@@ -149,32 +149,22 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {hubUrl && (
-              isRemoteMqtt ? (
-                <button
-                  type="button"
-                  disabled
-                  title={uk ? 'Адреса доступна лише в тій самій Wi-Fi мережі' : 'Address is available only on the same Wi-Fi network'}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 opacity-60 cursor-not-allowed"
-                  style={{
-                    backgroundColor: 'var(--bg-card-alt)',
-                    borderColor: 'var(--border-card)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{uk ? 'Адреса доступна лише в тій самій Wi-Fi мережі' : 'Address is available only on the same Wi-Fi network'}</span>
-                </button>
-              ) : (
-                <a
-                  href={hubUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors"
-                >
-                  <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{uk ? 'Відкрити веб-інтерфейс хаба' : 'Open Hub web UI'}</span>
-                </a>
-              )
+              <a
+                href={hubUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={
+                  isRemoteMqtt
+                    ? uk
+                      ? 'Відкриття локальної адреси працює лише в тій самій Wi-Fi мережі'
+                      : 'Opening the local address works only on the same Wi-Fi network'
+                    : undefined
+                }
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors"
+              >
+                <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{uk ? 'Відкрити веб-інтерфейс хаба' : 'Open Hub web UI'}</span>
+              </a>
             )}
 
             {isWifi && (
@@ -327,36 +317,27 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0 sm:justify-end">
                   {webUrl && (
-                    isRemoteMqtt ? (
-                      <button
-                        type="button"
-                        disabled
-                        className="min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold opacity-60 cursor-not-allowed inline-flex items-center gap-1.5"
-                        style={{
-                          backgroundColor: 'var(--bg-card-alt)',
-                          borderColor: 'var(--border-card)',
-                          color: 'var(--text-muted)',
-                        }}
-                      >
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>{uk ? 'Адреса доступна лише в тій самій Wi-Fi мережі' : 'Address is available only on the same Wi-Fi network'}</span>
-                      </button>
-                    ) : (
-                      <a
-                        href={webUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors hover:brightness-110"
-                        style={{
-                          backgroundColor: 'rgba(34, 211, 238, 0.10)',
-                          borderColor: 'rgba(34, 211, 238, 0.35)',
-                          color: 'var(--accent-cyan)',
-                        }}
-                      >
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>{uk ? 'Відкрити веб-інтерфейс' : 'Open web UI'}</span>
-                      </a>
-                    )
+                    <a
+                      href={webUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={
+                        isRemoteMqtt
+                          ? uk
+                            ? 'Відкриття локальної адреси працює лише в тій самій Wi-Fi мережі'
+                            : 'Opening the local address works only on the same Wi-Fi network'
+                          : undefined
+                      }
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors hover:brightness-110"
+                      style={{
+                        backgroundColor: 'rgba(34, 211, 238, 0.10)',
+                        borderColor: 'rgba(34, 211, 238, 0.35)',
+                        color: 'var(--accent-cyan)',
+                      }}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{uk ? 'Відкрити веб-інтерфейс' : 'Open web UI'}</span>
+                    </a>
                   )}
 
                   {canForget && (

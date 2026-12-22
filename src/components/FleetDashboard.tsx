@@ -570,37 +570,27 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {hubWebUrl && (
-            isRemoteMqtt ? (
-              <button
-                type="button"
-                disabled
-                title={uk ? 'Адреса доступна лише в тій самій Wi-Fi мережі' : 'Address is available only on the same Wi-Fi network'}
-                className="min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 opacity-60 cursor-not-allowed"
-                style={{
-                  backgroundColor: 'var(--bg-card-alt)',
-                  borderColor: 'var(--border-card)',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="hidden lg:inline">{uk ? 'Адреса доступна лише в тій самій Wi-Fi мережі' : 'Same Wi-Fi only'}</span>
-              </button>
-            ) : (
-              <a
-                href={hubWebUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors hover:brightness-110"
-                style={{
-                  backgroundColor: 'rgba(34, 211, 238, 0.10)',
-                  borderColor: 'rgba(34, 211, 238, 0.35)',
-                  color: 'var(--accent-cyan)',
-                }}
-              >
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">{uk ? 'Відкрити веб-інтерфейс хаба' : 'Open Hub web UI'}</span>
-              </a>
-            )
+            <a
+              href={hubWebUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={
+                isRemoteMqtt
+                  ? uk
+                    ? 'Відкриття локальної адреси працює лише в тій самій Wi-Fi мережі'
+                    : 'Opening the local address works only on the same Wi-Fi network'
+                  : undefined
+              }
+              className="min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors hover:brightness-110"
+              style={{
+                backgroundColor: 'rgba(34, 211, 238, 0.10)',
+                borderColor: 'rgba(34, 211, 238, 0.35)',
+                color: 'var(--accent-cyan)',
+              }}
+            >
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">{uk ? 'Відкрити веб-інтерфейс хаба' : 'Open Hub web UI'}</span>
+            </a>
           )}
           <SourceBadge kind={sourceKind} onClick={() => openConnect()} />
           {sourceKind === 'wifi' && (
@@ -1040,34 +1030,27 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 </p>
               </div>
               {selectedNodeWebUrl && (
-                isRemoteMqtt ? (
-                  <span
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold opacity-60 shrink-0"
-                    style={{
-                      backgroundColor: 'var(--bg-card-alt)',
-                      borderColor: 'var(--border-card)',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{uk ? 'Адреса доступна лише в тій самій Wi-Fi мережі' : 'Address is available only on the same Wi-Fi network'}</span>
-                  </span>
-                ) : (
-                  <a
-                    href={selectedNodeWebUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors hover:brightness-110 shrink-0"
-                    style={{
-                      backgroundColor: 'rgba(34, 211, 238, 0.10)',
-                      borderColor: 'rgba(34, 211, 238, 0.35)',
-                      color: 'var(--accent-cyan)',
-                    }}
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{selectedNode?.ip || esp32WifiService.getHubWebIp()}</span>
-                  </a>
-                )
+                <a
+                  href={selectedNodeWebUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={
+                    isRemoteMqtt
+                      ? uk
+                        ? 'Відкриття локальної адреси працює лише в тій самій Wi-Fi мережі'
+                        : 'Opening the local address works only on the same Wi-Fi network'
+                      : undefined
+                  }
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors hover:brightness-110 shrink-0"
+                  style={{
+                    backgroundColor: 'rgba(34, 211, 238, 0.10)',
+                    borderColor: 'rgba(34, 211, 238, 0.35)',
+                    color: 'var(--accent-cyan)',
+                  }}
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{selectedNode?.ip || esp32WifiService.getHubWebIp()}</span>
+                </a>
               )}
             </div>
 
