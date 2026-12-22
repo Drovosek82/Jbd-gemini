@@ -520,6 +520,11 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
               <strong>{uk ? 'Що робити: ' : 'What to do: '}</strong>
               {hint.whatToDo}
             </p>
+            {status.message && status.message !== status.error && (
+              <div className="rounded-lg bg-black/25 border border-rose-500/25 px-2.5 py-1.5 font-mono text-[11px] text-rose-100/85 break-all">
+                {status.message}
+              </div>
+            )}
           </div>
         );
       })()}

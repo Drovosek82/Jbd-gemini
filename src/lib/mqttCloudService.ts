@@ -910,6 +910,7 @@ class MqttCloudService {
               bytesDone: Number(d.bytesDone || 0),
               bytesTotal: Number(d.bytesTotal || 0),
               error: errStr,
+              message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : undefined,
               version: ver,
               expectedVersion: sameTarget ? prev.expectedVersion : undefined,
               ts: msgTs,
@@ -965,6 +966,12 @@ class MqttCloudService {
               bytesDone: Number(d.bytesDone ?? (sameTarget ? prev.bytesDone : 0)),
               bytesTotal: Number(d.bytesTotal ?? (sameTarget ? prev.bytesTotal : 0)),
               error: nextErr,
+              message:
+                typeof d.message === 'string' && d.message.trim()
+                  ? d.message.trim()
+                  : typeof this.otaMessage === 'string' && this.otaMessage.trim()
+                  ? this.otaMessage.trim()
+                  : undefined,
               version: this.nodeOtaStatus.version || (sameTarget ? prev.version : undefined),
               expectedVersion: sameTarget ? prev.expectedVersion : undefined,
               ts: Math.floor(now / 1000),

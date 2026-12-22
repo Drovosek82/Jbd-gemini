@@ -200,6 +200,7 @@ export interface UnifiedOtaStatus {
   bytesDone: number;
   bytesTotal: number;
   error?: string;
+  message?: string;
   version?: string;
   expectedVersion?: string;
   ts: number;
@@ -1109,6 +1110,7 @@ class Esp32WifiService {
         bytesDone: Number(d.bytesDone || 0),
         bytesTotal: Number(d.bytesTotal || 0),
         error: errStr,
+        message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : undefined,
         version: typeof d.version === 'string' && d.version ? d.version : prev?.version,
         expectedVersion: prev?.target === target && prev?.nodeId === nodeId ? prev.expectedVersion : undefined,
         ts: Number(d.ts || Math.floor(now / 1000)),
