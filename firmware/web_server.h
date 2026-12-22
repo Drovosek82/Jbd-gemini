@@ -1554,9 +1554,38 @@ inline bool otaUploadOk = false;
 inline String otaErrorMsg = "";
 inline size_t otaFullSize = 0;
 
+inline void handleApiOtaStatus() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+
+  StaticJsonDocument<512> doc;
+  doc["target"] = otaStatusTarget.length() > 0 ? otaStatusTarget : ((deviceRole == ROLE_WIFI_HUB) ? String("hub") : String("node"));
+  doc["nodeId"] = (otaStatusNodeId > 0) ? otaStatusNodeId : ((deviceRole == ROLE_WIFI_HUB) ? 1 : nodeId);
+  doc["phase"] = otaStatusPhase;
+  doc["progress"] = otaStatusProgress;
+  doc["bytesDone"] = otaStatusBytesDone;
+  doc["bytesTotal"] = otaStatusBytesTotal;
+  doc["error"] = otaStatusError;
+  doc["ts"] = otaNowTs();
+  doc["version"] = otaStatusVersion.length() > 0 ? otaStatusVersion : String(FW_VERSION);
+  doc["fwVersion"] = FW_VERSION;
+  doc["state"] = mqttOtaState;
+  doc["percent"] = mqttOtaPercent;
+  doc["message"] = mqttOtaMessage;
+  doc["allowOta"] = mqttAllowOta;
+  doc["allowMosfet"] = mqttAllowMosfet;
+
+  String res;
+  serializeJson(doc, res);
+  server.send(200, "application/json", res);
+}
+
 inline void handleUpdateUpload() {
   markWebActivity();
   HTTPUpload& upload = server.upload();
+  const char* selfTarget = (deviceRole == ROLE_WIFI_HUB) ? "hub" : "node";
+  const uint8_t selfNodeId = (deviceRole == ROLE_WIFI_HUB) ? 1 : nodeId;
 
   switch (upload.status) {
     case UPLOAD_FILE_START:
@@ -1568,16 +1597,25 @@ inline void handleUpdateUpload() {
                     safeCStr(upload.filename.c_str(), "firmware.bin"), (unsigned)otaFullSize);
       if (otaFullSize > 2000000UL) {
         otaErrorMsg = STR_OTA_FILE_TOO_LARGE;
+        otaSetUnifiedState(selfTarget, selfNodeId, "error", 0, 0, (uint32_t)otaFullSize, "invalid_firmware_size");
         Serial.printf("[OTA] Rejected oversized image: %u bytes\n", (unsigned)otaFullSize);
         break;
       }
+#if !defined(FW_ROLE_REPEATER)
+      stopBleProvisioning();
+#endif
       otaUpdateStart();
       if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
         otaErrorMsg = Update.errorString();
         Update.abort();
+        otaSetUnifiedState(selfTarget, selfNodeId, "error", 0, 0, (uint32_t)otaFullSize, "flash_write_error");
         Serial.printf("[OTA] Begin failed: %s\n", safeCStr(otaErrorMsg.c_str(), "unknown"));
+#if !defined(FW_ROLE_REPEATER)
+        resumeBleProvisioning();
+#endif
       } else {
         otaInProgress = true;
+        otaSetUnifiedState(selfTarget, selfNodeId, "flashing", 0, 0, (uint32_t)otaFullSize, "");
       }
       break;
 
@@ -1587,13 +1625,20 @@ inline void handleUpdateUpload() {
         otaErrorMsg = Update.errorString();
         Update.abort();
         otaInProgress = false;
+        otaSetUnifiedState(selfTarget, selfNodeId, "error", otaStatusProgress, (uint32_t)upload.totalSize, (uint32_t)otaFullSize, "flash_write_error");
         Serial.printf("[OTA] Write failed: %s\n", safeCStr(otaErrorMsg.c_str(), "unknown"));
+#if !defined(FW_ROLE_REPEATER)
+        resumeBleProvisioning();
+#endif
         break;
       }
       if (otaFullSize > 0) {
         size_t pctVal = (upload.totalSize * 100) / otaFullSize;
         if (pctVal > 100) pctVal = 100;
         otaUpdateProgress((int)pctVal);
+        otaSetUnifiedState(selfTarget, selfNodeId, "flashing", (uint8_t)pctVal, (uint32_t)upload.totalSize, (uint32_t)otaFullSize, "");
+      } else {
+        otaSetUnifiedState(selfTarget, selfNodeId, "flashing", otaStatusProgress, (uint32_t)upload.totalSize, 0, "");
       }
       break;
 
@@ -1603,11 +1648,17 @@ inline void handleUpdateUpload() {
         otaUploadOk = true;
         otaUpdateProgress(100);
         otaUpdateComplete();
+        uint32_t finTotal = (uint32_t)(otaFullSize > 0 ? otaFullSize : upload.totalSize);
+        otaSetUnifiedState(selfTarget, selfNodeId, "rebooting", 100, (uint32_t)upload.totalSize, finTotal, "");
         Serial.printf("[OTA] End OK (%u bytes)\n", (unsigned)upload.totalSize);
       } else {
         otaErrorMsg = Update.errorString();
         Update.abort();
+        otaSetUnifiedState(selfTarget, selfNodeId, "error", otaStatusProgress, (uint32_t)upload.totalSize, (uint32_t)otaFullSize, "flash_write_error");
         Serial.printf("[OTA] End failed: %s\n", safeCStr(otaErrorMsg.c_str(), "unknown"));
+#if !defined(FW_ROLE_REPEATER)
+        resumeBleProvisioning();
+#endif
       }
       otaInProgress = false;
       break;
@@ -1619,7 +1670,11 @@ inline void handleUpdateUpload() {
       }
       otaUploadOk = false;
       if (otaErrorMsg.length() == 0) otaErrorMsg = "Upload aborted";
+      otaSetUnifiedState(selfTarget, selfNodeId, "error", otaStatusProgress, otaStatusBytesDone, otaStatusBytesTotal, "ota_aborted");
       Serial.println("[OTA] Upload aborted");
+#if !defined(FW_ROLE_REPEATER)
+      resumeBleProvisioning();
+#endif
       break;
   }
 }
@@ -2210,6 +2265,8 @@ inline void initWebServer() {
   server.on("/save",            HTTP_ANY,     handleSave);
   server.on("/update",          HTTP_POST,    handleUpdateResponse, handleUpdateUpload);
   server.on("/update",          HTTP_OPTIONS, handleOptions);
+  server.on("/api/ota/status",  HTTP_GET,     handleApiOtaStatus);
+  server.on("/api/ota/status",  HTTP_OPTIONS, handleOptions);
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
   server.on("/ota/node.bin",    HTTP_GET, []() {
     if (!hubNodeOtaActive || hubNodeOtaBinBuffer == nullptr || hubNodeOtaBinSize == 0) {
@@ -2222,12 +2279,23 @@ inline void initWebServer() {
     server.send(200, "application/octet-stream", "");
     WiFiClient client = server.client();
     size_t sent = 0;
+    hubNodeOtaBytesSent = 0;
     while (sent < hubNodeOtaBinSize && client.connected()) {
       size_t toWrite = 1024;
       if (hubNodeOtaBinSize - sent < toWrite) toWrite = hubNodeOtaBinSize - sent;
       size_t written = client.write(hubNodeOtaBinBuffer + sent, toWrite);
       if (written == 0) break;
       sent += written;
+      hubNodeOtaBytesSent = (uint32_t)sent;
+      hubNodeOtaLastProgressMs = millis();
+      otaStatusBytesDone = (uint32_t)sent;
+      otaStatusBytesTotal = (uint32_t)hubNodeOtaBinSize;
+      otaStatusProgress = (uint8_t)((sent * 100UL) / hubNodeOtaBinSize);
+      if (sent >= hubNodeOtaBinSize) {
+        otaStatusPhase = "node_flashing";
+      } else {
+        otaStatusPhase = "ap_transfer";
+      }
       yield();
     }
   });

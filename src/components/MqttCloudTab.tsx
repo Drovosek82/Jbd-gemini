@@ -64,6 +64,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   const [testDetail, setTestDetail] = useState<string>('');
   const [highlightMissing, setHighlightMissing] = useState(false);
   const [formValidationMsg, setFormValidationMsg] = useState<string | null>(null);
+  const [confirmHubOta, setConfirmHubOta] = useState(false);
 
   useEffect(() => {
     const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
@@ -528,19 +529,52 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             <div>{uk ? 'Дозвіл OTA:' : 'OTA allowed:'} <b>{mqttCloudService.allowOta ? (uk ? 'так' : 'yes') : (uk ? 'ні (вимкнено на платі)' : 'no (disabled on board)')}</b></div>
           </div>
           <HubOtaStatusBanner />
-          <button
-            type="button"
-            disabled={!mqttCloudService.allowOta}
-            onClick={() => {
-              if (!mqttCloudService.allowOta) return;
-              if (window.confirm(uk ? 'Оновити прошивку хаба? Хаб перезавантажиться.' : 'Update hub firmware? The hub will reboot.')) {
-                mqttCloudService.publishOtaUpdate();
-              }
-            }}
-            className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
-          >
-            {uk ? 'Оновити прошивку хаба' : 'Update hub firmware'}
-          </button>
+          {confirmHubOta ? (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-xs font-semibold text-amber-300">
+                {uk
+                  ? 'Оновити прошивку хаба? Хаб перезавантажиться.'
+                  : 'Update hub firmware? The hub will reboot.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmHubOta(false);
+                  mqttCloudService.startOptimisticOta('hub', 1);
+                  const sent = mqttCloudService.publishOtaUpdate();
+                  if (!sent) {
+                    mqttCloudService.setUnifiedOtaError(
+                      'hub',
+                      1,
+                      mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'
+                    );
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer"
+              >
+                {uk ? 'Підтвердити' : 'Confirm'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmHubOta(false)}
+                className="px-3 py-1.5 rounded-xl border border-slate-600 text-xs font-semibold cursor-pointer hover:bg-white/5"
+              >
+                {uk ? 'Скасувати' : 'Cancel'}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={!mqttCloudService.allowOta}
+              onClick={() => {
+                if (!mqttCloudService.allowOta) return;
+                setConfirmHubOta(true);
+              }}
+              className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
+            >
+              {uk ? 'Оновити прошивку хаба' : 'Update hub firmware'}
+            </button>
+          )}
         </div>
       )}
 

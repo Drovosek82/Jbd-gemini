@@ -1,53 +1,41 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, CheckCircle2, XCircle, X, Clock } from 'lucide-react';
-import { mqttCloudService, MqttNodeOtaStatus } from '../lib/mqttCloudService';
-import { esp32WifiService } from '../lib/esp32WifiService';
+import {
+  Loader2,
+  CheckCircle2,
+  XCircle,
+  X,
+  Clock,
+  AlertTriangle,
+} from 'lucide-react';
+import {
+  mqttCloudService,
+  MqttNodeOtaStatus,
+  UnifiedOtaStatus,
+  isUnifiedOtaActivePhase,
+  normalizeUnifiedOtaPhase,
+} from '../lib/mqttCloudService';
+import { esp32WifiService, getBatteryDisplayName } from '../lib/esp32WifiService';
 import { langManager } from '../lib/i18n';
 import { getFriendlyError } from '../lib/friendlyErrors';
+
+export function formatOtaBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${Math.round(kb)} KB`;
+  return `${(kb / 1024).toFixed(2)} MB`;
+}
 
 export function formatOtaError(err: string | undefined, lang: 'uk' | 'en'): string {
   const code = (err || '').trim();
   if (!code) return lang === 'uk' ? 'Невідома помилка' : 'Unknown error';
-  const uk = lang === 'uk';
-
-  const map: Record<string, string> = {
-    already_latest: uk ? 'Вузол уже має найновішу версію прошивки' : 'Node is already on the latest version',
-    disabled: uk ? 'Віддалене OTA вимкнено на хабі (увімкніть allowOta)' : 'Remote OTA is disabled on Hub (enable allowOta)',
-    ota_in_progress: uk ? 'Інше оновлення OTA вже виконується на хабі' : 'Another OTA update is already in progress on Hub',
-    hub_offline: uk ? 'Хаб не підключений до Wi-Fi або MQTT' : 'Hub is offline from Wi-Fi or MQTT',
-    invalid_node: uk ? 'Невірний номер вузла' : 'Invalid node ID',
-    hub_battery_update_with_hub: uk
-      ? 'Це батарея хаба, оновлюється разом із хабом'
-      : 'This is the Hub battery; it updates together with the Hub',
-    node_offline: uk ? 'Вузол зараз офлайн' : 'Target node is offline',
-    unknown_image_key: uk ? 'Невідомий тип прошивки вузла (оновіть вузол вручну)' : 'Unknown node firmware imageKey (update manually once)',
-    manifest_https_begin_failed: uk ? 'Хаб не зміг відкрити запит до manifest.json' : 'Hub failed to start HTTPS request for manifest.json',
-    manifest_json_error: uk ? 'Помилка розбору manifest.json' : 'Failed to parse manifest.json',
-    firmware_https_begin_failed: uk ? 'Хаб не зміг відкрити завантаження .bin прошивки' : 'Hub failed to start firmware HTTPS download',
-    invalid_firmware_size: uk ? 'Некоректний розмір файлу прошивки' : 'Invalid firmware file size',
-    size_mismatch: uk ? 'Розмір завантаженого файлу не збігається з manifest.json' : 'Downloaded firmware size mismatch',
-    out_of_psram: uk ? 'Недостатньо вільної PSRAM на хабі для буфера прошивки' : 'Not enough free PSRAM on Hub for firmware buffer',
-    download_truncated: uk ? 'Завантаження прошивки на хаб обірвалося' : 'Firmware download to Hub was truncated',
-    md5_mismatch: uk ? 'Контрольна сума MD5 не збігається' : 'Firmware MD5 checksum mismatch',
-    node_timeout: uk ? 'Вузол не відповів на запит OTA за 20 с (перевірте дальність до хаба)' : 'Node did not respond to OTA request within 20s',
-    progress_timeout: uk ? 'Немає прогресу від вузла понад 60 с' : 'No OTA progress from node for 60s',
-    reboot_timeout: uk ? 'Вузол не повернувся в мережу з новою версією за 3 хв' : 'Node did not reconnect with new version within 3 min',
-    total_timeout: uk ? 'Перевищено загальний ліміт часу OTA (10 хв)' : 'Total OTA timeout exceeded (10 min)',
-  };
-
-  if (/це батарея хаба|hub battery/i.test(code)) {
-    return map.hub_battery_update_with_hub;
-  }
-  if (map[code]) return `${map[code]} (${code})`;
-  if (code.startsWith('manifest_http_')) {
-    const c = code.replace('manifest_http_', '');
-    return uk ? `Помилка HTTP ${c} при читанні manifest.json` : `HTTP ${c} while fetching manifest.json`;
-  }
-  if (code.startsWith('firmware_http_')) {
-    const c = code.replace('firmware_http_', '');
-    return uk ? `Помилка HTTP ${c} при завантаженні прошивки` : `HTTP ${c} while downloading firmware`;
-  }
-  return code;
+  const info = getFriendlyError({
+    domain: 'ota',
+    errorCode: code,
+    rawError: code,
+    lang,
+  });
+  return `${info.title} (${code})`;
 }
 
 export function formatNodeOtaStage(status: MqttNodeOtaStatus, lang: 'uk' | 'en'): string {
@@ -60,15 +48,21 @@ export function formatNodeOtaStage(status: MqttNodeOtaStatus, lang: 'uk' | 'en')
     case 'accepted':
       return uk ? 'Вузол підтвердив готовність до OTA' : 'Node accepted OTA request';
     case 'connecting':
-      return uk ? 'Вузол підключається до тимчасової Wi-Fi точки Хаба...' : 'Node is connecting to Hub temporary Wi-Fi AP...';
+      return uk
+        ? 'Вузол підключається до тимчасової Wi-Fi точки Хаба...'
+        : 'Node is connecting to Hub temporary Wi-Fi AP...';
     case 'downloading':
       return uk
         ? `Завантаження прошивки у вузол (${status.percent || 0}%)`
         : `Uploading firmware to Node (${status.percent || 0}%)`;
     case 'verifying':
-      return uk ? 'Перевірка цілісності MD5 та флеш-пам’яті...' : 'Verifying MD5 and flash partition integrity...';
+      return uk
+        ? 'Перевірка цілісності MD5 та флеш-пам’яті...'
+        : 'Verifying MD5 and flash partition integrity...';
     case 'rebooting':
-      return uk ? 'Перезавантаження вузла з новою прошивкою...' : 'Node is rebooting with new firmware...';
+      return uk
+        ? 'Перезавантаження вузла з новою прошивкою...'
+        : 'Node is rebooting with new firmware...';
     case 'ok':
       return uk
         ? 'Оновлення завершено успішно! Вузол повернувся в мережу.'
@@ -116,14 +110,203 @@ export function formatHubOtaStateLabel(state: string, lang: 'uk' | 'en'): string
   }
 }
 
+export function formatUnifiedPhaseLabel(
+  status: UnifiedOtaStatus,
+  lang: 'uk' | 'en'
+): string {
+  const uk = lang === 'uk';
+  switch (status.phase) {
+    case 'manifest':
+      return uk
+        ? 'Перевірка manifest.json на GitHub...'
+        : 'Fetching manifest.json from GitHub...';
+    case 'downloading':
+      return status.target === 'node'
+        ? uk
+          ? 'Хаб завантажує прошивку вузла з GitHub у PSRAM...'
+          : 'Hub is downloading node firmware from GitHub to PSRAM...'
+        : uk
+        ? 'Завантаження прошивки з GitHub...'
+        : 'Downloading firmware from GitHub...';
+    case 'flashing':
+      return uk
+        ? 'Запис прошивки у флеш-пам’ять...'
+        : 'Writing firmware to flash memory...';
+    case 'ap_transfer':
+      return uk
+        ? 'Передача прошивки на вузол через тимчасову Wi-Fi точку Хаба...'
+        : 'Transferring firmware to node over Hub temporary Wi-Fi AP...';
+    case 'node_flashing':
+      return uk
+        ? 'Вузол записує прошивку та перевіряє MD5...'
+        : 'Node is writing firmware and verifying MD5...';
+    case 'rebooting':
+      return uk
+        ? 'Перезавантаження плати та очікування виходу онлайн...'
+        : 'Rebooting board and waiting for it to come back online...';
+    case 'done':
+      return uk
+        ? 'Оновлення завершено! Плата повернулася в мережу з новою версією.'
+        : 'Update completed! Board returned online with the new version.';
+    case 'error':
+      return uk ? 'Помилка під час оновлення' : 'Update failed';
+    default:
+      return uk ? 'Очікування' : 'Idle';
+  }
+}
+
+function getUnifiedStepIndex(status: UnifiedOtaStatus): number {
+  if (status.target === 'node') {
+    switch (status.phase) {
+      case 'manifest':
+      case 'downloading':
+        return 0;
+      case 'ap_transfer':
+        return 1;
+      case 'node_flashing':
+      case 'flashing':
+        return 2;
+      case 'rebooting':
+      case 'done':
+        return 3;
+      default:
+        return -1;
+    }
+  }
+  switch (status.phase) {
+    case 'manifest':
+      return 0;
+    case 'downloading':
+      return 1;
+    case 'flashing':
+      return 2;
+    case 'rebooting':
+    case 'done':
+      return 3;
+    default:
+      return -1;
+  }
+}
+
+function resolveDisplayedUnifiedOta(filterNodeId?: number): UnifiedOtaStatus | null {
+  const mqttUni = mqttCloudService.unifiedOtaStatus;
+  const wifiUni = esp32WifiService.wifiOtaStatus;
+
+  let candidate: UnifiedOtaStatus | null = null;
+  if (mqttUni && wifiUni) {
+    const mqttActive = isUnifiedOtaActivePhase(mqttUni.phase);
+    const wifiActive = isUnifiedOtaActivePhase(wifiUni.phase);
+    if (mqttActive !== wifiActive) {
+      candidate = mqttActive ? mqttUni : wifiUni;
+    } else {
+      candidate = mqttUni.updatedAt >= wifiUni.updatedAt ? mqttUni : wifiUni;
+    }
+  } else {
+    candidate = mqttUni || wifiUni;
+  }
+
+  // Backward-compatible fallback for older firmware publishing only legacy nodeOtaStatus or hubOtaState
+  if (!candidate) {
+    const mqttNode = mqttCloudService.nodeOtaStatus;
+    const wifiNode = esp32WifiService.nodeOtaStatus;
+    const legacyNode =
+      mqttNode && (!wifiNode || mqttNode.updatedAt >= wifiNode.updatedAt)
+        ? mqttNode
+        : wifiNode;
+    if (legacyNode && legacyNode.node > 0 && legacyNode.state !== 'idle') {
+      let phase = normalizeUnifiedOtaPhase(undefined, legacyNode.state);
+      if (legacyNode.error) phase = 'error';
+      const sig = `node:${legacyNode.node}:${phase}:${legacyNode.error || ''}:${legacyNode.version || ''}`;
+      if (
+        sig !== mqttCloudService.dismissedUnifiedOtaSig &&
+        `node:${legacyNode.node}:${legacyNode.state}:${legacyNode.error || ''}:${legacyNode.version || ''}` !==
+          mqttCloudService.dismissedNodeOtaSig
+      ) {
+        candidate = {
+          target: 'node',
+          nodeId: legacyNode.node,
+          phase,
+          progress: Math.max(0, Math.min(100, legacyNode.percent || 0)),
+          bytesDone: 0,
+          bytesTotal: 0,
+          error: legacyNode.error,
+          version: legacyNode.version,
+          ts: Math.floor(legacyNode.updatedAt / 1000),
+          updatedAt: legacyNode.updatedAt,
+          rebootStartedAt: phase === 'rebooting' ? legacyNode.updatedAt : undefined,
+          source: mqttNode === legacyNode ? 'mqtt' : 'wifi',
+        };
+      }
+    }
+  }
+
+  if (!candidate) {
+    const useMqttHub = mqttCloudService.connectionState === 'connected';
+    const hubState = useMqttHub ? mqttCloudService.otaState : esp32WifiService.hubOtaState;
+    const hubMsg = useMqttHub ? mqttCloudService.otaMessage : esp32WifiService.hubOtaMessage;
+    const hubPct = useMqttHub ? mqttCloudService.otaPercent : esp32WifiService.hubOtaPercent;
+    if (hubState === 'downloading' || hubState === 'error' || hubState === 'success') {
+      const phase =
+        hubState === 'error' ? 'error' : hubState === 'success' ? 'rebooting' : 'downloading';
+      const sig = `hub:1:${phase}:${hubState === 'error' ? hubMsg : ''}:`;
+      const legacySig = `hub:${hubState}:${hubMsg}`;
+      if (
+        sig !== mqttCloudService.dismissedUnifiedOtaSig &&
+        legacySig !== mqttCloudService.dismissedHubOtaSig
+      ) {
+        const now = Date.now();
+        candidate = {
+          target: 'hub',
+          nodeId: 1,
+          phase,
+          progress: hubState === 'success' ? 100 : Math.max(0, Math.min(100, hubPct || 0)),
+          bytesDone: 0,
+          bytesTotal: 0,
+          error: hubState === 'error' ? hubMsg || 'ota_failed' : undefined,
+          version: useMqttHub ? mqttCloudService.fwVersion : esp32WifiService.hubVersion,
+          ts: Math.floor(now / 1000),
+          updatedAt: now,
+          rebootStartedAt: phase === 'rebooting' ? now : undefined,
+          source: useMqttHub ? 'mqtt' : 'wifi',
+        };
+      }
+    }
+  }
+
+  if (!candidate || candidate.phase === 'idle') return null;
+  if (filterNodeId && (candidate.target !== 'node' || candidate.nodeId !== filterNodeId)) {
+    return null;
+  }
+
+  const sig = `${candidate.target}:${candidate.nodeId}:${candidate.phase}:${candidate.error || ''}:${candidate.version || ''}`;
+  if (
+    (candidate.phase === 'done' || candidate.phase === 'error') &&
+    (sig === mqttCloudService.dismissedUnifiedOtaSig ||
+      sig === esp32WifiService.dismissedWifiOtaSig)
+  ) {
+    return null;
+  }
+
+  // Note: 'error' NEVER auto-expires — it remains visible until next OTA run or clicking Close.
+  // Only auto-expire orphaned 'done' after 15 minutes of inactivity.
+  if (candidate.phase === 'done' && Date.now() - candidate.updatedAt > 900000) {
+    return null;
+  }
+
+  return candidate;
+}
+
 interface HubOtaStatusBannerProps {
-  /** Only show banner when active (or recently finished and not dismissed). */
   filterNodeId?: number;
+  queueRemaining?: number;
+  onStopQueue?: () => void;
   className?: string;
 }
 
 export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
   filterNodeId,
+  queueRemaining = 0,
+  onStopQueue,
   className = '',
 }) => {
   const [, setTick] = useState(0);
@@ -140,279 +323,276 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
     };
   }, []);
 
+  const status = resolveDisplayedUnifiedOta(filterNodeId);
+  const isActive = Boolean(status && isUnifiedOtaActivePhase(status.phase));
+
+  // 1s ticker while OTA is active (especially reboot wait timer)
+  useEffect(() => {
+    if (!isActive) return;
+    const id = window.setInterval(() => setTick((v) => v + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [isActive]);
+
+  if (!status) return null;
+
   const lang = langManager.lang;
   const uk = lang === 'uk';
 
-  // Prefer MQTT nodeOtaStatus if fresher, else local Wi-Fi Hub nodeOtaStatus
-  const mqttNode = mqttCloudService.nodeOtaStatus;
-  const wifiNode = esp32WifiService.nodeOtaStatus;
-  const nodeOta: MqttNodeOtaStatus | null =
-    mqttNode && (!wifiNode || mqttNode.updatedAt >= wifiNode.updatedAt) ? mqttNode : wifiNode;
+  const isErr = status.phase === 'error';
+  const isOk = status.phase === 'done';
+  const isRebooting = status.phase === 'rebooting';
+  const isFinished = isErr || isOk;
 
-  const isNodeVisible =
-    nodeOta !== null &&
-    nodeOta.node > 0 &&
-    nodeOta.state !== 'idle' &&
-    (!filterNodeId || nodeOta.node === filterNodeId);
+  const rebootElapsedSec =
+    isRebooting && status.rebootStartedAt
+      ? Math.max(0, Math.floor((Date.now() - status.rebootStartedAt) / 1000))
+      : 0;
+  const rebootTimedOut = isRebooting && rebootElapsedSec >= 90;
 
-  const nodeFinished = isNodeVisible && (nodeOta.state === 'ok' || nodeOta.state === 'error');
-  const nodeSig = isNodeVisible
-    ? `node:${nodeOta.node}:${nodeOta.state}:${nodeOta.error || ''}:${nodeOta.version || ''}`
-    : '';
-  const showNode =
-    isNodeVisible &&
-    !(nodeFinished && nodeSig === mqttCloudService.dismissedNodeOtaSig) &&
-    (nodeOta.active !== false || nodeFinished) &&
-    Date.now() - nodeOta.updatedAt < 660000;
+  const pct =
+    isRebooting || isOk || status.phase === 'node_flashing'
+      ? Math.max(0, Math.min(100, status.progress || 100))
+      : Math.max(0, Math.min(100, status.progress || 0));
 
-  // Hub self-OTA
-  const useMqttHub = mqttCloudService.connectionState === 'connected';
-  const hubState = useMqttHub ? mqttCloudService.otaState : esp32WifiService.hubOtaState;
-  const hubMsg = useMqttHub ? mqttCloudService.otaMessage : esp32WifiService.hubOtaMessage;
-  const hubPct = useMqttHub ? mqttCloudService.otaPercent : esp32WifiService.hubOtaPercent;
-  const hubVisible = hubState === 'downloading' || hubState === 'error' || hubState === 'success';
-  const hubFinished = hubState === 'error' || hubState === 'success';
-  const hubSig = `hub:${hubState}:${hubMsg}`;
-  const showHub =
-    !filterNodeId &&
-    hubVisible &&
-    !(hubFinished && hubSig === mqttCloudService.dismissedHubOtaSig);
+  const resolvedTargetTitle = (() => {
+    if (status.target === 'hub') {
+      return uk ? 'Оновлення Хаба (батарея №1)' : 'Hub Update (Battery #1)';
+    }
+    const found = esp32WifiService.nodesList.find((n) => n.id === status.nodeId);
+    const name =
+      status.nodeName ||
+      (found ? getBatteryDisplayName(status.nodeId, found.name, found.bmsName, uk) : '');
+    const suffix = name && !name.includes(`#${status.nodeId}`) ? ` · ${name}` : '';
+    return uk
+      ? `Оновлення Вузла #${status.nodeId}${suffix}`
+      : `Node #${status.nodeId} Update${suffix}`;
+  })();
 
-  if (!showNode && !showHub) return null;
+  const steps =
+    status.target === 'node'
+      ? uk
+        ? ['1. На Хаб (GitHub)', '2. Wi-Fi передача', '3. Запис у вузол', '4. Перезапуск']
+        : ['1. To Hub (GitHub)', '2. Wi-Fi transfer', '3. Node flash', '4. Reboot']
+      : uk
+      ? ['1. Manifest', '2. Завантаження', '3. Прошивка', '4. Перезапуск']
+      : ['1. Manifest', '2. Download', '3. Flashing', '4. Reboot'];
 
-  const steps = uk
-    ? ['1. Хаб (GitHub)', '2. Wi-Fi з’єднання', '3. Запис у вузол', '4. Перезапуск']
-    : ['1. Hub (GitHub)', '2. Wi-Fi link', '3. Node flash', '4. Reboot'];
+  const stepIdx = getUnifiedStepIndex(status);
+  const accentColor = isErr
+    ? '#fb7185'
+    : isOk
+    ? 'var(--accent-emerald)'
+    : rebootTimedOut
+    ? '#fbbf24'
+    : 'var(--accent-cyan)';
 
-  if (showNode && nodeOta) {
-    const isErr = nodeOta.state === 'error';
-    const isOk = nodeOta.state === 'ok';
-    const stepIdx = getNodeOtaStepIndex(nodeOta.state);
-    const pct =
-      nodeOta.state === 'verifying' || nodeOta.state === 'rebooting' || isOk
-        ? 100
-        : Math.max(0, Math.min(100, nodeOta.percent || 0));
-
-    return (
-      <div
-        role="status"
-        className={`rounded-2xl border p-3.5 sm:p-4 space-y-2.5 ${className}`}
-        style={{
-          backgroundColor: isErr
-            ? 'rgba(244, 63, 94, 0.10)'
-            : isOk
-            ? 'rgba(52, 211, 153, 0.10)'
-            : 'rgba(34, 211, 238, 0.10)',
-          borderColor: isErr
-            ? 'rgba(244, 63, 94, 0.45)'
-            : isOk
-            ? 'rgba(52, 211, 153, 0.45)'
-            : 'rgba(34, 211, 238, 0.45)',
-        }}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            {isErr ? (
-              <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
-            ) : isOk ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            ) : (
-              <Loader2 className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
-            )}
-            <span
-              className="text-xs sm:text-sm font-bold"
-              style={{
-                color: isErr ? '#fb7185' : isOk ? 'var(--accent-emerald)' : 'var(--accent-cyan)',
-              }}
-            >
-              {uk ? `OTA через хаб · Вузол #${nodeOta.node}` : `Hub OTA · Node #${nodeOta.node}`}
-            </span>
-            {nodeOta.version && (
-              <span className="text-[11px] font-mono px-1.5 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/15 text-cyan-300">
-                v{nodeOta.version}
-              </span>
-            )}
-            {typeof nodeOta.elapsedSec === 'number' && nodeOta.elapsedSec > 0 && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-400">
-                <Clock className="w-3 h-3" />
-                {nodeOta.elapsedSec}{uk ? ' с' : 's'}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {!nodeFinished && (
-              <span className="text-xs font-mono font-bold text-cyan-300">{pct}%</span>
-            )}
-            {nodeFinished && (
-              <button
-                type="button"
-                aria-label={uk ? 'Закрити' : 'Dismiss'}
-                onClick={() => {
-                  mqttCloudService.dismissedNodeOtaSig = nodeSig;
-                  setTick((v) => v + 1);
-                }}
-                className="p-1 rounded-lg hover:bg-white/10 text-slate-400 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
-          {formatNodeOtaStage(nodeOta, lang)}
-        </p>
-
-        {isErr && (() => {
-          const hint = getFriendlyError({
-            domain: 'ota',
-            errorCode: nodeOta.error,
-            rawError: nodeOta.error,
-            lang,
-          });
-          return (
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-              <strong style={{ color: 'var(--text-primary)' }}>{uk ? 'Що робити: ' : 'What to do: '}</strong>
-              {hint.whatToDo}
-            </p>
-          );
-        })()}
-
-        {!isErr && (
-          <div className="grid grid-cols-4 gap-1.5 pt-0.5">
-            {steps.map((label, i) => {
-              const done = isOk || i < stepIdx;
-              const current = !isOk && i === stepIdx;
-              return (
-                <div key={label} className="space-y-1">
-                  <div
-                    className="h-1.5 rounded-full transition-all"
-                    style={{
-                      backgroundColor: done
-                        ? '#34d399'
-                        : current
-                        ? '#22d3ee'
-                        : 'rgba(148, 163, 184, 0.25)',
-                    }}
-                  />
-                  <div
-                    className="text-[10px] truncate"
-                    style={{
-                      color: done
-                        ? 'var(--accent-emerald)'
-                        : current
-                        ? 'var(--accent-cyan)'
-                        : 'var(--text-muted)',
-                      fontWeight: current ? 700 : 500,
-                    }}
-                  >
-                    {label}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {!nodeFinished && (
-          <div className="w-full h-2 rounded-full bg-slate-800/70 overflow-hidden">
-            <div
-              className="h-2 rounded-full bg-cyan-400 transition-all duration-300"
-              style={{ width: `${Math.max(5, pct)}%` }}
-            />
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // Render Hub self-OTA status
-  const isErr = hubState === 'error';
-  const isOk = hubState === 'success';
-  const pct = isOk ? 100 : Math.max(0, Math.min(100, hubPct || 0));
+  const handleDismiss = () => {
+    mqttCloudService.dismissUnifiedOta();
+    setTick((v) => v + 1);
+  };
 
   return (
     <div
       role="status"
-      className={`rounded-2xl border p-3.5 sm:p-4 space-y-2 ${className}`}
+      className={`rounded-2xl border p-4 sm:p-5 space-y-3 transition-all ${className}`}
       style={{
         backgroundColor: isErr
           ? 'rgba(244, 63, 94, 0.10)'
           : isOk
           ? 'rgba(52, 211, 153, 0.10)'
-          : 'rgba(251, 191, 36, 0.10)',
+          : rebootTimedOut
+          ? 'rgba(245, 158, 11, 0.10)'
+          : 'rgba(34, 211, 238, 0.10)',
         borderColor: isErr
           ? 'rgba(244, 63, 94, 0.45)'
           : isOk
           ? 'rgba(52, 211, 153, 0.45)'
-          : 'rgba(251, 191, 36, 0.45)',
+          : rebootTimedOut
+          ? 'rgba(245, 158, 11, 0.50)'
+          : 'rgba(34, 211, 238, 0.45)',
       }}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Header Row */}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
           {isErr ? (
-            <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <XCircle className="w-5 h-5 text-rose-400 shrink-0" />
           ) : isOk ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+          ) : rebootTimedOut ? (
+            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
           ) : (
-            <Loader2 className="w-4 h-4 text-amber-400 animate-spin shrink-0" />
+            <Loader2 className="w-5 h-5 text-cyan-400 animate-spin shrink-0" />
           )}
-          <span
-            className="text-xs sm:text-sm font-bold"
-            style={{
-              color: isErr ? '#fb7185' : isOk ? 'var(--accent-emerald)' : 'var(--accent-amber)',
-            }}
-          >
-            {uk ? 'OTA самого хаба' : 'Hub Firmware OTA'} · {formatHubOtaStateLabel(hubState, lang)}
+
+          <span className="text-xs sm:text-sm font-bold" style={{ color: accentColor }}>
+            {resolvedTargetTitle}
           </span>
+
+          {(status.version || status.expectedVersion) && (
+            <span className="text-[11px] font-mono px-1.5 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/15 text-cyan-300">
+              v{status.version || status.expectedVersion}
+            </span>
+          )}
+
+          {isRebooting && (
+            <span
+              className={`inline-flex items-center gap-1 text-[11px] font-mono px-1.5 py-0.5 rounded ${
+                rebootTimedOut
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                  : 'text-slate-400'
+              }`}
+            >
+              <Clock className="w-3 h-3" />
+              {rebootElapsedSec}
+              {uk ? ' с / 90 с' : 's / 90s'}
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {!hubFinished && pct > 0 && (
-            <span className="text-xs font-mono font-bold text-amber-300">{pct}%</span>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {!isFinished && (
+            <span className="text-xs font-mono font-bold text-cyan-300">
+              {status.phase === 'manifest' && pct === 0 ? '...' : `${pct}%`}
+              {status.bytesTotal > 0
+                ? ` · ${formatOtaBytes(status.bytesDone)} / ${formatOtaBytes(status.bytesTotal)}`
+                : status.bytesDone > 0
+                ? ` · ${formatOtaBytes(status.bytesDone)}`
+                : ''}
+            </span>
           )}
-          {hubFinished && (
+
+          {queueRemaining > 0 && onStopQueue && (
+            <>
+              <span className="text-xs opacity-75">
+                {uk ? 'Черга:' : 'Queue:'} {queueRemaining}{' '}
+                {uk ? 'залишилось' : 'left'}
+              </span>
+              <button
+                type="button"
+                onClick={onStopQueue}
+                className="px-2 py-0.5 rounded text-xs bg-rose-600/30 hover:bg-rose-600/50 text-rose-300 font-semibold cursor-pointer"
+              >
+                {uk ? 'Зупинити' : 'Stop'}
+              </button>
+            </>
+          )}
+
+          {(isFinished || rebootTimedOut) && (
             <button
               type="button"
-              aria-label={uk ? 'Закрити' : 'Dismiss'}
-              onClick={() => {
-                mqttCloudService.dismissedHubOtaSig = hubSig;
-                setTick((v) => v + 1);
-              }}
-              className="p-1 rounded-lg hover:bg-white/10 text-slate-400 cursor-pointer"
+              onClick={handleDismiss}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer"
+              style={{ color: 'var(--text-primary)' }}
             >
               <X className="w-3.5 h-3.5" />
+              <span>{uk ? 'Закрити' : 'Close'}</span>
             </button>
           )}
         </div>
       </div>
 
-      {hubMsg && (
-        <p className="text-xs sm:text-sm" style={{ color: 'var(--text-primary)' }}>
-          {hubMsg}
-        </p>
-      )}
+      {/* Stage Description */}
+      <p className="text-xs sm:text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+        {formatUnifiedPhaseLabel(status, lang)}
+      </p>
 
+      {/* Prominent Error Box with Exact Code & Hint */}
       {isErr && (() => {
         const hint = getFriendlyError({
           domain: 'ota',
-          rawError: hubMsg,
+          errorCode: status.error,
+          rawError: status.error,
           lang,
         });
         return (
-          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            <strong style={{ color: 'var(--text-primary)' }}>{uk ? 'Що робити: ' : 'What to do: '}</strong>
-            {hint.whatToDo}
-          </p>
+          <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 space-y-1.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-rose-300">{hint.title}</span>
+              {status.error && (
+                <code className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/35 font-mono text-[11px] text-rose-200">
+                  {status.error}
+                </code>
+              )}
+            </div>
+            <p className="text-rose-100/90 leading-relaxed">{hint.whatHappened}</p>
+            <p className="text-rose-200/90 leading-relaxed">
+              <strong>{uk ? 'Що робити: ' : 'What to do: '}</strong>
+              {hint.whatToDo}
+            </p>
+          </div>
         );
       })()}
 
-      {!hubFinished && (
-        <div className="w-full h-2 rounded-full bg-slate-800/70 overflow-hidden">
+      {/* Reboot Wait Timeout Warning (>90s) */}
+      {rebootTimedOut && (
+        <div className="rounded-xl border border-amber-500/45 bg-amber-950/35 p-3 flex items-start gap-2 text-xs text-amber-200 leading-relaxed">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span>
+            {uk
+              ? 'Плата не вийшла на зв’язок протягом 90 с після перезапуску. Перевірте живлення та Wi-Fi, або закрийте це повідомлення після перевірки статусу.'
+              : 'Device did not reconnect within 90 seconds after rebooting. Check power and Wi-Fi, or close this notice once verified.'}
+          </span>
+        </div>
+      )}
+
+      {/* 4-Step Pipeline Indicator */}
+      {!isErr && (
+        <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+          {steps.map((label, i) => {
+            const done = isOk || i < stepIdx;
+            const current = !isOk && i === stepIdx;
+            return (
+              <div key={label} className="space-y-1">
+                <div
+                  className="h-1.5 rounded-full transition-all"
+                  style={{
+                    backgroundColor: done
+                      ? '#34d399'
+                      : current
+                      ? rebootTimedOut
+                        ? '#fbbf24'
+                        : '#22d3ee'
+                      : 'rgba(148, 163, 184, 0.25)',
+                  }}
+                />
+                <div
+                  className="text-[10px] truncate"
+                  style={{
+                    color: done
+                      ? 'var(--accent-emerald)'
+                      : current
+                      ? rebootTimedOut
+                        ? '#fbbf24'
+                        : 'var(--accent-cyan)'
+                      : 'var(--text-muted)',
+                    fontWeight: current ? 700 : 500,
+                  }}
+                >
+                  {label}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Progress Bar */}
+      {!isFinished && (
+        <div className="w-full h-2.5 rounded-full bg-slate-800/70 overflow-hidden">
           <div
-            className="h-2 rounded-full bg-amber-400 transition-all duration-300"
-            style={{ width: `${Math.max(5, pct)}%` }}
+            className={`h-2.5 rounded-full transition-all duration-300 ${
+              status.phase === 'manifest' && pct === 0
+                ? 'bg-cyan-400/80 animate-pulse'
+                : rebootTimedOut
+                ? 'bg-amber-400'
+                : 'bg-cyan-400'
+            }`}
+            style={{
+              width: `${
+                status.phase === 'manifest' && pct === 0 ? 15 : Math.max(4, pct)
+              }%`,
+            }}
           />
         </div>
       )}

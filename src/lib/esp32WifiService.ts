@@ -180,6 +180,85 @@ export interface HistoryPoint {
   soc: number;
 }
 
+export type UnifiedOtaPhase =
+  | 'idle'
+  | 'manifest'
+  | 'downloading'
+  | 'flashing'
+  | 'ap_transfer'
+  | 'node_flashing'
+  | 'rebooting'
+  | 'done'
+  | 'error';
+
+export interface UnifiedOtaStatus {
+  target: 'hub' | 'node';
+  nodeId: number;
+  nodeName?: string;
+  phase: UnifiedOtaPhase;
+  progress: number;
+  bytesDone: number;
+  bytesTotal: number;
+  error?: string;
+  version?: string;
+  expectedVersion?: string;
+  ts: number;
+  updatedAt: number;
+  rebootStartedAt?: number;
+  source: 'mqtt' | 'wifi' | 'optimistic';
+}
+
+export function isUnifiedOtaActivePhase(phase?: string | null): boolean {
+  return (
+    phase === 'manifest' ||
+    phase === 'downloading' ||
+    phase === 'flashing' ||
+    phase === 'ap_transfer' ||
+    phase === 'node_flashing' ||
+    phase === 'rebooting'
+  );
+}
+
+export function normalizeUnifiedOtaPhase(
+  rawPhase?: string | null,
+  legacyState?: string | null
+): UnifiedOtaPhase {
+  const p = (rawPhase || '').trim().toLowerCase();
+  if (
+    p === 'idle' ||
+    p === 'manifest' ||
+    p === 'downloading' ||
+    p === 'flashing' ||
+    p === 'ap_transfer' ||
+    p === 'node_flashing' ||
+    p === 'rebooting' ||
+    p === 'done' ||
+    p === 'error'
+  ) {
+    return p;
+  }
+  const s = (legacyState || '').trim().toLowerCase();
+  switch (s) {
+    case 'downloading_hub':
+    case 'downloading':
+      return 'downloading';
+    case 'accepted':
+    case 'connecting':
+      return 'ap_transfer';
+    case 'verifying':
+      return 'node_flashing';
+    case 'rebooting':
+      return 'rebooting';
+    case 'ok':
+    case 'success':
+      return 'done';
+    case 'error':
+      return 'error';
+    default:
+      return 'idle';
+  }
+}
+
 class Esp32WifiService {
   public status: Esp32WifiStatus = {
     state: 'disconnected',
@@ -208,6 +287,8 @@ class Esp32WifiService {
   public hubOtaState: string = 'idle';
   public hubOtaMessage: string = '';
   public hubOtaPercent: number = 0;
+  public wifiOtaStatus: UnifiedOtaStatus | null = null;
+  public dismissedWifiOtaSig: string = '';
   public nodeOtaStatus: {
     active?: boolean;
     node: number;
@@ -253,6 +334,7 @@ class Esp32WifiService {
   public discoveredDevices: Esp32Device[] = [];
 
   private pollTimer: any = null;
+  private otaPollTimer: any = null;
   public isScanning = false;
   private listeners: Set<() => void> = new Set();
   private pollCycleCounter: number = 0;
@@ -328,6 +410,7 @@ class Esp32WifiService {
 
   public startDemoFleet() {
     this.stopPolling();
+    this.stopOtaPolling();
     this.isDemoMode = true;
     this.status = {
       state: 'disconnected',
@@ -567,6 +650,7 @@ class Esp32WifiService {
       this.startPolling();
       await this.fetchNodes();
       await this.fetchDevices();
+      await this.fetchOtaStatus();
       this.notify();
       return true;
     } else {
@@ -583,6 +667,7 @@ class Esp32WifiService {
 
   public disconnect() {
     this.stopPolling();
+    this.stopOtaPolling();
     this.hasHubSnapshot = false;
     this.lastNodesFetchMs = 0;
     this.devicesRegistry = {
@@ -883,6 +968,179 @@ class Esp32WifiService {
     }
   }
 
+  public stopOtaPolling() {
+    if (this.otaPollTimer) {
+      clearInterval(this.otaPollTimer);
+      this.otaPollTimer = null;
+    }
+  }
+
+  public syncOtaPolling() {
+    if (this.isDemoMode || (!this.isConnected() && this.wifiOtaStatus?.phase !== 'rebooting')) {
+      this.stopOtaPolling();
+      return;
+    }
+    const active =
+      isUnifiedOtaActivePhase(this.wifiOtaStatus?.phase) ||
+      isUnifiedOtaActivePhase(normalizeUnifiedOtaPhase(undefined, this.hubOtaState)) ||
+      isUnifiedOtaActivePhase(normalizeUnifiedOtaPhase(undefined, this.nodeOtaStatus?.state));
+    if (active) {
+      if (!this.otaPollTimer) {
+        this.otaPollTimer = setInterval(() => {
+          this.fetchOtaStatus();
+        }, 1000);
+      }
+    } else {
+      this.stopOtaPolling();
+    }
+  }
+
+  public startOptimisticWifiOta(
+    target: 'hub' | 'node',
+    nodeId: number,
+    expectedVersion?: string,
+    nodeName?: string
+  ) {
+    this.dismissedWifiOtaSig = '';
+    this.wifiOtaStatus = {
+      target,
+      nodeId,
+      nodeName,
+      phase: 'manifest',
+      progress: 0,
+      bytesDone: 0,
+      bytesTotal: 0,
+      version: expectedVersion,
+      expectedVersion,
+      ts: Math.floor(Date.now() / 1000),
+      updatedAt: Date.now(),
+      source: 'optimistic',
+    };
+    this.syncOtaPolling();
+    this.notify();
+  }
+
+  public dismissWifiOta() {
+    if (this.wifiOtaStatus) {
+      const s = this.wifiOtaStatus;
+      this.dismissedWifiOtaSig = `${s.target}:${s.nodeId}:${s.phase}:${s.error || ''}:${s.version || ''}`;
+    }
+    this.wifiOtaStatus = null;
+    this.stopOtaPolling();
+    this.notify();
+  }
+
+  public async fetchOtaStatus(): Promise<UnifiedOtaStatus | null> {
+    if (this.isDemoMode) return null;
+    if (!this.status.activeIp && !this.isConnected()) return null;
+
+    try {
+      const baseUrl = this.getBaseUrl();
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 1800);
+
+      const res = await fetch(`${baseUrl}/api/ota/status`, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: this.getHeaders(),
+      }).catch(() => null);
+
+      clearTimeout(timeoutId);
+
+      if (!res || !res.ok) {
+        // If rebooting, keep waiting and keep polling until timeout or reconnect
+        if (this.wifiOtaStatus?.phase === 'rebooting') {
+          this.notify();
+        }
+        return this.wifiOtaStatus;
+      }
+
+      const d = await res.json().catch(() => null);
+      if (!d || typeof d !== 'object') return this.wifiOtaStatus;
+
+      if (typeof d.state === 'string') this.hubOtaState = d.state;
+      if (typeof d.message === 'string') this.hubOtaMessage = d.message;
+      if (typeof d.percent === 'number') this.hubOtaPercent = d.percent;
+      if (typeof d.fwVersion === 'string') this.hubVersion = d.fwVersion;
+
+      const target: 'hub' | 'node' = d.target === 'node' ? 'node' : 'hub';
+      const nodeId = Number(d.nodeId || (target === 'hub' ? 1 : 0));
+      let phase = normalizeUnifiedOtaPhase(d.phase, d.state);
+      const errStr = typeof d.error === 'string' && d.error.trim() ? d.error.trim() : undefined;
+      if (errStr) phase = 'error';
+
+      const prev = this.wifiOtaStatus;
+      const now = Date.now();
+
+      // If hub rebooted and came back with 'idle' on /api/ota/status, confirm completion if version matches
+      if (phase === 'idle' && prev?.phase === 'rebooting') {
+        const currentVer = String(d.fwVersion || '');
+        if (!prev.expectedVersion || !currentVer || currentVer === prev.expectedVersion) {
+          this.wifiOtaStatus = {
+            ...prev,
+            phase: 'done',
+            progress: 100,
+            bytesDone: prev.bytesTotal || prev.bytesDone,
+            version: currentVer || prev.version,
+            updatedAt: now,
+            source: 'wifi',
+          };
+          this.stopOtaPolling();
+          this.notify();
+          return this.wifiOtaStatus;
+        }
+      }
+
+      if (phase === 'idle') {
+        // Do not wipe recent optimistic state or completed/errored banner immediately
+        if (prev && prev.source === 'optimistic' && now - prev.updatedAt < 10000) {
+          return prev;
+        }
+        this.stopOtaPolling();
+        return this.wifiOtaStatus;
+      }
+
+      const nextStatus: UnifiedOtaStatus = {
+        target,
+        nodeId,
+        nodeName: prev?.target === target && prev?.nodeId === nodeId ? prev.nodeName : undefined,
+        phase,
+        progress: Math.max(0, Math.min(100, Number(d.progress ?? d.percent ?? 0))),
+        bytesDone: Number(d.bytesDone || 0),
+        bytesTotal: Number(d.bytesTotal || 0),
+        error: errStr,
+        version: typeof d.version === 'string' && d.version ? d.version : prev?.version,
+        expectedVersion: prev?.target === target && prev?.nodeId === nodeId ? prev.expectedVersion : undefined,
+        ts: Number(d.ts || Math.floor(now / 1000)),
+        updatedAt: now,
+        rebootStartedAt:
+          phase === 'rebooting'
+            ? prev?.phase === 'rebooting'
+              ? prev.rebootStartedAt || now
+              : now
+            : undefined,
+        source: 'wifi',
+      };
+
+      const sig = `${nextStatus.target}:${nextStatus.nodeId}:${nextStatus.phase}:${nextStatus.error || ''}:${nextStatus.version || ''}`;
+      if ((phase === 'done' || phase === 'error') && sig === this.dismissedWifiOtaSig) {
+        this.stopOtaPolling();
+        return this.wifiOtaStatus;
+      }
+
+      this.wifiOtaStatus = nextStatus;
+      if (isUnifiedOtaActivePhase(phase)) {
+        this.syncOtaPolling();
+      } else {
+        this.stopOtaPolling();
+      }
+      this.notify();
+      return this.wifiOtaStatus;
+    } catch {
+      return this.wifiOtaStatus;
+    }
+  }
+
   /**
    * Fetch all 10 mesh nodes status from Wi-Fi Hub
    */
@@ -983,6 +1241,35 @@ class Esp32WifiService {
             this.knownCount = typeof data.knownCount === 'number'
               ? Number(data.knownCount)
               : this.nodesList.filter(isNodeKnown).length;
+            if (this.wifiOtaStatus?.phase === 'rebooting') {
+              const s = this.wifiOtaStatus;
+              if (s.target === 'hub') {
+                const ver = String(data.fwVersion || '');
+                if (!s.expectedVersion || ver === s.expectedVersion) {
+                  this.wifiOtaStatus = {
+                    ...s,
+                    phase: 'done',
+                    progress: 100,
+                    bytesDone: s.bytesTotal || s.bytesDone,
+                    version: ver || s.version,
+                    updatedAt: Date.now(),
+                  };
+                }
+              } else {
+                const nd = this.nodesList.find((x) => x.id === s.nodeId);
+                if (nd?.online && (!s.expectedVersion || nd.version === s.expectedVersion)) {
+                  this.wifiOtaStatus = {
+                    ...s,
+                    phase: 'done',
+                    progress: 100,
+                    bytesDone: s.bytesTotal || s.bytesDone,
+                    version: nd.version || s.version,
+                    updatedAt: Date.now(),
+                  };
+                }
+              }
+            }
+            this.syncOtaPolling();
             this.notify();
           }
         }

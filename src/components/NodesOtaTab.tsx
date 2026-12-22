@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  XCircle,
   ArrowUpCircle,
   Radio,
   Clock,
@@ -14,7 +13,11 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import { mqttCloudService, MqttNodeOtaStatus } from '../lib/mqttCloudService';
+import {
+  mqttCloudService,
+  MqttNodeOtaStatus,
+  isUnifiedOtaActivePhase,
+} from '../lib/mqttCloudService';
 import {
   esp32WifiService,
   getBatteryDisplayName,
@@ -24,7 +27,7 @@ import { bleManager } from '../lib/bleManager';
 import { firmwareUpdates, resolveLocalizedNotes } from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
 import { FirmwareManifest } from '../lib/espWebFlasher';
-import { formatNodeOtaStage, getNodeOtaStepIndex } from './HubOtaStatusBanner';
+import { HubOtaStatusBanner } from './HubOtaStatusBanner';
 
 interface NodesOtaTabProps {
   isDark: boolean;
@@ -227,24 +230,37 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
       ? rawOtaStatus
       : null;
 
+  const unifiedOta =
+    mqttCloudService.unifiedOtaStatus &&
+    (!esp32WifiService.wifiOtaStatus ||
+      mqttCloudService.unifiedOtaStatus.updatedAt >= esp32WifiService.wifiOtaStatus.updatedAt)
+      ? mqttCloudService.unifiedOtaStatus
+      : esp32WifiService.wifiOtaStatus;
+
   const isOtaInProgress =
-    otaStatus !== null &&
-    otaStatus.state !== 'idle' &&
-    otaStatus.state !== 'ok' &&
-    otaStatus.state !== 'error';
+    (otaStatus !== null &&
+      otaStatus.state !== 'idle' &&
+      otaStatus.state !== 'ok' &&
+      otaStatus.state !== 'error') ||
+    isUnifiedOtaActivePhase(unifiedOta?.phase);
 
   // Single node update execution
   const executeSingleNodeUpdate = async (nodeItem: NodeDisplayItem) => {
     setSelectedNodeForOta(null);
     setLocalError(null);
     setIsSubmitting(true);
+    mqttCloudService.startOptimisticOta('node', nodeItem.id, nodeItem.latestVer, nodeItem.name);
     try {
       const res = await mqttCloudService.sendNodeOtaCommand(nodeItem.id);
       if (!res.ok) {
-        setLocalError(res.error || 'Failed to start node update');
+        const err = res.error || 'node_ota_failed';
+        mqttCloudService.setUnifiedOtaError('node', nodeItem.id, err, nodeItem.name);
+        setLocalError(err);
       }
     } catch (err: any) {
-      setLocalError(err?.message || String(err));
+      const errMsg = err?.message || String(err);
+      mqttCloudService.setUnifiedOtaError('node', nodeItem.id, errMsg, nodeItem.name);
+      setLocalError(errMsg);
     } finally {
       setIsSubmitting(false);
     }
@@ -258,28 +274,49 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     if (isOtaInProgress) return;
 
     // Check last finished status
-    if (otaStatus && otaStatus.state === 'ok') {
+    const finishedOk =
+      (otaStatus && otaStatus.state === 'ok') ||
+      (unifiedOta && unifiedOta.target === 'node' && unifiedOta.phase === 'done');
+    const finishedErr =
+      otaStatus && otaStatus.state === 'error'
+        ? otaStatus.error || 'error'
+        : unifiedOta && unifiedOta.target === 'node' && unifiedOta.phase === 'error'
+        ? unifiedOta.error || 'error'
+        : null;
+
+    if (finishedOk) {
       // Completed current node, dequeue it
       setQueueNodeIds((prev) => prev.slice(1));
       return;
     }
 
-    if (otaStatus && otaStatus.state === 'error') {
+    if (finishedErr) {
       // Failed on current node, stop update all queue
       setIsUpdatingAll(false);
-      setLocalError(`Update All halted: Node ${otaStatus.node} failed with ${otaStatus.error || 'error'}`);
+      setLocalError(`Update All halted: Node ${queueNodeIds[0]} failed with ${finishedErr}`);
       return;
     }
 
     // Start next node in queue
     const nextNodeId = queueNodeIds[0];
     if (nextNodeId) {
-      mqttCloudService.sendNodeOtaCommand(nextNodeId).catch((err) => {
-        setLocalError(`Node ${nextNodeId} start error: ${err?.message || String(err)}`);
+      const nodeMeta = nodes.find((x) => x.id === nextNodeId);
+      mqttCloudService.startOptimisticOta('node', nextNodeId, nodeMeta?.latestVer, nodeMeta?.name);
+      mqttCloudService.sendNodeOtaCommand(nextNodeId).then((res) => {
+        if (!res.ok) {
+          const err = res.error || 'node_ota_failed';
+          mqttCloudService.setUnifiedOtaError('node', nextNodeId, err, nodeMeta?.name);
+          setLocalError(`Node ${nextNodeId} start error: ${err}`);
+          setIsUpdatingAll(false);
+        }
+      }).catch((err) => {
+        const msg = err?.message || String(err);
+        mqttCloudService.setUnifiedOtaError('node', nextNodeId, msg, nodeMeta?.name);
+        setLocalError(`Node ${nextNodeId} start error: ${msg}`);
         setIsUpdatingAll(false);
       });
     }
-  }, [isUpdatingAll, queueNodeIds, isOtaInProgress, otaStatus]);
+  }, [isUpdatingAll, queueNodeIds, isOtaInProgress, otaStatus, unifiedOta]);
 
   const handleStartUpdateAll = () => {
     const updatable = nodes.filter((n) => n.hasUpdate).map((n) => n.id);
@@ -301,8 +338,6 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   const subtleCardClass = isDark
     ? 'bg-slate-950/60 border-slate-800 text-slate-200'
     : 'bg-slate-50 border-slate-200 text-slate-800';
-
-  const formatStage = (status: MqttNodeOtaStatus) => formatNodeOtaStage(status, lang);
 
   const updatableCount = nodes.filter((n) => n.hasUpdate).length;
   const lastCheckText = firmwareUpdates.lastCheckedAt
@@ -420,143 +455,11 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
         )}
       </div>
 
-      {/* Active OTA Progress Card */}
-      {otaStatus && otaStatus.state !== 'idle' && (
-        <div
-          className={`rounded-2xl border p-5 space-y-3 transition-all ${
-            otaStatus.state === 'error'
-              ? isDark
-                ? 'bg-rose-950/20 border-rose-800/60 text-rose-200'
-                : 'bg-rose-50 border-rose-200 text-rose-900'
-              : otaStatus.state === 'ok'
-              ? isDark
-                ? 'bg-emerald-950/20 border-emerald-800/60 text-emerald-200'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : isDark
-              ? 'bg-cyan-950/25 border-cyan-800/60 text-cyan-200'
-              : 'bg-cyan-50 border-cyan-200 text-cyan-950'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              {otaStatus.state === 'error' ? (
-                <XCircle className="w-5 h-5 text-rose-500 shrink-0" />
-              ) : otaStatus.state === 'ok' ? (
-                <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
-              ) : (
-                <Loader2 className="w-5 h-5 text-cyan-500 animate-spin shrink-0" />
-              )}
-              <span className="font-bold text-sm sm:text-base">
-                {t.nodeOtaProgressTitle} #{otaStatus.node}
-              </span>
-              {otaStatus.version && (
-                <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-600/20 border border-cyan-500/30 font-mono">
-                  v{otaStatus.version}
-                </span>
-              )}
-              {typeof otaStatus.elapsedSec === 'number' && otaStatus.elapsedSec > 0 && (
-                <span className="inline-flex items-center gap-1 text-xs font-mono opacity-75">
-                  <Clock className="w-3.5 h-3.5" />
-                  {otaStatus.elapsedSec}{lang === 'uk' ? ' с' : 's'}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
-              {otaStatus.state !== 'error' && otaStatus.state !== 'ok' && (
-                <span className="text-xs font-mono font-bold text-cyan-400">
-                  {otaStatus.state === 'verifying' || otaStatus.state === 'rebooting'
-                    ? '100%'
-                    : `${Math.max(0, Math.min(100, otaStatus.percent || 0))}%`}
-                </span>
-              )}
-              {isUpdatingAll && (
-                <>
-                  <span className="text-xs opacity-75">
-                    {lang === 'uk' ? 'Черга "Оновити всі":' : 'Queue "Update All":'}{' '}
-                    {queueNodeIds.length} {lang === 'uk' ? 'вузлів залишилось' : 'nodes left'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={cancelUpdateAll}
-                    className="px-2 py-0.5 rounded text-xs bg-rose-600/30 hover:bg-rose-600/50 text-rose-300 font-semibold cursor-pointer"
-                  >
-                    {lang === 'uk' ? 'Зупинити' : 'Stop'}
-                  </button>
-                </>
-              )}
-              {(otaStatus.state === 'ok' || otaStatus.state === 'error') && !isUpdatingAll && (
-                <button
-                  type="button"
-                  aria-label={lang === 'uk' ? 'Закрити' : 'Dismiss'}
-                  onClick={() => {
-                    mqttCloudService.dismissedNodeOtaSig = `node:${otaStatus.node}:${otaStatus.state}:${otaStatus.error || ''}:${otaStatus.version || ''}`;
-                    mqttCloudService.nodeOtaStatus = null;
-                    esp32WifiService.nodeOtaStatus = null;
-                    setTick((v) => v + 1);
-                  }}
-                  className="p-1 rounded-lg hover:bg-white/10 opacity-75 hover:opacity-100 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <p className="text-xs sm:text-sm font-medium">{formatStage(otaStatus)}</p>
-
-          {/* 4-Step Pipeline Indicator */}
-          {otaStatus.state !== 'error' && (
-            <div className="grid grid-cols-4 gap-2 pt-0.5">
-              {(lang === 'uk'
-                ? ['1. Хаб (GitHub)', '2. Wi-Fi з’єднання', '3. Запис у вузол', '4. Перезапуск']
-                : ['1. Hub (GitHub)', '2. Wi-Fi link', '3. Node flash', '4. Reboot']
-              ).map((label, i) => {
-                const stepIdx = getNodeOtaStepIndex(otaStatus.state);
-                const done = otaStatus.state === 'ok' || i < stepIdx;
-                const current = otaStatus.state !== 'ok' && i === stepIdx;
-                return (
-                  <div key={label} className="space-y-1">
-                    <div
-                      className={`h-1.5 rounded-full transition-all ${
-                        done ? 'bg-emerald-400' : current ? 'bg-cyan-400' : 'bg-slate-600/30'
-                      }`}
-                    />
-                    <div
-                      className={`text-[10px] truncate ${
-                        done
-                          ? 'text-emerald-400'
-                          : current
-                          ? 'text-cyan-400 font-bold'
-                          : 'opacity-60'
-                      }`}
-                    >
-                      {label}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Progress Bar */}
-          {otaStatus.state !== 'error' && otaStatus.state !== 'ok' && (
-            <div className="w-full bg-slate-700/30 rounded-full h-2.5 overflow-hidden">
-              <div
-                className="bg-cyan-500 h-2.5 rounded-full transition-all duration-300 ease-out"
-                style={{
-                  width: `${Math.max(
-                    5,
-                    otaStatus.state === 'verifying' || otaStatus.state === 'rebooting'
-                      ? 100
-                      : otaStatus.percent || 5
-                  )}%`,
-                }}
-              />
-            </div>
-          )}
-        </div>
-      )}
+      {/* Unified Live OTA Progress & Error Banner (Hub + Nodes) */}
+      <HubOtaStatusBanner
+        queueRemaining={isUpdatingAll ? queueNodeIds.length : 0}
+        onStopQueue={cancelUpdateAll}
+      />
 
       {/* Local Error Banner */}
       {localError && (
@@ -1102,8 +1005,17 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  mqttCloudService.startOptimisticOta('hub', 1, hubRow.latestVer, hubRow.name);
                   const sent = mqttCloudService.publishOtaUpdate();
                   setConfirmHubOtaOpen(false);
+                  if (!sent) {
+                    mqttCloudService.setUnifiedOtaError(
+                      'hub',
+                      1,
+                      mqttCloudService.allowOta ? 'control_not_connected' : 'disabled',
+                      hubRow.name
+                    );
+                  }
                   setHubOtaNotice(
                     sent
                       ? lang === 'uk'

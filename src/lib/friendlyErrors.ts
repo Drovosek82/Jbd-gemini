@@ -197,7 +197,7 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
   }
 
   // OTA domain
-  if (low.includes('hub battery') || low.includes('батарея хаба')) {
+  if (low.includes('hub battery') || low.includes('батарея хаба') || low.includes('hub_battery')) {
     return {
       title: uk ? 'Оновлюється разом із хабом' : 'Updates together with Hub',
       whatHappened: uk
@@ -209,24 +209,170 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       techDetail,
     };
   }
-  if (low.includes('allowota') || low.includes('disabled')) {
+  if (low.includes('allowota') || low === 'disabled' || low.includes('disabled')) {
     return {
       title: uk ? 'Віддалене оновлення вимкнено' : 'Remote updates are disabled',
       whatHappened: uk
-        ? 'На хабі вимкнено дозвіл на прийом команд оновлення з хмари.'
-        : 'Remote update permission is turned off on the Hub.',
+        ? 'На хабі вимкнено дозвіл на прийом команд оновлення з хмари (allowOta=false).'
+        : 'Remote update permission is turned off on the Hub (allowOta=false).',
       whatToDo: uk
-        ? 'Відкрийте веб-інтерфейс хаба → «Мережа та Хмара» і увімкніть дозвіл на віддалене оновлення.'
-        : 'Open the Hub web interface → "Network & Cloud" and enable remote updates.',
+        ? 'Відкрийте веб-інтерфейс хаба → «Хмара (MQTT)» і увімкніть дозвіл на віддалене OTA.'
+        : 'Open the Hub web interface → "MQTT Cloud" and enable remote OTA updates.',
       techDetail,
     };
   }
-  if (low.includes('timeout')) {
+  if (low.includes('control_not_connected')) {
+    return {
+      title: uk ? 'Не підключено обліковий запис керування' : 'Control MQTT account not connected',
+      whatHappened: uk
+        ? 'Для запуску OTA через MQTT потрібне підключення з правами керування (publish у /cmd).'
+        : 'Triggering OTA via MQTT requires the control account connection (publish to /cmd).',
+      whatToDo: uk
+        ? 'У вкладці «Хмара (MQTT)» увійдіть у панель керування або відкрийте локальний веб-інтерфейс Хаба.'
+        : 'Sign in inside the "Cloud (MQTT)" control panel, or open the Hub web interface directly.',
+      techDetail,
+    };
+  }
+  if (low.includes('ota_in_progress')) {
+    return {
+      title: uk ? 'Інше оновлення вже триває' : 'Another OTA update is already running',
+      whatHappened: uk
+        ? 'Хаб зараз завантажує або передає іншу прошивку.'
+        : 'The Hub is currently busy downloading or transferring another firmware.',
+      whatToDo: uk
+        ? 'Зачекайте завершення поточного оновлення і повторіть спробу.'
+        : 'Wait for the current update to complete, then try again.',
+      techDetail,
+    };
+  }
+  if (low.includes('already_latest')) {
+    return {
+      title: uk ? 'Вже встановлено останню версію' : 'Already on latest firmware',
+      whatHappened: uk
+        ? 'На платі вже працює найновіша версія з manifest.json.'
+        : 'The board is already running the latest version from manifest.json.',
+      whatToDo: uk
+        ? 'Додаткових дій не потрібно.'
+        : 'No further action is required.',
+      techDetail,
+    };
+  }
+  if (low.includes('unknown_image_key')) {
+    return {
+      title: uk ? 'Невідомий тип прошивки плати' : 'Unknown firmware imageKey',
+      whatHappened: uk
+        ? 'Вузол має застарілу прошивку або не передав свій imageKey для вибору бінарного файлу.'
+        : 'The node did not report its firmware imageKey.',
+      whatToDo: uk
+        ? 'Оновіть цей вузол один раз через USB (або локальний /update), щоб увімкнути віддалене OTA.'
+        : 'Update this node once via USB (or local /update) to enable remote OTA.',
+      techDetail,
+    };
+  }
+  if (low.includes('md5_mismatch')) {
+    return {
+      title: uk ? 'Пошкоджений файл прошивки (MD5)' : 'Firmware checksum mismatch (MD5)',
+      whatHappened: uk
+        ? 'Контрольна сума завантаженої прошивки не збіглася з еталоном із manifest.json.'
+        : 'Downloaded firmware MD5 did not match the manifest.json checksum.',
+      whatToDo: uk
+        ? 'Перевірте стабільність Wi-Fi/інтернету на хабі та повторіть оновлення.'
+        : 'Check Hub Wi-Fi/internet stability and try updating again.',
+      techDetail,
+    };
+  }
+  if (low.includes('psram_not_available') || low.includes('out_of_psram')) {
+    return {
+      title: uk ? 'Недостатньо PSRAM на хабі' : 'Insufficient PSRAM on Hub',
+      whatHappened: uk
+        ? 'Хаб не зміг виділити буфер у PSRAM для тимчасового зберігання прошивки вузла.'
+        : 'Hub could not allocate PSRAM memory to stage node firmware.',
+      whatToDo: uk
+        ? 'Переконайтеся, що на хабі ESP32-S3 увімкнено PSRAM (OPI), або перезавантажте хаб і спробуйте ще раз.'
+        : 'Ensure OPI PSRAM is enabled on the ESP32-S3 Hub, or reboot the Hub and try again.',
+      techDetail,
+    };
+  }
+  if (low.includes('manifest_fetch_failed') || low.includes('manifest_https_begin_failed') || low.includes('manifest_json_error') || low.includes('manifest_missing_url')) {
+    return {
+      title: uk ? 'Не вдалося отримати manifest.json' : 'Failed to fetch manifest.json',
+      whatHappened: uk
+        ? 'Хаб не зміг завантажити або прочитати список версій прошивки з GitHub.'
+        : 'Hub could not download or parse the firmware manifest from GitHub.',
+      whatToDo: uk
+        ? 'Перевірте вихід у інтернет на Wi-Fi роутері хаба та системний час (NTP).'
+        : 'Check internet access on the Hub Wi-Fi router and NTP clock sync.',
+      techDetail,
+    };
+  }
+  const httpMatch = /http_status_(\d+)/i.exec(low) || /(?:manifest|firmware)_http_(\d+)/i.exec(low);
+  if (httpMatch) {
+    const httpCode = httpMatch[1];
+    return {
+      title: uk ? `Сервер повернув помилку HTTP ${httpCode}` : `Server returned HTTP ${httpCode}`,
+      whatHappened: uk
+        ? `Не вдалося завантажити файл оновлення з сервера (код відповіді HTTP ${httpCode}).`
+        : `Failed to download update file from server (HTTP status ${httpCode}).`,
+      whatToDo: uk
+        ? 'Перевірте наявність релізу на GitHub (код 404 означає відсутній файл) і спробуйте пізніше.'
+        : 'Check if the firmware release file exists on GitHub (404 = file missing) and retry.',
+      techDetail,
+    };
+  }
+  if (low.includes('node_unreachable') || low.includes('node_offline') || low.includes('node_timeout')) {
+    return {
+      title: uk ? 'Вузол недосяжний або не відповів' : 'Node unreachable or did not respond',
+      whatHappened: uk
+        ? 'Вузол не підтвердив запуск OTA за виділений час або втратив зв’язок із хабом.'
+        : 'The node did not acknowledge the OTA request or lost connection to the Hub.',
+      whatToDo: uk
+        ? 'Перевірте живлення вузла, канал ESP-NOW та відстань до хаба (чи репітера) і повторіть спробу.'
+        : 'Check node power, ESP-NOW channel, and range to Hub/Repeater, then try again.',
+      techDetail,
+    };
+  }
+  if (low.includes('node_ap_connect_failed') || low.includes('node_http_connect_failed')) {
+    return {
+      title: uk ? 'Вузол не зміг підключитися до Wi-Fi точки хаба' : 'Node failed to connect to Hub OTA Wi-Fi AP',
+      whatHappened: uk
+        ? 'Під час передачі прошивки вузол не зумів під’єднатися до тимчасової Wi-Fi мережі хаба або HTTP-сервера.'
+        : 'The node could not join the Hub temporary Wi-Fi AP or open the HTTP firmware stream.',
+      whatToDo: uk
+        ? 'Розмістіть вузол ближче до хаба на час оновлення та переконайтеся, що на каналі немає сильних перешкод.'
+        : 'Move the node closer to the Hub during OTA and reduce 2.4 GHz Wi-Fi interference.',
+      techDetail,
+    };
+  }
+  if (low.includes('flash_write_error') || low.includes('invalid_magic_byte') || low.includes('chip_id_mismatch')) {
+    return {
+      title: uk ? 'Помилка запису прошивки у флеш-пам’ять' : 'Flash write or firmware image error',
+      whatHappened: uk
+        ? 'Запис бінарного образу перервався або файл не підходить для цього чипа ESP32.'
+        : 'Writing to flash failed or the firmware binary does not match this ESP32 chip.',
+      whatToDo: uk
+        ? 'Перевірте стабільність живлення плати та відповідність imageKey (S3 vs C3), потім повторіть спробу.'
+        : 'Check board power stability and verify imageKey (S3 vs C3), then try again.',
+      techDetail,
+    };
+  }
+  if (low.includes('download_truncated') || low.includes('size_mismatch') || low.includes('invalid_firmware_size') || low.includes('firmware_download_failed') || low.includes('firmware_https_begin_failed')) {
+    return {
+      title: uk ? 'Помилка завантаження файлу прошивки' : 'Firmware download failed',
+      whatHappened: uk
+        ? 'Завантаження бінарного файлу обірвалося або розмір файлу не збігається з manifest.json.'
+        : 'Binary download was interrupted or its size did not match manifest.json.',
+      whatToDo: uk
+        ? 'Перевірте стабільність Wi-Fi та інтернету на хабі, після чого повторіть оновлення.'
+        : 'Check Hub Wi-Fi and internet stability, then retry the update.',
+      techDetail,
+    };
+  }
+  if (low.includes('node_ota_timeout') || low.includes('timeout')) {
     return {
       title: uk ? 'Перевищено час очікування оновлення' : 'Update timed out',
       whatHappened: uk
-        ? 'Пристрій не встиг завершити завантаження або перезапуск.'
-        : 'The device did not finish downloading or rebooting in time.',
+        ? 'Пристрій не встиг завершити передачу або перезапуск у відведений час.'
+        : 'The device did not finish transferring or rebooting in time.',
       whatToDo: uk
         ? 'Перевірте живлення та відстань між хабом і вузлом, зачекайте хвилину й спробуйте ще раз.'
         : 'Check power and distance between Hub and Node, wait a minute, and try again.',
@@ -239,8 +385,8 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       ? 'Під час оновлення прошивки сталася помилка.'
       : 'An error occurred while updating firmware.',
     whatToDo: uk
-      ? 'Перевірте інтернет-з’єднання хаба та живлення пристрою, після чого натисніть «Спробувати ще раз».'
-      : 'Check the Hub internet connection and device power, then press "Try again".',
+      ? 'Перевірте інтернет-з’єднання хаба та живлення пристрою, після чого повторіть спробу.'
+      : 'Check the Hub internet connection and device power, then try again.',
     techDetail,
   };
 }

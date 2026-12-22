@@ -79,13 +79,8 @@ void setup() {
   initWebServer();
 
 #if !defined(FW_ROLE_REPEATER)
-  // Start BLE GATT Provisioning only when Wi-Fi is not yet configured
-  // (USB Serial provisioning always stays active inside handleBleProvisioning)
-  if (!wifiConfigured || wifiSSID.length() == 0) {
-    initBleProvisioning();
-  } else {
-    Serial.println("[Main] BLE provisioning advertising skipped (Wi-Fi already configured)");
-  }
+  // Keep BLE GATT Provisioning server always available on Hub & Node (even when Wi-Fi is configured)
+  initBleProvisioning();
 
   // Auto-connect to saved BMS slot(s) on Node or Hub
   for (int s = 0; s < MAX_LOCAL_BMS; s++) {
@@ -205,13 +200,8 @@ void loop() {
   handleMqttCloud();
 
 #if !defined(FW_ROLE_REPEATER)
-  // BLE GATT / USB Serial Onboarding Provisioning handler
+  // BLE GATT / USB Serial Provisioning handler
   handleBleProvisioning();
-
-  // Stop BLE provisioning advertising once Wi-Fi STA is active
-  if (wifiConnected && provBleActive) {
-    stopBleProvisioning();
-  }
 
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
   // Hub polls single local BMS (slot 0 -> Node #1)

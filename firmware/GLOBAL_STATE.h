@@ -10,6 +10,7 @@
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <time.h>
 #include "strings.h"
 
 #if !defined(FW_ROLE_REPEATER)
@@ -324,6 +325,48 @@ inline bool shouldRestart = false;
 inline bool isEEPROMBusy = false;
 inline bool autoPolling = true;
 
+// Unified OTA Progress State (shared across MQTT, WebServer & Mesh)
+inline String otaStatusTarget = "hub";       // "hub" | "node"
+inline uint8_t otaStatusNodeId = 0;          // 1 for hub, 2..10 for node
+inline String otaStatusPhase = "idle";       // "idle" | "manifest" | "downloading" | "flashing" | "ap_transfer" | "node_flashing" | "rebooting" | "done" | "error"
+inline uint8_t otaStatusProgress = 0;        // 0..100
+inline uint32_t otaStatusBytesDone = 0;
+inline uint32_t otaStatusBytesTotal = 0;
+inline String otaStatusError = "";
+inline String otaStatusVersion = "";
+inline unsigned long otaStatusLastPubMs = 0;
+inline int otaStatusLastPubPct = -1;
+inline String otaStatusLastPubPhase = "";
+inline volatile uint32_t hubNodeOtaBytesSent = 0;
+
+inline uint32_t otaNowTs() {
+  time_t nowSec = time(nullptr);
+  if (nowSec > 1700000000) return (uint32_t)nowSec;
+  return (uint32_t)(millis() / 1000UL);
+}
+
+inline void otaSetUnifiedState(
+  const char* target,
+  uint8_t nodeIdVal,
+  const char* phase,
+  uint8_t progress,
+  uint32_t bytesDone,
+  uint32_t bytesTotal,
+  const char* errorStr = "",
+  const char* versionStr = nullptr
+) {
+  otaStatusTarget = String(target ? target : "hub");
+  otaStatusNodeId = nodeIdVal;
+  otaStatusPhase = String(phase ? phase : "idle");
+  otaStatusProgress = progress > 100 ? 100 : progress;
+  otaStatusBytesDone = bytesDone;
+  otaStatusBytesTotal = bytesTotal;
+  otaStatusError = String(errorStr ? errorStr : "");
+  if (versionStr != nullptr && strlen(versionStr) > 0) {
+    otaStatusVersion = String(versionStr);
+  }
+}
+
 // ─── BMS Name Sanitization & Effective Display Name ───────
 inline String sanitizeBmsName(const String& raw) {
   const char* s = raw.c_str();
@@ -514,8 +557,14 @@ uint16_t jbdChecksum(const uint8_t* data, size_t length);
 String decodeProtectionState(uint16_t protectionStatus);
 
 // ble_provision.h
+inline void getBleSetupDeviceName(char* buf, size_t len) {
+  uint32_t chip = (uint32_t)(ESP.getEfuseMac() & 0xFFFF);
+  snprintf(buf, len, "JBD-Setup-%04X", (unsigned int)chip);
+}
 void initBleProvisioning();
 void stopBleProvisioning();
+void resumeBleProvisioning();
+void ensureBleProvisioningAdvertising();
 void handleBleProvisioning();
 #endif
 
@@ -580,6 +629,7 @@ bool forgetHubDevice(const uint8_t mac[6], int& outErrCode);
 void loadMqttConfig();
 void handleMqttCloud();
 void resetMqttConnection();
+void mqttPublishUnifiedOtaStatus(bool force = false);
 
 // display.h
 void loadDisplayConfig();
@@ -619,6 +669,7 @@ void handleApiBmsLimit();
 void handleApiHubBreaker();
 void handleApiHistory();
 void handleApiCloud();
+void handleApiOtaStatus();
 #if !defined(FW_ROLE_REPEATER)
 bool validateEepromJson(const JsonDocument& doc, String& outError);
 void eepromRegsToJson(const uint16_t regs[MESH_EEPROM_REGS], const uint16_t errs[MESH_ERROR_CNTS], JsonDocument& doc);

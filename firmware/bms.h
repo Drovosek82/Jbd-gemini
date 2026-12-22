@@ -6,9 +6,6 @@
 
 #if !defined(FW_ROLE_REPEATER)
 
-// Forward declaration for provisioning stop when BMS connects
-void stopBleProvisioning();
-
 // Full 52-Register EEPROM Map & 11 Error Counters (JBD BMS / Overkill Solar Specification)
 #define REG_DESIGN_CAP      0x10
 #define REG_CYCLE_CAP       0x11
@@ -723,7 +720,9 @@ inline void initBMS() {
   }
 
   if (!NimBLEDevice::getInitialized()) {
-    NimBLEDevice::init("BMS-Controller");
+    char devName[32];
+    getBleSetupDeviceName(devName, sizeof(devName));
+    NimBLEDevice::init(devName);
     NimBLEDevice::setMTU(256);
     NimBLEDevice::setPower(ESP_PWR_LVL_P6);
   }
@@ -751,6 +750,7 @@ inline void startBLEScan() {
   }
 
   isScanning = false;
+  ensureBleProvisioningAdvertising();
 }
 
 inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int8_t addrTypeHint = -1) {
@@ -759,7 +759,9 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
 
   BmsSlot& sl = bmsSlots[slotIdx];
   if (!NimBLEDevice::getInitialized()) {
-    NimBLEDevice::init("BMS-Controller");
+    char devName[32];
+    getBleSetupDeviceName(devName, sizeof(devName));
+    NimBLEDevice::init(devName);
     NimBLEDevice::setMTU(256);
   }
 
@@ -843,9 +845,6 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
   sl.lastBleChunkLen = 0;
   sl.lastBleChunkMs = 0;
 
-  // Ensure BLE provisioning server stops advertising once a BMS is connected
-  stopBleProvisioning();
-
   sl.connected = true;
   sl.mac = mac;
   sl.name = name.length() > 0 ? name : String("JBD-BMS");
@@ -862,6 +861,7 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
 #endif
 
   saveBMSConfig(slotIdx, sl.mac, sl.name, sl.virtualNodeId, sl.addrType);
+  ensureBleProvisioningAdvertising();
   Serial.printf("[BLE][S%d] Connected OK: %s (bmsName='%s', %s), vNodeId=%u\n",
                 slotIdx, sl.name.c_str(), sl.bmsName.c_str(), sl.mac.c_str(), (unsigned)sl.virtualNodeId);
   return true;

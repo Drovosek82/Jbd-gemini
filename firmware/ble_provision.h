@@ -5,6 +5,10 @@
 
 #if !defined(FW_ROLE_REPEATER)
 
+#if CONFIG_BT_NIMBLE_MAX_CONNECTIONS < (MAX_LOCAL_BMS + 1)
+#error "CONFIG_BT_NIMBLE_MAX_CONNECTIONS must be >= MAX_LOCAL_BMS + 1 (at least 4 on Node)"
+#endif
+
 #define PROV_SERVICE_UUID  "7b4f0001-3c9e-4c2d-9f44-6e8b9a1c2d01"
 #define PROV_CHAR_RX_UUID  "7b4f0002-3c9e-4c2d-9f44-6e8b9a1c2d01"
 #define PROV_CHAR_TX_UUID  "7b4f0003-3c9e-4c2d-9f44-6e8b9a1c2d01"
@@ -83,12 +87,13 @@ class ProvServerCallbacks : public NimBLEServerCallbacks {
   void onDisconnect(NimBLEServer* s) override {
     (void)s;
     if (!provBleActive) {
-      Serial.println("[BLE-Prov] Client disconnected (provisioning stopped, not restarting advertising)");
+      Serial.println("[BLE-Prov] Client disconnected (provisioning paused, not restarting advertising)");
       return;
     }
     Serial.println("[BLE-Prov] Client disconnected, restarting advertising");
-    delay(100);
-    NimBLEDevice::startAdvertising();
+    if (!isScanning) {
+      NimBLEDevice::startAdvertising();
+    }
   }
 };
 
@@ -120,11 +125,14 @@ class ProvRxCallbacks : public NimBLECharacteristicCallbacks {
 };
 
 inline void initBleProvisioning() {
-  if (provBleInitialized) return;
+  if (provBleInitialized) {
+    provBleActive = true;
+    ensureBleProvisioningAdvertising();
+    return;
+  }
   if (!NimBLEDevice::getInitialized()) {
-    uint32_t chip = (uint32_t)(ESP.getEfuseMac() & 0xFFFF);
     char devName[32];
-    snprintf(devName, sizeof(devName), "JBD-Setup-%04X", (unsigned int)chip);
+    getBleSetupDeviceName(devName, sizeof(devName));
     NimBLEDevice::init(devName);
   }
   NimBLEDevice::setMTU(256);
@@ -152,11 +160,30 @@ inline void initBleProvisioning() {
   adv->addServiceUUID(PROV_SERVICE_UUID);
   adv->setScanResponse(true);
   adv->setMinPreferred(0x06);
+  // Moderate 300-500 ms interval (0.625 ms units) to minimize 2.4 GHz Wi-Fi/ESP-NOW contention
+  adv->setMinInterval(480);
+  adv->setMaxInterval(800);
   NimBLEDevice::startAdvertising();
 
   provBleInitialized = true;
   provBleActive = true;
-  Serial.println("[BLE-Prov] Provisioning GATT service started (NimBLE)");
+  Serial.println("[BLE-Prov] Provisioning GATT service started (NimBLE, 300-500ms adv)");
+}
+
+inline void ensureBleProvisioningAdvertising() {
+  if (!provBleInitialized || !provBleActive) return;
+  if (!NimBLEDevice::getInitialized()) return;
+  if (isScanning) return;
+  if (provServer != nullptr && provServer->getConnectedCount() > 0) return;
+
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  if (adv != nullptr && !adv->isAdvertising()) {
+    adv->setMinInterval(480);
+    adv->setMaxInterval(800);
+    if (NimBLEDevice::startAdvertising()) {
+      Serial.println("[BLE-Prov] Advertising restored");
+    }
+  }
 }
 
 inline void stopBleProvisioning() {
@@ -168,7 +195,16 @@ inline void stopBleProvisioning() {
       adv->stop();
     }
   }
-  Serial.println("[BLE-Prov] Advertising stopped - BLE radio freed for JBD BMS polling");
+  Serial.println("[BLE-Prov] Advertising paused (OTA / deinit)");
+}
+
+inline void resumeBleProvisioning() {
+  if (!provBleInitialized) {
+    initBleProvisioning();
+    return;
+  }
+  provBleActive = true;
+  ensureBleProvisioningAdvertising();
 }
 
 inline void provPollSerial() {
@@ -210,6 +246,13 @@ inline void provPollSerial() {
 }
 
 inline void handleBleProvisioning() {
+  static unsigned long lastAdvCheckMs = 0;
+  unsigned long nowMs = millis();
+  if (provBleInitialized && provBleActive && !isScanning && (nowMs - lastAdvCheckMs >= 1500UL)) {
+    lastAdvCheckMs = nowMs;
+    ensureBleProvisioningAdvertising();
+  }
+
   if (!provPending) {
     provPollSerial();
   }
@@ -352,8 +395,6 @@ inline void handleBleProvisioning() {
   if (!enableMqtt) {
     provLastHandledAtMs = millis();
     provSendResult(true, true, ipStr, false, "", "");
-    delay(150);
-    stopBleProvisioning();
     return;
   }
 
@@ -416,8 +457,6 @@ inline void handleBleProvisioning() {
   mqttPublishState();
   provLastHandledAtMs = millis();
   provSendResult(true, true, ipStr, true, "", "");
-  delay(150);
-  stopBleProvisioning();
 #endif
 }
 
@@ -425,5 +464,7 @@ inline void handleBleProvisioning() {
 // Repeater build: BLE provisioning stripped
 inline void initBleProvisioning() {}
 inline void stopBleProvisioning() {}
+inline void resumeBleProvisioning() {}
+inline void ensureBleProvisioningAdvertising() {}
 inline void handleBleProvisioning() {}
 #endif

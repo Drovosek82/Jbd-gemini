@@ -124,6 +124,63 @@ jobs:
             arduino-cli lib install "Ukr_GFX_fonts"
           fi
 
+          python3 - << 'PY'
+          import glob, os, re
+
+          search_roots = [
+              os.path.expanduser("~/Arduino/libraries"),
+              os.path.expanduser("~/.arduino15"),
+          ]
+          candidates = []
+          for root in search_roots:
+              if os.path.isdir(root):
+                  candidates.extend(glob.glob(os.path.join(root, "**", "NimBLE-Arduino*", "**", "nimconfig*.h"), recursive=True))
+
+          if not candidates:
+              raise SystemExit("ERROR: NimBLE-Arduino nimconfig*.h not found for patching")
+
+          patched_any = False
+          pat = re.compile(r"^([ \t]*#[ \t]*define[ \t]+CONFIG_BT_NIMBLE_MAX_CONNECTIONS[ \t]+)(\d+)(.*)$")
+          for path in sorted(set(candidates)):
+              with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                  lines = f.readlines()
+              out = []
+              changed = False
+              for idx, line in enumerate(lines):
+                  m = pat.match(line.rstrip("\r\n"))
+                  if m:
+                      prev = ""
+                      for j in range(idx - 1, -1, -1):
+                          s = lines[j].strip()
+                          if s:
+                              prev = s
+                              break
+                      val = int(m.group(2))
+                      if prev.startswith("#ifndef") and "CONFIG_BT_NIMBLE_MAX_CONNECTIONS" in prev:
+                          if val < 4:
+                              out.append(f"{m.group(1)}4{m.group(3)}\n")
+                              changed = True
+                          else:
+                              out.append(line)
+                      else:
+                          out.append("#ifndef CONFIG_BT_NIMBLE_MAX_CONNECTIONS\n")
+                          out.append(f"#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS {max(val, 4)}\n")
+                          out.append("#endif\n")
+                          changed = True
+                  else:
+                      out.append(line)
+              if changed:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.writelines(out)
+                  print(f"Patched CONFIG_BT_NIMBLE_MAX_CONNECTIONS in {path}")
+                  patched_any = True
+              else:
+                  print(f"Checked {path} (already >= 4 / guarded or no define)")
+
+          if not patched_any:
+              print("Warning: no nimconfig*.h file required patching")
+          PY
+
       - name: Generate HTML (${{ matrix.role }}, ${{ matrix.lang }}) & Compile ${{ matrix.name }}
         run: |
           python3 firmware/generate_html.py --role "${{ matrix.role }}" --lang "${{ matrix.lang }}" --app-url "${{ vars.APP_URL }}"

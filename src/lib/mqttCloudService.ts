@@ -3,11 +3,18 @@ import {
   esp32WifiService,
   MeshNodeInfo,
   NetworkDeviceInfo,
+  UnifiedOtaPhase,
+  UnifiedOtaStatus,
   getBatteryDisplayName,
   isNodeKnown,
+  isUnifiedOtaActivePhase,
+  normalizeUnifiedOtaPhase,
 } from './esp32WifiService';
 import { bleManager } from './bleManager';
 import { langManager } from './i18n';
+
+export type { UnifiedOtaPhase, UnifiedOtaStatus };
+export { isUnifiedOtaActivePhase, normalizeUnifiedOtaPhase };
 
 export interface MqttCloudConfig {
   host: string;
@@ -239,6 +246,8 @@ class MqttCloudService {
   public auditLog: MqttAuditEntry[] = [];
   public lastResult: MqttCommandResult | null = null;
   public nodeOtaStatus: MqttNodeOtaStatus | null = null;
+  public unifiedOtaStatus: UnifiedOtaStatus | null = null;
+  public dismissedUnifiedOtaSig: string = '';
   public dismissedNodeOtaSig: string = '';
   public dismissedHubOtaSig: string = '';
   public lastState: any = null;
@@ -368,6 +377,147 @@ class MqttCloudService {
 
   private notify() {
     this.listeners.forEach((fn) => fn());
+  }
+
+  public startOptimisticOta(
+    target: 'hub' | 'node',
+    nodeId: number,
+    expectedVersion?: string,
+    nodeName?: string
+  ) {
+    this.dismissedUnifiedOtaSig = '';
+    this.dismissedHubOtaSig = '';
+    this.dismissedNodeOtaSig = '';
+    const now = Date.now();
+    const resolvedName =
+      nodeName ||
+      (target === 'hub'
+        ? langManager.lang === 'uk'
+          ? 'Хаб (батарея №1)'
+          : 'Hub (Battery #1)'
+        : undefined);
+    this.unifiedOtaStatus = {
+      target,
+      nodeId,
+      nodeName: resolvedName,
+      phase: 'manifest',
+      progress: 0,
+      bytesDone: 0,
+      bytesTotal: 0,
+      version: expectedVersion,
+      expectedVersion,
+      ts: Math.floor(now / 1000),
+      updatedAt: now,
+      source: 'optimistic',
+    };
+    if (target === 'node' && nodeId >= 2) {
+      this.nodeOtaStatus = {
+        active: true,
+        node: nodeId,
+        state: 'downloading_hub',
+        percent: 0,
+        version: expectedVersion,
+        updatedAt: now,
+      };
+    } else if (target === 'hub') {
+      this.otaState = 'downloading';
+      this.otaPercent = 0;
+      this.otaMessage = '';
+    }
+    this.notify();
+  }
+
+  public setUnifiedOtaError(
+    target: 'hub' | 'node',
+    nodeId: number,
+    errorCode: string,
+    nodeName?: string
+  ) {
+    const now = Date.now();
+    const prev = this.unifiedOtaStatus;
+    this.dismissedUnifiedOtaSig = '';
+    this.unifiedOtaStatus = {
+      target,
+      nodeId,
+      nodeName: nodeName || (prev?.target === target && prev?.nodeId === nodeId ? prev.nodeName : undefined),
+      phase: 'error',
+      progress: prev?.target === target && prev?.nodeId === nodeId ? prev.progress : 0,
+      bytesDone: prev?.target === target && prev?.nodeId === nodeId ? prev.bytesDone : 0,
+      bytesTotal: prev?.target === target && prev?.nodeId === nodeId ? prev.bytesTotal : 0,
+      error: errorCode,
+      version: prev?.target === target && prev?.nodeId === nodeId ? prev.version : undefined,
+      expectedVersion: prev?.target === target && prev?.nodeId === nodeId ? prev.expectedVersion : undefined,
+      ts: Math.floor(now / 1000),
+      updatedAt: now,
+      source: 'mqtt',
+    };
+    if (target === 'node') {
+      this.nodeOtaStatus = {
+        active: false,
+        node: nodeId,
+        state: 'error',
+        percent: this.unifiedOtaStatus.progress,
+        error: errorCode,
+        updatedAt: now,
+      };
+    } else {
+      this.otaState = 'error';
+      this.otaMessage = errorCode;
+    }
+    this.notify();
+  }
+
+  public dismissUnifiedOta() {
+    if (this.unifiedOtaStatus) {
+      const s = this.unifiedOtaStatus;
+      this.dismissedUnifiedOtaSig = `${s.target}:${s.nodeId}:${s.phase}:${s.error || ''}:${s.version || ''}`;
+    }
+    if (this.nodeOtaStatus) {
+      const n = this.nodeOtaStatus;
+      this.dismissedNodeOtaSig = `node:${n.node}:${n.state}:${n.error || ''}:${n.version || ''}`;
+    }
+    this.dismissedHubOtaSig = `hub:${this.otaState}:${this.otaMessage}`;
+    this.unifiedOtaStatus = null;
+    if (this.nodeOtaStatus && (this.nodeOtaStatus.state === 'ok' || this.nodeOtaStatus.state === 'error')) {
+      this.nodeOtaStatus = null;
+    }
+    esp32WifiService.dismissWifiOta();
+    this.notify();
+  }
+
+  private checkRebootCompletionFromLiveState() {
+    const s = this.unifiedOtaStatus;
+    if (!s || s.phase !== 'rebooting') return;
+    if (s.target === 'hub') {
+      if (this.hubStatus === 'online' && this.fwVersion) {
+        if (!s.expectedVersion || this.fwVersion === s.expectedVersion) {
+          this.unifiedOtaStatus = {
+            ...s,
+            phase: 'done',
+            progress: 100,
+            bytesDone: s.bytesTotal || s.bytesDone,
+            version: this.fwVersion,
+            updatedAt: Date.now(),
+            source: 'mqtt',
+          };
+          this.otaState = 'idle';
+          this.otaPercent = 100;
+        }
+      }
+    } else {
+      const nd = esp32WifiService.nodesList.find((n) => n.id === s.nodeId);
+      if (nd?.online && (!s.expectedVersion || nd.version === s.expectedVersion)) {
+        this.unifiedOtaStatus = {
+          ...s,
+          phase: 'done',
+          progress: 100,
+          bytesDone: s.bytesTotal || s.bytesDone,
+          version: nd.version || s.version,
+          updatedAt: Date.now(),
+          source: 'mqtt',
+        };
+      }
+    }
   }
 
   public saveConfig(next: Partial<MqttCloudConfig>) {
@@ -692,6 +842,88 @@ class MqttCloudService {
         if (typeof d.message === 'string') this.otaMessage = d.message;
         if (typeof d.percent === 'number') this.otaPercent = d.percent;
         if (typeof d.allowOta === 'boolean') this.allowOta = d.allowOta;
+
+        const target: 'hub' | 'node' = d.target === 'node' ? 'node' : 'hub';
+        const nodeId = Number(d.nodeId || (target === 'hub' ? 1 : 0));
+        let phase = normalizeUnifiedOtaPhase(d.phase, d.state);
+        const errStr = typeof d.error === 'string' && d.error.trim()
+          ? d.error.trim()
+          : phase === 'error' && typeof d.message === 'string' && d.message.trim()
+          ? d.message.trim()
+          : undefined;
+        if (errStr) phase = 'error';
+
+        const now = Date.now();
+        const nowSec = Math.floor(now / 1000);
+        const msgTs = typeof d.ts === 'number' ? d.ts : nowSec;
+        const prev = this.unifiedOtaStatus;
+
+        // Ignore stale retained 'done' from >10 min ago on connect
+        const isStaleRetainedDone =
+          isRetained &&
+          phase === 'done' &&
+          msgTs > 1700000000 &&
+          Math.abs(nowSec - msgTs) > 600;
+
+        if (phase === 'idle') {
+          // If Hub rebooted and reconnected publishing idle /ota, verify version completion
+          if (prev?.target === 'hub' && prev.phase === 'rebooting') {
+            const ver = typeof d.version === 'string' ? d.version : this.fwVersion;
+            if (!prev.expectedVersion || (ver && ver === prev.expectedVersion)) {
+              this.unifiedOtaStatus = {
+                ...prev,
+                phase: 'done',
+                progress: 100,
+                bytesDone: prev.bytesTotal || prev.bytesDone,
+                version: ver || prev.version,
+                updatedAt: now,
+                source: 'mqtt',
+              };
+            }
+          }
+          // Never wipe fresh optimistic state or existing error/done card on idle packet
+        } else if (!isStaleRetainedDone) {
+          const sameTarget = prev && prev.target === target && prev.nodeId === nodeId;
+          const ver = typeof d.version === 'string' && d.version ? d.version : (sameTarget ? prev.version : undefined);
+          const sig = `${target}:${nodeId}:${phase}:${errStr || ''}:${ver || ''}`;
+          const isFinished = phase === 'done' || phase === 'error';
+
+          if (!(isFinished && sig === this.dismissedUnifiedOtaSig)) {
+            const lookupNode = target === 'node' ? esp32WifiService.nodesList.find((x) => x.id === nodeId) : undefined;
+            const nodeName =
+              sameTarget && prev.nodeName
+                ? prev.nodeName
+                : target === 'hub'
+                ? langManager.lang === 'uk'
+                  ? 'Хаб (батарея №1)'
+                  : 'Hub (Battery #1)'
+                : lookupNode
+                ? getBatteryDisplayName(nodeId, lookupNode.name, lookupNode.bmsName, langManager.lang === 'uk')
+                : undefined;
+
+            this.unifiedOtaStatus = {
+              target,
+              nodeId,
+              nodeName,
+              phase,
+              progress: Math.max(0, Math.min(100, Number(d.progress ?? d.percent ?? 0))),
+              bytesDone: Number(d.bytesDone || 0),
+              bytesTotal: Number(d.bytesTotal || 0),
+              error: errStr,
+              version: ver,
+              expectedVersion: sameTarget ? prev.expectedVersion : undefined,
+              ts: msgTs,
+              updatedAt: now,
+              rebootStartedAt:
+                phase === 'rebooting'
+                  ? sameTarget && prev.phase === 'rebooting'
+                    ? prev.rebootStartedAt || now
+                    : now
+                  : undefined,
+              source: 'mqtt',
+            };
+          }
+        }
       } catch {
         // ignore malformed json
       }
@@ -702,16 +934,51 @@ class MqttCloudService {
     if (topic === `${prefix}/ota/node`) {
       try {
         const d = JSON.parse(text);
+        const nodeNum = Number(d.node || 0);
+        const rawState = String(d.state || 'idle');
+        const nextErr = typeof d.error === 'string' && d.error.trim() ? d.error.trim() : undefined;
         this.nodeOtaStatus = {
           active: typeof d.active === 'boolean' ? d.active : undefined,
-          node: Number(d.node || 0),
-          state: String(d.state || 'idle'),
+          node: nodeNum,
+          state: rawState,
           percent: Number(d.percent || 0),
           version: typeof d.version === 'string' ? d.version : undefined,
-          error: typeof d.error === 'string' ? d.error : undefined,
+          error: nextErr,
           elapsedSec: typeof d.elapsedSec === 'number' ? d.elapsedSec : undefined,
           updatedAt: Date.now(),
         };
+        if (nodeNum > 0 && rawState !== 'idle') {
+          let phase = normalizeUnifiedOtaPhase(d.phase, rawState);
+          if (nextErr) phase = 'error';
+          const prev = this.unifiedOtaStatus;
+          const sameTarget = prev && prev.target === 'node' && prev.nodeId === nodeNum;
+          const now = Date.now();
+          const sig = `node:${nodeNum}:${phase}:${nextErr || ''}:${this.nodeOtaStatus.version || ''}`;
+          const isFinished = phase === 'done' || phase === 'error';
+          if (!(isFinished && sig === this.dismissedUnifiedOtaSig)) {
+            this.unifiedOtaStatus = {
+              target: 'node',
+              nodeId: nodeNum,
+              nodeName: sameTarget ? prev.nodeName : undefined,
+              phase,
+              progress: Math.max(0, Math.min(100, Number(d.percent || 0))),
+              bytesDone: Number(d.bytesDone ?? (sameTarget ? prev.bytesDone : 0)),
+              bytesTotal: Number(d.bytesTotal ?? (sameTarget ? prev.bytesTotal : 0)),
+              error: nextErr,
+              version: this.nodeOtaStatus.version || (sameTarget ? prev.version : undefined),
+              expectedVersion: sameTarget ? prev.expectedVersion : undefined,
+              ts: Math.floor(now / 1000),
+              updatedAt: now,
+              rebootStartedAt:
+                phase === 'rebooting'
+                  ? sameTarget && prev.phase === 'rebooting'
+                    ? prev.rebootStartedAt || now
+                    : now
+                  : undefined,
+              source: 'mqtt',
+            };
+          }
+        }
       } catch {
         // ignore malformed json
       }
@@ -723,6 +990,11 @@ class MqttCloudService {
       try {
         const d = JSON.parse(text) as MqttCommandResult;
         this.lastResult = d;
+        if (!d.ok && (d.cmd === 'ota' || d.cmd === 'ota_node')) {
+          const target: 'hub' | 'node' = d.cmd === 'ota_node' ? 'node' : 'hub';
+          const nid = d.cmd === 'ota_node' ? Number(d.node || 0) : 1;
+          this.setUnifiedOtaError(target, nid, d.error || 'ota_failed');
+        }
         const waiter = d.id ? this.pendingWaiters.get(d.id) : undefined;
         if (waiter) {
           this.pendingWaiters.delete(d.id);
@@ -841,6 +1113,9 @@ class MqttCloudService {
         }
 
         this.applyNodesFromState(d, hubIsOnline);
+        if (isFreshLiveState) {
+          this.checkRebootCompletionFromLiveState();
+        }
 
         if (d.devices && typeof d.devices === 'object' && Array.isArray(d.devices.list)) {
           const parseRole = (r: any): number => {

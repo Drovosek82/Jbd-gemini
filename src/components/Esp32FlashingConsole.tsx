@@ -46,6 +46,7 @@ import { mqttCloudService } from '../lib/mqttCloudService';
 import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
+import { HubOtaStatusBanner } from './HubOtaStatusBanner';
 import { MqttCloudTab } from './MqttCloudTab';
 import { NodesOtaTab } from './NodesOtaTab';
 import { OnboardingWizard } from './OnboardingWizard';
@@ -274,14 +275,24 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
     const unsubMqtt = mqttCloudService.subscribe(() => {
       setLangTick((tick) => tick + 1);
     });
+    const unsubWifi = esp32WifiService.subscribe(() => {
+      setLangTick((tick) => tick + 1);
+    });
     return () => {
       unsubLang();
       unsubTheme();
       unsubFlasher();
       unsubUpdates();
       unsubMqtt();
+      unsubWifi();
     };
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'wifi' && esp32WifiService.isConnected()) {
+      esp32WifiService.fetchOtaStatus();
+    }
+  }, [activeTab]);
 
   // Trigger fresh manifest check whenever opening the Flasher tab (mount)
   useEffect(() => {
@@ -1267,6 +1278,9 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
         };
 
         const handleStartHubMqttOta = () => {
+          const expectedVer =
+            availableVersion || manifest?.images?.[target.key]?.version;
+          mqttCloudService.startOptimisticOta('hub', 1, expectedVer);
           const sent = mqttCloudService.publishOtaUpdate();
           setConfirmHubOta(false);
           if (sent) {
@@ -1276,6 +1290,11 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                 : 'Remote OTA command sent to Hub via MQTT.'
             );
           } else {
+            mqttCloudService.setUnifiedOtaError(
+              'hub',
+              1,
+              mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'
+            );
             setHubOtaNotice(
               lang === 'uk'
                 ? 'Не вдалося надіслати команду OTA (перевірте дозвіл allowOta та права керування).'
@@ -1365,6 +1384,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                 {hubOtaNotice}
               </div>
             )}
+
+            <HubOtaStatusBanner />
 
             {trackedDevices.length === 0 ? (
               <div className="rounded-xl border border-dashed p-5 text-center space-y-3 opacity-85">
