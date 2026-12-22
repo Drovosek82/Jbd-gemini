@@ -992,10 +992,10 @@ static void _renderNodeCells() {
   uint8_t shownCells = n > 16 ? 16 : n;
 
   uint8_t activeList[MAX_LOCAL_BMS];
-  uint8_t activeCnt = _collectNodeActiveSlots(activeList);
-  uint8_t activePos = (_nodeActiveSlotPos % activeCnt) + 1;
+  uint8_t slotCnt = _collectNodeActiveSlots(activeList);
+  uint8_t activePos = (_nodeActiveSlotPos % slotCnt) + 1;
   char badgeBuf[16];
-  snprintf(badgeBuf, sizeof(badgeBuf), STR_FMT_NODE_SLOT_BADGE, (int)activePos, (int)activeCnt);
+  snprintf(badgeBuf, sizeof(badgeBuf), STR_FMT_NODE_SLOT_BADGE, (int)activePos, (int)slotCnt);
 
   for (uint8_t s = 0; s < 4; s++) {
     int16_t yOff = -(int16_t)(s * SPRITE_H);

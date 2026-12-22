@@ -2135,7 +2135,7 @@ inline void sendDeviceInfoIfDue(unsigned long now) {
   String dn = nodeName.length() > 0 ? nodeName : (String("Node-") + String(nodeId));
   strncpy(di.name, dn.c_str(), sizeof(di.name) - 1);
   uint8_t bCnt = 0;
-  for (int i = 0; i < MAX_BMS_SLOTS; i++) {
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
     if (bmsSlots[i].mac.length() > 0 || bmsSlots[i].connected) bCnt++;
   }
   di.bmsCount = bCnt;
