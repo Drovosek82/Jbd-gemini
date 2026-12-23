@@ -71,7 +71,7 @@ export function sanitizeMqttHost(raw: string): string {
 
 export function buildMqttWssUrl(host: string, wsPort?: number): string {
   const cleanHost = sanitizeMqttHost(host);
-  const port = wsPort && wsPort >= 1 && wsPort <= 65535 ? Math.floor(wsPort) : DEFAULT_MQTT_WS_PORT;
+  const port = wsPort && wsPort >= 1 && wsPort <= 65535 ? Math.floor(wsPort) : (DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT);
   return `wss://${cleanHost}:${port}/mqtt`;
 }
 
@@ -211,10 +211,15 @@ function decodeBase64Utf8(raw: string): string {
 const viteEnv: Record<string, string | undefined> =
   ((import.meta as unknown as { env?: Record<string, string | undefined> }).env) || {};
 
+export const SUGGESTED_MQTT_WS_PORT = 8084;
+
 export const DEFAULT_MQTT_HOST =
   viteEnv.VITE_MQTT_HOST?.trim() || '';
+const rawEnvWsPort = Number(viteEnv.VITE_MQTT_WS_PORT);
 export const DEFAULT_MQTT_WS_PORT =
-  Number(viteEnv.VITE_MQTT_WS_PORT) || 8084;
+  Number.isFinite(rawEnvWsPort) && rawEnvWsPort >= 1 && rawEnvWsPort <= 65535
+    ? Math.floor(rawEnvWsPort)
+    : 0;
 export const DEFAULT_MQTT_READONLY_USER =
   viteEnv.VITE_MQTT_READONLY_USER?.trim() || '';
 export const DEFAULT_MQTT_ADMIN_USER =
@@ -277,8 +282,9 @@ class MqttCloudService {
     try {
       const savedHost = localStorage.getItem(LS_HOST);
       this.config.host = savedHost && savedHost.trim() ? savedHost.trim() : DEFAULT_MQTT_HOST;
-      const p = Number(localStorage.getItem(LS_PORT) || String(DEFAULT_MQTT_WS_PORT));
-      this.config.wsPort = p >= 1 && p <= 65535 ? p : DEFAULT_MQTT_WS_PORT;
+      const rawPort = localStorage.getItem(LS_PORT);
+      const p = rawPort ? Number(rawPort) : NaN;
+      this.config.wsPort = Number.isFinite(p) && p >= 1 && p <= 65535 ? Math.floor(p) : DEFAULT_MQTT_WS_PORT;
       const savedUser = localStorage.getItem(LS_USER);
       this.config.username = savedUser && savedUser.trim() ? savedUser.trim() : DEFAULT_MQTT_READONLY_USER;
       this.config.password = localStorage.getItem(LS_PASS) || '';
@@ -526,11 +532,15 @@ class MqttCloudService {
       ...next,
       host: next.host !== undefined ? sanitizeMqttHost(next.host) : this.config.host,
       prefix: next.prefix !== undefined ? sanitizeMqttPrefix(next.prefix) : this.config.prefix,
-      wsPort: next.wsPort !== undefined ? (next.wsPort || DEFAULT_MQTT_WS_PORT) : this.config.wsPort,
+      wsPort: next.wsPort !== undefined ? next.wsPort : this.config.wsPort,
     };
     try {
       localStorage.setItem(LS_HOST, this.config.host);
-      localStorage.setItem(LS_PORT, String(this.config.wsPort));
+      if (this.config.wsPort >= 1 && this.config.wsPort <= 65535) {
+        localStorage.setItem(LS_PORT, String(this.config.wsPort));
+      } else {
+        localStorage.removeItem(LS_PORT);
+      }
       localStorage.setItem(LS_USER, this.config.username);
       localStorage.setItem(LS_PASS, this.config.password);
       localStorage.setItem(LS_PREFIX, this.config.prefix);
@@ -571,7 +581,7 @@ class MqttCloudService {
   }
 
   private buildUrl(cfg: MqttCloudConfig): string {
-    return buildMqttWssUrl(cfg.host, cfg.wsPort || DEFAULT_MQTT_WS_PORT);
+    return buildMqttWssUrl(cfg.host, cfg.wsPort || DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT);
   }
 
   public connect(overrideCfg?: MqttCloudConfig) {
@@ -613,7 +623,7 @@ class MqttCloudService {
     const prefix = sanitizeMqttPrefix(cfg.prefix);
     const host = sanitizeMqttHost(cfg.host);
 
-    const wsPortErr = validateMqttWsPort(cfg.wsPort || DEFAULT_MQTT_WS_PORT);
+    const wsPortErr = validateMqttWsPort(cfg.wsPort || DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT);
     if (wsPortErr) {
       this.connectionState = 'error';
       this.lastError = wsPortErr;
@@ -1191,7 +1201,7 @@ class MqttCloudService {
       return;
     }
 
-    const wsPortErr = validateMqttWsPort(this.config.wsPort || DEFAULT_MQTT_WS_PORT);
+    const wsPortErr = validateMqttWsPort(this.config.wsPort || DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT);
     if (wsPortErr) {
       this.ctrlState = 'error';
       this.ctrlError = wsPortErr;
@@ -1403,7 +1413,7 @@ class MqttCloudService {
       const host = sanitizeMqttHost(cfg.host);
       const prefix = sanitizeMqttPrefix(cfg.prefix);
 
-      const wsPortErr = validateMqttWsPort(cfg.wsPort || DEFAULT_MQTT_WS_PORT);
+      const wsPortErr = validateMqttWsPort(cfg.wsPort || DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT);
       if (wsPortErr) {
         resolve({ ok: false, status: 'invalid_port', error: wsPortErr });
         return;

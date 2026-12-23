@@ -10,9 +10,9 @@
 #define DEFAULT_APP_URL ""
 #endif
 static const char* DEFAULT_MQTT_HOST   = "";
-static const uint16_t DEFAULT_MQTT_PORT = 8883;
+static const uint16_t DEFAULT_MQTT_PORT = 0;
 static const char* DEFAULT_MQTT_USER   = "";
-static const char* DEFAULT_MQTT_PREFIX = "jbd/hub1";
+static const char* DEFAULT_MQTT_PREFIX = "";
 static const char* FIRMWARE_MANIFEST_URL = "https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/firmware-bin/manifest.json";
 
 // ─── MQTT & Remote OTA Config (inline state) ──────────────
@@ -89,8 +89,7 @@ inline bool saveMqttConfig(
   String cleanPrefix = prefix;
   cleanPrefix.trim();
   while (cleanPrefix.endsWith("/")) cleanPrefix.remove(cleanPrefix.length() - 1);
-  if (cleanPrefix.length() == 0) cleanPrefix = defaultMqttPrefix();
-  if (port == 0) port = 8883;
+  if (port == 0 && (enabled || cleanHost.length() > 0)) port = 8883;
   String cleanAppUrl = appUrl;
   cleanAppUrl.trim();
   while (cleanAppUrl.endsWith("/")) cleanAppUrl.remove(cleanAppUrl.length() - 1);
@@ -1464,8 +1463,9 @@ inline void mqttReconnectNonBlocking() {
   lastMqttReconnectAttempt = now;
 
   if (!mqttClientConfigured) {
+    uint16_t targetPort = mqttPort > 0 ? mqttPort : 8883;
     mqttTlsClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
-    mqttClient.setServer(mqttHost.c_str(), mqttPort);
+    mqttClient.setServer(mqttHost.c_str(), targetPort);
     mqttClient.setCallback(onMqttMessage);
     mqttClient.setBufferSize(12288);
     mqttClient.setSocketTimeout(5);
@@ -1474,7 +1474,7 @@ inline void mqttReconnectNonBlocking() {
 
   String clientId = "jbd-hub-" + String((uint32_t)(ESP.getEfuseMac() & 0xFFFFFF), HEX);
   String willTopic = mqttTopic("status");
-  Serial.printf("[MQTT] Connecting to %s:%d as %s...\n", mqttHost.c_str(), mqttPort, clientId.c_str());
+  Serial.printf("[MQTT] Connecting to %s:%d as %s...\n", mqttHost.c_str(), mqttPort > 0 ? mqttPort : 8883, clientId.c_str());
 
   bool ok = mqttClient.connect(
     clientId.c_str(),
@@ -1550,7 +1550,7 @@ inline void resetMqttConnection() {
 }
 
 inline void handleMqttCloud() {
-  if (!mqttEnabled || mqttHost.length() == 0) {
+  if (!mqttEnabled || mqttHost.length() == 0 || mqttPrefix.length() == 0) {
     if (mqttConnected) resetMqttConnection();
     return;
   }
@@ -1612,7 +1612,7 @@ inline void handleMqttCloud() {
 inline bool mqttEnabled = false;
 inline bool mqttConnected = false;
 inline String mqttHost = "";
-inline uint16_t mqttPort = 8883;
+inline uint16_t mqttPort = 0;
 inline String mqttUser = "";
 inline String mqttPass = "";
 inline String mqttPrefix = "";

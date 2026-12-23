@@ -1009,8 +1009,8 @@ function gNav(id, el) {
       </div>
     </div>
     <div class="field">
-      <label>{{Префікс теми (за замовчуванням jbd/hub1)||Topic prefix (default jbd/hub1)}}</label>
-      <input id="mPrefix" type="text" placeholder="jbd/hub1" oninput="updateOpenAppMqttLink()">
+      <label>{{Префікс теми||Topic prefix}}</label>
+      <input id="mPrefix" type="text" placeholder="jbd/my-hub" oninput="updateOpenAppMqttLink()">
       <div class="ferr" id="mPrefixErr"></div>
     </div>
     <div class="field">
@@ -1875,7 +1875,7 @@ function loadCloudConfig() {
       /*ROLE:hub*/
       if (document.getElementById('mEnabled')) document.getElementById('mEnabled').checked = !!d.mqttEnabled;
       if (document.getElementById('mHost')) document.getElementById('mHost').value = d.mqttHost || '';
-      if (document.getElementById('mPort')) document.getElementById('mPort').value = d.mqttPort || 8883;
+      if (document.getElementById('mPort')) document.getElementById('mPort').value = (d.mqttPort && d.mqttPort > 0) ? d.mqttPort : '';
       if (document.getElementById('mUser')) document.getElementById('mUser').value = d.mqttUser || '';
       const passEl = document.getElementById('mPass');
       if (passEl) {

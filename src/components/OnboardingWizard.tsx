@@ -18,6 +18,7 @@ import {
   DEFAULT_MQTT_PREFIX,
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
+  SUGGESTED_MQTT_WS_PORT,
   buildMqttWssUrl,
   getMissingMqttFieldsMessage,
   mqttCloudService,
@@ -69,10 +70,15 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   const [wifiPass, setWifiPass] = useState('');
   const [showWifiPass, setShowWifiPass] = useState(false);
 
-  // EMQX Cloud fields (pre-filled with defaults, passwords empty!)
+  const fallbackWsPort = DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT;
+  // EMQX Cloud fields (empty by default, neutral placeholders shown!)
   const [mqttHost, setMqttHost] = useState(mqttCloudService.config.host || DEFAULT_MQTT_HOST);
-  const [mqttWsPort, setMqttWsPort] = useState(String(mqttCloudService.config.wsPort || DEFAULT_MQTT_WS_PORT));
-  const [mqttTlsPort, setMqttTlsPort] = useState('8883');
+  const [mqttWsPort, setMqttWsPort] = useState(
+    mqttCloudService.config.wsPort
+      ? String(mqttCloudService.config.wsPort)
+      : (DEFAULT_MQTT_WS_PORT ? String(DEFAULT_MQTT_WS_PORT) : '')
+  );
+  const [mqttTlsPort, setMqttTlsPort] = useState('');
   const [mqttReadUser, setMqttReadUser] = useState(mqttCloudService.config.username || DEFAULT_MQTT_READONLY_USER);
   const [mqttReadPass, setMqttReadPass] = useState('');
   const [mqttHubUser, setMqttHubUser] = useState('');
@@ -182,7 +188,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     const cleanHost = sanitizeMqttHost(mqttHost);
     const cleanPrefix = sanitizeMqttPrefix(mqttPrefix);
     const rawPortNum = Number(mqttWsPort);
-    const portToUse = mqttWsPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : rawPortNum;
+    const portToUse = mqttWsPort.trim() === '' ? fallbackWsPort : rawPortNum;
     const wsErr = validateMqttWsPort(portToUse, uk);
     if (wsErr) {
       setWssHighlightMissing(true);
@@ -234,7 +240,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           mqtt_port: Math.min(65535, Math.max(1, Number(mqttTlsPort) || 8883)),
           mqtt_user: mqttHubUser.trim(),
           mqtt_pass: mqttHubPass,
-          mqtt_prefix: sanitizeMqttPrefix(mqttPrefix) || DEFAULT_MQTT_PREFIX,
+          mqtt_prefix: sanitizeMqttPrefix(mqttPrefix),
         }
       : {}),
   });
@@ -255,7 +261,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       if (mode === 'mqtt') {
         mqttCloudService.saveConfig({
           host: sanitizeMqttHost(mqttHost),
-          wsPort: Number(mqttWsPort) || DEFAULT_MQTT_WS_PORT,
+          wsPort: Number(mqttWsPort) || fallbackWsPort,
           username: mqttReadUser.trim(),
           password: mqttReadPass,
           prefix: sanitizeMqttPrefix(mqttPrefix),
@@ -273,7 +279,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       );
       mqttCloudService.saveConfig({
         host: sanitizeMqttHost(mqttHost),
-        wsPort: Number(mqttWsPort) || DEFAULT_MQTT_WS_PORT,
+        wsPort: Number(mqttWsPort) || fallbackWsPort,
         username: mqttReadUser.trim(),
         password: mqttReadPass,
         prefix: sanitizeMqttPrefix(mqttPrefix),
@@ -631,6 +637,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 <input
                   type="text"
                   value={mqttHost}
+                  placeholder={DEFAULT_MQTT_HOST || 'your-broker.example.com'}
                   aria-invalid={Boolean(mqttHostFmtErr) || (wssHighlightMissing && !mqttHost.trim()) || undefined}
                   onChange={(e) => setMqttHost(e.target.value)}
                   className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${
@@ -646,6 +653,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 <input
                   type="number"
                   value={mqttTlsPort}
+                  placeholder="8883"
                   onChange={(e) => setMqttTlsPort(e.target.value)}
                   className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
                 />
@@ -655,13 +663,14 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 <input
                   type="number"
                   value={mqttWsPort}
+                  placeholder={String(fallbackWsPort)}
                   onChange={(e) => setMqttWsPort(e.target.value)}
                   className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
                 />
               </div>
             </div>
             {(() => {
-              const portToUse = mqttWsPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : Number(mqttWsPort);
+              const portToUse = mqttWsPort.trim() === '' ? fallbackWsPort : Number(mqttWsPort);
               const wsErr = validateMqttWsPort(portToUse, uk);
               const cleanHost = sanitizeMqttHost(mqttHost);
               if (wsErr) {
@@ -691,6 +700,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 <input
                   type="text"
                   value={mqttHubUser}
+                  placeholder="hub_user"
                   onChange={(e) => setMqttHubUser(e.target.value)}
                   className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
                 />
@@ -726,6 +736,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 <input
                   type="text"
                   value={mqttReadUser}
+                  placeholder={DEFAULT_MQTT_READONLY_USER || 'viewer_user'}
                   aria-invalid={(wssHighlightMissing && !mqttReadUser.trim()) || undefined}
                   onChange={(e) => setMqttReadUser(e.target.value)}
                   className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${
@@ -754,6 +765,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 <input
                   type="text"
                   value={mqttPrefix}
+                  placeholder={DEFAULT_MQTT_PREFIX || 'jbd/my-hub'}
                   aria-invalid={Boolean(mqttPrefixFmtErr) || (wssHighlightMissing && !mqttPrefix.trim()) || undefined}
                   onChange={(e) => setMqttPrefix(e.target.value)}
                   className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${

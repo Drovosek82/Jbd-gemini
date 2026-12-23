@@ -9,6 +9,7 @@ import {
   DEFAULT_MQTT_PREFIX,
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
+  SUGGESTED_MQTT_WS_PORT,
   buildMqttWssUrl,
   getMissingMqttFieldsMessage,
   mqttCloudService,
@@ -62,9 +63,14 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
   const [discoveredWifi, setDiscoveredWifi] = useState<Esp32Device[]>(esp32WifiService.discoveredDevices);
   const [isScanningWifi, setIsScanningWifi] = useState(false);
 
+  const fallbackWsPort = DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT;
   // MQTT Cloud State
   const [mqttHost, setMqttHost] = useState(mqttCloudService.config.host || DEFAULT_MQTT_HOST);
-  const [mqttPort, setMqttPort] = useState(String(mqttCloudService.config.wsPort || DEFAULT_MQTT_WS_PORT));
+  const [mqttPort, setMqttPort] = useState(
+    mqttCloudService.config.wsPort
+      ? String(mqttCloudService.config.wsPort)
+      : (DEFAULT_MQTT_WS_PORT ? String(DEFAULT_MQTT_WS_PORT) : '')
+  );
   const [mqttUser, setMqttUser] = useState(mqttCloudService.config.username || DEFAULT_MQTT_READONLY_USER);
   const [mqttPass, setMqttPass] = useState(mqttCloudService.config.password);
   const [mqttPrefix, setMqttPrefix] = useState(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
@@ -76,7 +82,11 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
       setActiveTab(initialTab);
       setErrorInfo(null);
       setMqttHost(mqttCloudService.config.host || DEFAULT_MQTT_HOST);
-      setMqttPort(String(mqttCloudService.config.wsPort || DEFAULT_MQTT_WS_PORT));
+      setMqttPort(
+        mqttCloudService.config.wsPort
+          ? String(mqttCloudService.config.wsPort)
+          : (DEFAULT_MQTT_WS_PORT ? String(DEFAULT_MQTT_WS_PORT) : '')
+      );
       setMqttUser(mqttCloudService.config.username || DEFAULT_MQTT_READONLY_USER);
       setMqttPass(mqttCloudService.config.password);
       setMqttPrefix(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
@@ -158,7 +168,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
 
   const handleConnectMqtt = async () => {
     const rawPortNum = Number(mqttPort);
-    const portToUse = mqttPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : rawPortNum;
+    const portToUse = mqttPort.trim() === '' ? fallbackWsPort : rawPortNum;
     const missing = getMissingMqttFieldsMessage(
       { host: mqttHost, prefix: mqttPrefix, username: mqttUser },
       uk
@@ -474,7 +484,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
           const hostInvalid = Boolean(liveHostErr) || (highlightMissing && !mqttHost.trim());
           const prefixInvalid = Boolean(livePrefixErr) || (highlightMissing && !mqttPrefix.trim());
           const userInvalid = highlightMissing && !mqttUser.trim();
-          const portToUse = mqttPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : Number(mqttPort);
+          const portToUse = mqttPort.trim() === '' ? fallbackWsPort : Number(mqttPort);
           const wsErr = validateMqttWsPort(portToUse, uk);
           const cleanHost = !liveHostErr ? sanitizeMqttHost(mqttHost) : '';
           const invalidBorder = { borderColor: '#f43f5e', boxShadow: '0 0 0 2px rgba(244,63,94,0.22)' };
@@ -487,7 +497,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                 <span>{t.cloudHeading}</span>
               </div>
               <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                {t.cloudDescPrefix}{DEFAULT_MQTT_WS_PORT}{t.cloudDescSuffix}
+                {t.cloudDescPrefix}{fallbackWsPort}{t.cloudDescSuffix}
               </p>
 
               {prefillBanner && (
@@ -517,7 +527,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                       setMqttHost(e.target.value);
                       if (mqttValidationMsg) setMqttValidationMsg(null);
                     }}
-                    placeholder={DEFAULT_MQTT_HOST || 'broker.example.com'}
+                    placeholder={DEFAULT_MQTT_HOST || 'your-broker.example.com'}
                     className={inputCls}
                     style={{
                       backgroundColor: 'var(--bg-card)',
@@ -544,7 +554,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                     value={mqttPort}
                     aria-invalid={Boolean(wsErr) || undefined}
                     onChange={(e) => setMqttPort(e.target.value)}
-                    placeholder={String(DEFAULT_MQTT_WS_PORT)}
+                    placeholder={String(fallbackWsPort)}
                     className={inputCls}
                     style={{
                       backgroundColor: 'var(--bg-card)',

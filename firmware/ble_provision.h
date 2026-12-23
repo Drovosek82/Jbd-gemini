@@ -405,7 +405,7 @@ inline void handleBleProvisioning() {
   return;
 #else
   String mHost    = doc["mqtt_host"] | String(DEFAULT_MQTT_HOST);
-  uint16_t mPort  = doc["mqtt_port"] | DEFAULT_MQTT_PORT;
+  uint16_t mPort  = doc["mqtt_port"] | 8883;
   String mUser    = doc["mqtt_user"] | String(DEFAULT_MQTT_USER);
   String mPass    = doc["mqtt_pass"] | "";
   String mPrefix  = doc["mqtt_prefix"] | String(DEFAULT_MQTT_PREFIX);

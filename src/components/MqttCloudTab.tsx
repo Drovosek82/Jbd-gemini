@@ -16,6 +16,7 @@ import {
   DEFAULT_MQTT_PREFIX,
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
+  SUGGESTED_MQTT_WS_PORT,
   buildMqttWssUrl,
   getMissingMqttFieldsMessage,
   mqttCloudService,
@@ -53,8 +54,13 @@ function extractBoardHttpBase(addr: string): string {
 
 export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) => {
   const [, setTick] = useState(0);
+  const fallbackWsPort = DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT;
   const [host, setHost] = useState(mqttCloudService.config.host || DEFAULT_MQTT_HOST);
-  const [wsPort, setWsPort] = useState(String(mqttCloudService.config.wsPort || DEFAULT_MQTT_WS_PORT));
+  const [wsPort, setWsPort] = useState(
+    mqttCloudService.config.wsPort
+      ? String(mqttCloudService.config.wsPort)
+      : (DEFAULT_MQTT_WS_PORT ? String(DEFAULT_MQTT_WS_PORT) : '')
+  );
   const [username, setUsername] = useState(mqttCloudService.config.username || DEFAULT_MQTT_READONLY_USER);
   const [password, setPassword] = useState(mqttCloudService.config.password);
   const [prefix, setPrefix] = useState(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
@@ -95,8 +101,8 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   const rawPortNum = Number(wsPort);
   const portNum = Number.isFinite(rawPortNum) && rawPortNum >= 1 && rawPortNum <= 65535
     ? Math.floor(rawPortNum)
-    : DEFAULT_MQTT_WS_PORT;
-  const wsPortError = validateMqttWsPort(wsPort.trim() === '' ? DEFAULT_MQTT_WS_PORT : rawPortNum, uk);
+    : fallbackWsPort;
+  const wsPortError = validateMqttWsPort(wsPort.trim() === '' ? fallbackWsPort : rawPortNum, uk);
   const wssPreviewUrl = cleanHost && !wsPortError ? buildMqttWssUrl(cleanHost, portNum) : '';
 
   const hostInvalid = Boolean(liveHostErr) || (highlightMissing && !host.trim());
@@ -194,7 +200,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
     mqttCloudService.clearSavedConfig();
     mqttCloudService.clearHashPrefillNotice();
     setHost(DEFAULT_MQTT_HOST);
-    setWsPort(String(DEFAULT_MQTT_WS_PORT));
+    setWsPort(DEFAULT_MQTT_WS_PORT ? String(DEFAULT_MQTT_WS_PORT) : '');
     setUsername(DEFAULT_MQTT_READONLY_USER);
     setPassword('');
     setPrefix(DEFAULT_MQTT_PREFIX);
@@ -314,7 +320,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
                 setHost(e.target.value);
                 if (formValidationMsg) setFormValidationMsg(null);
               }}
-              placeholder={DEFAULT_MQTT_HOST || 'broker.example.com'}
+              placeholder={DEFAULT_MQTT_HOST || 'your-broker.example.com'}
               className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${hostInvalid ? invalidInputClass : inputClass}`}
             />
             {liveHostErr && (
@@ -336,7 +342,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
               max={65535}
               value={wsPort}
               onChange={(e) => setWsPort(e.target.value)}
-              placeholder={String(DEFAULT_MQTT_WS_PORT)}
+              placeholder={String(fallbackWsPort)}
               className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
             />
           </div>
