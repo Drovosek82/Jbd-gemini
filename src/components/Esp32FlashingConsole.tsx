@@ -316,7 +316,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
     }
   }, [effectiveRole, board, fwLang]);
 
-  // Persist last board address (IP or tunnel domain) in localStorage
+  // Persist last board IP address in localStorage
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_BOARD_ADDRESS, boardIp);

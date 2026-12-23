@@ -32,7 +32,6 @@
   #define STR_FMT_UPTIME               "%lu h, %lu m, %lu s"
 
   // Node Display Pages
-  #define STR_HDR_NODE_FMT             "NODE #%d"
   #define STR_STATE_CHARGE             "CHARGE"
   #define STR_STATE_DISCHARGE          "DISCHARGE"
   #define STR_STATE_IDLE               "IDLE"
@@ -50,7 +49,6 @@
   #define STR_LBL_BLE_BMS              "BLUETOOTH BMS (JBD)"
   #define STR_STATUS_CONNECTED         "CONNECTED"
   #define STR_STATUS_DISC_SCAN         "DISCONNECTED (SCAN)"
-  #define STR_FMT_DATE                 "Date: %s"
   #define STR_LBL_ESPNOW_NET           "ESP-NOW NETWORK"
   #define STR_FMT_ROLE_NODE_STATUS     "Role: Node #%d (NODE)"
   #define STR_FMT_CH_TTL               "Ch: ch%d | TTL: 3"
@@ -138,7 +136,6 @@
   #define STR_ERR_PROV_CMD             "Unknown command (expected provision)"
   #define STR_ERR_PROV_SSID            "Wi-Fi SSID is required"
   #define STR_ERR_PROV_NVS             "Failed to save Wi-Fi credentials to NVS"
-  #define STR_ERR_PROV_WIFI            "Failed to connect to Wi-Fi. Check SSID and password."
   #define STR_ERR_PROV_SSID_NOT_FOUND  "Wi-Fi network (SSID) not found. Check the name and 2.4 GHz band."
   #define STR_ERR_PROV_WRONG_PASS      "Wrong Wi-Fi password. Please check and try again."
   #define STR_ERR_PROV_TIMEOUT         "Wi-Fi connection timed out (30 s). Check signal and router."
@@ -189,11 +186,9 @@
 
   // Auto-detect Known Batteries & BMS Device Name
   #define STR_FMT_BATTERY_DEFAULT      "Battery %d"
-  #define STR_LBL_BMS_NAME             "BMS name"
   #define STR_ERR_FORGET_ID_RANGE      "Invalid node ID (expected 2-10)"
   #define STR_ERR_FORGET_LOCAL         "Hub battery (#1) cannot be forgotten"
   #define STR_ERR_FORGET_ONLINE        "Cannot forget an online battery"
-  #define STR_FMT_BATS_COUNT           "%d bat · %d online"
   #define STR_NO_KNOWN_BATS            "No batteries"
   #define STR_FMT_WARN_LOAD_WARN       "WARN load #%d"
   #define STR_FMT_WARN_LOAD_CRIT       "CRIT WARN load #%d"
@@ -201,14 +196,12 @@
   #define STR_WARN_TOTAL_LOAD_CRIT     "CRIT WARN total load"
   #define STR_FMT_TOTAL_CURR           "S %.0f/%u A"
   #define STR_FMT_NODE_SLOT_BADGE      "B%d/%d"
-  #define STR_FMT_BATS_KNOWN_ONLINE    "batteries %d, online %d"
   #define STR_FMT_CURR_LIMIT           "%.0f/%u A"
 
   // ESP32 Network Device Registry
   #define STR_FMT_ESP32_COUNT          "ESP32: %d (online %d)"
   #define STR_FMT_ESP32_NO_BAT         "no batteries: %d"
   #define STR_FMT_ESP32_TOP            "E:%d/%d"
-  #define STR_FMT_ESP32_NB_SHORT       "nb:%d"
   #define STR_ERR_DEV_BAD_MAC          "Invalid MAC address (expected AA:BB:CC:DD:EE:FF)"
   #define STR_ERR_DEV_NOT_FOUND        "Device not found in registry"
   #define STR_ERR_DEV_SELF             "Hub itself cannot be forgotten"
@@ -240,7 +233,6 @@
   #define STR_FMT_UPTIME               "%lu год, %lu хв, %lu сек"
 
   // Node Display Pages
-  #define STR_HDR_NODE_FMT             "ВУЗОЛ #%d"
   #define STR_STATE_CHARGE             "ЗАРЯД"
   #define STR_STATE_DISCHARGE          "РОЗРЯД"
   #define STR_STATE_IDLE               "СПОКІЙ"
@@ -258,7 +250,6 @@
   #define STR_LBL_BLE_BMS              "BLUETOOTH BMS (JBD)"
   #define STR_STATUS_CONNECTED         "ПІДКЛЮЧЕНО"
   #define STR_STATUS_DISC_SCAN         "ВІДКЛЮЧЕНО (ПОШУК)"
-  #define STR_FMT_DATE                 "Дата: %s"
   #define STR_LBL_ESPNOW_NET           "МЕРЕЖА ESP-NOW"
   #define STR_FMT_ROLE_NODE_STATUS     "Роль: Вузол #%d (NODE)"
   #define STR_FMT_CH_TTL               "Канал: ch%d | TTL: 3"
@@ -346,7 +337,6 @@
   #define STR_ERR_PROV_CMD             "Невідома команда (очікується provision)"
   #define STR_ERR_PROV_SSID            "Не вказано назву домашньої Wi-Fi мережі (SSID)"
   #define STR_ERR_PROV_NVS             "Помилка збереження Wi-Fi у пам'яті NVS"
-  #define STR_ERR_PROV_WIFI            "Не вдалося підключитися до Wi-Fi. Перевірте SSID і пароль."
   #define STR_ERR_PROV_SSID_NOT_FOUND  "Мережу Wi-Fi (SSID) не знайдено. Перевірте назву та діапазон 2.4 ГГц."
   #define STR_ERR_PROV_WRONG_PASS      "Невірний пароль Wi-Fi. Перевірте та спробуйте ще раз."
   #define STR_ERR_PROV_TIMEOUT         "Час підключення до Wi-Fi вийшов (30 с). Перевірте сигнал і роутер."
@@ -397,11 +387,9 @@
 
   // Auto-detect Known Batteries & BMS Device Name
   #define STR_FMT_BATTERY_DEFAULT      "Батарея %d"
-  #define STR_LBL_BMS_NAME             "Ім'я BMS"
   #define STR_ERR_FORGET_ID_RANGE      "Некоректний ID (очікується 2-10)"
   #define STR_ERR_FORGET_LOCAL         "Батарею хаба (#1) не можна забути"
   #define STR_ERR_FORGET_ONLINE        "Не можна забути батарею, яка зараз онлайн"
-  #define STR_FMT_BATS_COUNT           "%d бат · %d онлайн"
   #define STR_NO_KNOWN_BATS            "Немає батарей"
   #define STR_FMT_WARN_LOAD_WARN       "УВАГА струм #%d"
   #define STR_FMT_WARN_LOAD_CRIT       "УВАГА! струм #%d"
@@ -409,14 +397,12 @@
   #define STR_WARN_TOTAL_LOAD_CRIT     "УВАГА! заг. струм"
   #define STR_FMT_TOTAL_CURR           "Σ %.0f/%u А"
   #define STR_FMT_NODE_SLOT_BADGE      "Б%d/%d"
-  #define STR_FMT_BATS_KNOWN_ONLINE    "батарей %d, онлайн %d"
   #define STR_FMT_CURR_LIMIT           "%.0f/%u А"
 
   // ESP32 Network Device Registry
   #define STR_FMT_ESP32_COUNT          "ESP32: %d (онлайн %d)"
   #define STR_FMT_ESP32_NO_BAT         "без батарей: %d"
   #define STR_FMT_ESP32_TOP            "E:%d/%d"
-  #define STR_FMT_ESP32_NB_SHORT       "б/б:%d"
   #define STR_ERR_DEV_BAD_MAC          "Некоректна MAC-адреса (очікується AA:BB:CC:DD:EE:FF)"
   #define STR_ERR_DEV_NOT_FOUND        "Пристрій не знайдено у реєстрі"
   #define STR_ERR_DEV_SELF             "Сам хаб не можна забути"
