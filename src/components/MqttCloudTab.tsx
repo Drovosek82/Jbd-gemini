@@ -569,17 +569,26 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              disabled={!mqttCloudService.allowOta}
-              onClick={() => {
-                if (!mqttCloudService.allowOta) return;
-                setConfirmHubOta(true);
-              }}
-              className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
-            >
-              {uk ? 'Оновити прошивку хаба' : 'Update hub firmware'}
-            </button>
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                disabled={!mqttCloudService.allowOta}
+                onClick={() => {
+                  if (!mqttCloudService.allowOta) return;
+                  setConfirmHubOta(true);
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
+              >
+                {uk ? 'Оновити прошивку хаба' : 'Update hub firmware'}
+              </button>
+              {!mqttCloudService.allowOta && (
+                <p className="text-[11px] text-amber-400">
+                  {uk
+                    ? 'Увімкніть на веб-сторінці хаба: «Мережа та Хмара» → «Дозволити віддалене оновлення хаба».'
+                    : 'Enable on the Hub web page: "Network & Cloud" → "Allow remote Hub OTA".'}
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}

@@ -446,11 +446,7 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
             }`}
           >
             <ShieldAlert className="w-4 h-4 text-rose-500 shrink-0" />
-            <span>
-              {lang === 'uk'
-                ? 'Віддалене OTA вимкнено в налаштуваннях безпеки Хаба (allowOta=false). Увімкніть дозвіл у веб-інтерфейсі Хаба.'
-                : 'Remote OTA is disabled in Hub security settings (allowOta=false). Enable it in Hub web interface.'}
-            </span>
+            <span>{t.allowOtaDisabledHint}</span>
           </div>
         )}
       </div>
@@ -651,28 +647,37 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        disabled={!hubRow.online || hubRow.isUpToDate || isOtaInProgress}
-                        onClick={() => {
-                          if (
-                            mqttCloudService.connectionState === 'connected' &&
-                            mqttCloudService.allowOta
-                          ) {
-                            setConfirmHubOtaOpen(true);
-                          } else if (onTriggerHubOta) {
-                            onTriggerHubOta();
-                          }
-                        }}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                          hubRow.hasUpdate
-                            ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
-                            : 'bg-slate-800 text-slate-400 opacity-50 cursor-not-allowed'
-                        }`}
-                      >
-                        <ArrowUpCircle className="w-3.5 h-3.5" />
-                        <span>{t.nodeUpdateBtn}</span>
-                      </button>
+                      <div className="inline-flex flex-col items-end gap-1">
+                        <button
+                          type="button"
+                          disabled={!hubRow.online || hubRow.isUpToDate || isOtaInProgress}
+                          onClick={() => {
+                            if (
+                              mqttCloudService.connectionState === 'connected' &&
+                              mqttCloudService.allowOta
+                            ) {
+                              setConfirmHubOtaOpen(true);
+                            } else if (onTriggerHubOta) {
+                              onTriggerHubOta();
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            hubRow.hasUpdate
+                              ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
+                              : 'bg-slate-800 text-slate-400 opacity-50 cursor-not-allowed'
+                          }`}
+                        >
+                          <ArrowUpCircle className="w-3.5 h-3.5" />
+                          <span>{t.nodeUpdateBtn}</span>
+                        </button>
+                        {hubRow.hasUpdate &&
+                          mqttCloudService.connectionState === 'connected' &&
+                          !mqttCloudService.allowOta && (
+                            <span className="text-[11px] text-amber-400 max-w-[230px] text-right leading-snug">
+                              {t.allowOtaDisabledHint}
+                            </span>
+                          )}
+                      </div>
                     </td>
                   </tr>
                 )}
@@ -814,38 +819,47 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
 
                       {/* Actions */}
                       <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          disabled={
-                            !node.online ||
-                            !node.imageKey ||
-                            node.isUpToDate ||
-                            isOtaInProgress ||
-                            isSubmitting ||
-                            mqttCloudService.connectionState !== 'connected' ||
-                            !mqttCloudService.allowOta
-                          }
-                          onClick={() => setSelectedNodeForOta(node)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                            isNodeUpdating || isQueued
-                              ? 'bg-cyan-600 text-white animate-pulse'
-                              : node.hasUpdate
-                              ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
-                              : 'bg-slate-800 text-slate-400 opacity-50 cursor-not-allowed'
-                          }`}
-                        >
-                          {isNodeUpdating ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>OTA...</span>
-                            </>
-                          ) : (
-                            <>
-                              <ArrowUpCircle className="w-3.5 h-3.5" />
-                              <span>{t.nodeUpdateBtn}</span>
-                            </>
-                          )}
-                        </button>
+                        <div className="inline-flex flex-col items-end gap-1">
+                          <button
+                            type="button"
+                            disabled={
+                              !node.online ||
+                              !node.imageKey ||
+                              node.isUpToDate ||
+                              isOtaInProgress ||
+                              isSubmitting ||
+                              mqttCloudService.connectionState !== 'connected' ||
+                              !mqttCloudService.allowOta
+                            }
+                            onClick={() => setSelectedNodeForOta(node)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                              isNodeUpdating || isQueued
+                                ? 'bg-cyan-600 text-white animate-pulse'
+                                : node.hasUpdate
+                                ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
+                                : 'bg-slate-800 text-slate-400 opacity-50 cursor-not-allowed'
+                            }`}
+                          >
+                            {isNodeUpdating ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>OTA...</span>
+                              </>
+                            ) : (
+                              <>
+                                <ArrowUpCircle className="w-3.5 h-3.5" />
+                                <span>{t.nodeUpdateBtn}</span>
+                              </>
+                            )}
+                          </button>
+                          {node.hasUpdate &&
+                            mqttCloudService.connectionState === 'connected' &&
+                            !mqttCloudService.allowOta && (
+                              <span className="text-[11px] text-amber-400 max-w-[230px] text-right leading-snug">
+                                {t.allowOtaDisabledHint}
+                              </span>
+                            )}
+                        </div>
                       </td>
                     </tr>
                   );

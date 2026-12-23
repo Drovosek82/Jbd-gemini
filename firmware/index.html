@@ -704,6 +704,7 @@ function gNav(id, el) {
     <div class="field">
       <label>{{Пароль||Password}}</label>
       <input id="wPass" type="password" placeholder="{{Пароль Wi-Fi||Wi-Fi password}}" autocomplete="new-password">
+      <div class="hint" id="wPassHint" style="display:none;color:var(--ac2)"></div>
     </div>
     <hr class="hr">
     <div class="btns">
@@ -937,6 +938,7 @@ function gNav(id, el) {
     <div class="field">
       <label>{{Пароль||Password}}</label>
       <input id="wPass" type="password" placeholder="{{Пароль Wi-Fi||Wi-Fi password}}" autocomplete="new-password">
+      <div class="hint" id="wPassHint" style="display:none;color:var(--ac2)"></div>
     </div>
     <hr class="hr">
     <div class="btns">
@@ -1468,6 +1470,49 @@ let currentRole = 1;
 let cachedNodes = [];
 let lastPollAtMs = 0;
 let espnowTimer = null;
+let curWifiConnected = false;
+let curWifiSsid = '';
+let curWifiHasPass = false;
+
+function markUserEdited(id) {
+  const el = document.getElementById(id);
+  if (el) el.dataset.userEdited = '1';
+}
+function clearUserEdited(id) {
+  const el = document.getElementById(id);
+  if (el) delete el.dataset.userEdited;
+}
+function updateWifiPassUi() {
+  const ssidEl = document.getElementById('wSsid');
+  const passEl = document.getElementById('wPass');
+  const hintEl = document.getElementById('wPassHint');
+  const curInputSsid = ssidEl ? ssidEl.value.trim() : '';
+  const matchesSaved = curWifiHasPass && !!curWifiSsid && (!curInputSsid || curInputSsid === curWifiSsid);
+  if (passEl) {
+    passEl.placeholder = matchesSaved
+      ? '{{Пароль збережено (залиште порожнім, щоб не змінювати)||Password saved (leave blank to keep unchanged)}}'
+      : '{{Пароль Wi-Fi||Wi-Fi password}}';
+  }
+  if (hintEl) {
+    if (matchesSaved) {
+      hintEl.style.display = 'block';
+      hintEl.textContent = '✓ {{Пароль Wi-Fi збережено в пам\'яті плати (залиште поле порожнім, щоб не змінювати)||Wi-Fi password saved on device (leave blank to keep unchanged)}}';
+    } else {
+      hintEl.style.display = 'none';
+      hintEl.textContent = '';
+    }
+  }
+}
+function syncWifiFormFields(d) {
+  if (!d) return;
+  if (d.wifiSsid !== undefined) curWifiSsid = String(d.wifiSsid || '');
+  if (d.wifiHasPass !== undefined) curWifiHasPass = !!d.wifiHasPass;
+  const ssidEl = document.getElementById('wSsid');
+  if (ssidEl && d.wifiSsid !== undefined && document.activeElement !== ssidEl && ssidEl.dataset.userEdited !== '1') {
+    if (ssidEl.value !== curWifiSsid) ssidEl.value = curWifiSsid;
+  }
+  updateWifiPassUi();
+}
 
 let _tt;
 function toast(msg, type = 'ok') {
@@ -1571,6 +1616,7 @@ function loadBoardInfo() {
       boardInfo = Object.assign(boardInfo, info || {});
       currentRole = Number(boardInfo.role || 1);
       applyRoleLabels();
+      syncWifiFormFields(boardInfo);
       const apSsid = boardInfo.apSsid || boardInfo.apName;
       const apBadge = document.getElementById('apSsidBadge');
       if (apBadge && apSsid) apBadge.textContent = apSsid;
@@ -2684,7 +2730,11 @@ let lastWifiNets = [];
 function onWifiItemClick(idx) {
   const net = lastWifiNets[idx];
   const el = document.getElementById('wSsid');
-  if (el && net) el.value = net.ssid || '';
+  if (el && net) {
+    el.value = net.ssid || '';
+    el.dataset.userEdited = '1';
+    updateWifiPassUi();
+  }
 }
 
 function wifiScan() {
@@ -2714,18 +2764,36 @@ function wifiScan() {
 }
 
 function wifiSave() {
-  const ssid = document.getElementById('wSsid').value.trim();
-  const password = document.getElementById('wPass').value;
+  const ssidEl = document.getElementById('wSsid');
+  const passEl = document.getElementById('wPass');
+  const ssid = ssidEl ? ssidEl.value.trim() : '';
+  const password = passEl ? passEl.value : '';
   if (!ssid) { toast('{{Введіть SSID мережі||Enter network SSID}}', 'er'); return; }
+  const payload = { ssid };
+  if (password.length > 0) {
+    payload.password = password;
+  } else if (!(curWifiHasPass && ssid === curWifiSsid)) {
+    payload.password = '';
+  }
   toast('{{Збереження Wi-Fi...||Saving Wi-Fi...}}', 'wn');
   fetch(EP_WIFICONNECT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ssid, password })
+    body: JSON.stringify(payload)
   })
     .then(r => r.json())
     .then(d => {
-      toast(d.status === 'ok' ? '✓ {{Wi-Fi збережено, перезапуск...||Wi-Fi saved, rebooting...}}' : '{{Помилка збереження Wi-Fi||Failed to save Wi-Fi}}', d.status === 'ok' ? 'ok' : 'er');
+      if (d.status === 'ok') {
+        curWifiSsid = ssid;
+        if (password.length > 0) curWifiHasPass = true;
+        else if (payload.password === '') curWifiHasPass = false;
+        clearUserEdited('wSsid');
+        if (passEl) passEl.value = '';
+        updateWifiPassUi();
+        toast('✓ {{Wi-Fi збережено, перезапуск...||Wi-Fi saved, rebooting...}}', 'ok');
+      } else {
+        toast('{{Помилка збереження Wi-Fi||Failed to save Wi-Fi}}', 'er');
+      }
     })
     .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
@@ -2861,6 +2929,9 @@ function selectNodeSlot(slotIdx) {
   const s = nodeSlotsState[selectedNodeSlot] || {};
   savedBmsMac = s.mac || '';
   savedBmsName = s.name || '';
+  clearUserEdited('bSlotNodeId');
+  clearUserEdited('bSlotCustomName');
+  clearUserEdited('bManualMac');
   const nidInp = document.getElementById('bSlotNodeId');
   if (nidInp) nidInp.value = String(Number(s.virtualNodeId) || 0);
   const nameInp = document.getElementById('bSlotCustomName');
@@ -2898,6 +2969,8 @@ function saveNodeSlotMeta() {
         toast(msg, 'er');
         return;
       }
+      clearUserEdited('bSlotNodeId');
+      clearUserEdited('bSlotCustomName');
       if (nodeSlotsState[selectedNodeSlot]) {
         nodeSlotsState[selectedNodeSlot].virtualNodeId = d.virtualNodeId ?? nid;
         nodeSlotsState[selectedNodeSlot].name = customName;
@@ -2916,6 +2989,9 @@ function bleResetSlot() {
     .then(() => {
       toast('{{Слот очищено||Slot cleared}}', 'ok');
       setSlotErr('');
+      clearUserEdited('bManualMac');
+      clearUserEdited('bSlotNodeId');
+      clearUserEdited('bSlotCustomName');
       const manEl = document.getElementById('bManualMac');
       if (manEl) manEl.value = '';
       const nidInp = document.getElementById('bSlotNodeId');
@@ -3012,7 +3088,8 @@ function bleConnect(mac, name) {
       if (mBtn) mBtn.disabled = false;
       if (d.status === 'connected') {
         savedBmsMac = d.mac || cleanMac;
-        savedBmsName = d.name || cleanName;
+        savedBmsName = d.bmsName || d.name || cleanName;
+        clearUserEdited('bManualMac');
         const macEl = document.getElementById('bSavedMac');
         const nameEl = document.getElementById('bDevName');
         const manEl = document.getElementById('bManualMac');
@@ -3267,6 +3344,8 @@ function renderWifiStatus(d) {
   if (wt) wt.textContent = ok ? '{{Підключено||Connected}}' : '{{Лише AP / не підключено||AP only / disconnected}}';
   if (wi) wi.textContent = ok ? d.wifiInfo : '';
 
+  syncWifiFormFields(d);
+
   const repCl = document.getElementById('repClientsVal');
   if (repCl && d.apClients !== undefined) repCl.textContent = 'AP: ' + d.apClients;
   const repIc = document.getElementById('repInfoClients');
@@ -3281,11 +3360,11 @@ function renderBmsStatus(d) {
     if (d.slot !== undefined) selectedNodeSlot = Number(d.slot) || 0;
     renderNodeSlotBars();
     const nidInp = document.getElementById('bSlotNodeId');
-    if (nidInp && document.activeElement !== nidInp && d.virtualNodeId !== undefined) {
+    if (nidInp && document.activeElement !== nidInp && nidInp.dataset.userEdited !== '1' && d.virtualNodeId !== undefined) {
       nidInp.value = String(Number(d.virtualNodeId) || 0);
     }
     const nameInp = document.getElementById('bSlotCustomName');
-    if (nameInp && document.activeElement !== nameInp && d.slots[selectedNodeSlot]) {
+    if (nameInp && document.activeElement !== nameInp && nameInp.dataset.userEdited !== '1' && d.slots[selectedNodeSlot]) {
       nameInp.value = d.slots[selectedNodeSlot].name || '';
     }
   }
@@ -3293,8 +3372,9 @@ function renderBmsStatus(d) {
   savedBmsName = d.bmsName || d.bmsInfo || d.bmsSavedName || '';
   /*/ROLE:node*/
   /*ROLE:hub*/
-  if (d.bmsMac) savedBmsMac = d.bmsMac;
-  if (d.bmsName || d.bmsInfo || d.bmsSavedName) savedBmsName = d.bmsName || d.bmsInfo || d.bmsSavedName;
+  if (d.bmsMac !== undefined) savedBmsMac = d.bmsMac || '';
+  const locNameFromHub = d.localBmsName || d.bmsSavedName || (Number(d.nodeId || 1) === 1 ? (d.bmsName || d.bmsInfo || '') : '');
+  savedBmsName = locNameFromHub || '';
   /*/ROLE:hub*/
 
   const bmsDotEl = document.getElementById('bmsDot');
@@ -3317,15 +3397,20 @@ function renderBmsStatus(d) {
   const bMan = document.getElementById('bManualMac');
   const bAp = document.getElementById('bAutoPoll');
   const hasBle = (currentRole !== 2);
+  const bleCardOk = (currentRole === 3 && d.localBmsConnected !== undefined) ? !!d.localBmsConnected : ok;
+  const cardDevName = (currentRole === 3)
+    ? (d.localBmsName || d.bmsSavedName || savedBmsName || '—')
+    : (d.bmsName || d.bmsInfo || d.bmsSavedName || savedBmsName || '—');
+  const targetMac = (d.bmsMac !== undefined ? (d.bmsMac || '') : (savedBmsMac || ''));
 
-  if (bDot) bDot.className = 'dot' + (ok ? ' ok' : '');
-  if (bChip) bChip.className = 'chip' + (ok ? ' ok' : (hasBle ? ' er' : ' wn'));
-  if (bTxt) bTxt.textContent = ok ? '{{підключено||connected}}' : '{{відключено||disconnected}}';
-  if (bDev) bDev.textContent = d.bmsName || d.bmsInfo || d.bmsSavedName || savedBmsName || '—';
-  if (bMac) bMac.textContent = d.bmsMac || savedBmsMac || '—';
+  if (bDot) bDot.className = 'dot' + (bleCardOk ? ' ok' : '');
+  if (bChip) bChip.className = 'chip' + (bleCardOk ? ' ok' : (hasBle ? ' er' : ' wn'));
+  if (bTxt) bTxt.textContent = bleCardOk ? '{{підключено||connected}}' : '{{відключено||disconnected}}';
+  if (bDev) bDev.textContent = cardDevName;
+  if (bMac) bMac.textContent = targetMac || '—';
   if (bAp && d.autoPolling !== undefined) bAp.checked = !!d.autoPolling;
-  if (bMan && !bMan.value && (d.bmsMac || savedBmsMac) && document.activeElement !== bMan) {
-    bMan.value = d.bmsMac || savedBmsMac;
+  if (bMan && document.activeElement !== bMan && bMan.dataset.userEdited !== '1') {
+    if (bMan.value !== targetMac) bMan.value = targetMac;
   }
 }
 
@@ -3586,6 +3671,15 @@ function loadNodes() {
 
 document.addEventListener('DOMContentLoaded', () => {
   try {
+    ['wSsid', 'bManualMac', 'bSlotNodeId', 'bSlotCustomName'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('input', () => {
+          el.dataset.userEdited = '1';
+          if (id === 'wSsid') updateWifiPassUi();
+        });
+      }
+    });
     loadBoardInfo();
     loadCloudConfig();
     loadEspnowDiscovery();

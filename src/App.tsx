@@ -48,7 +48,12 @@ function normalizeTab(raw: string): { tab: string; batSub?: BatteriesSubTab } {
 export default function App() {
   const [activeTab, setActiveTabRaw] = useState('home');
   const [batSubReq, setBatSubReq] = useState<{ sub: BatteriesSubTab; seq: number }>({ sub: 'overview', seq: 0 });
-  const [flasherSubTabReq, setFlasherSubTabReq] = useState<{ tab: 'usb' | 'wifi' | 'nodes' | 'cloud'; seq: number } | null>(null);
+  const [flasherSubTabReq, setFlasherSubTabReq] = useState<{
+    tab: 'usb' | 'wifi' | 'nodes' | 'cloud';
+    focusDeviceId?: string;
+    scrollToUpdate?: boolean;
+    seq: number;
+  } | null>(null);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [connectModalInitialTab, setConnectModalInitialTab] = useState<'ble' | 'wifi' | 'cloud' | 'demo'>('ble');
   const [connectModalNotice, setConnectModalNotice] = useState<string | null>(null);
@@ -190,8 +195,13 @@ export default function App() {
             }}
             onOpenConnectModal={() => openConnectModalWithTab('ble')}
             onOpenConnectWithTab={(tab, opts) => openConnectModalWithTab(tab, opts)}
-            onOpenFirmwareUpdates={() => {
-              setFlasherSubTabReq((prev) => ({ tab: 'wifi', seq: (prev?.seq || 0) + 1 }));
+            onOpenFirmwareUpdates={(focusDeviceId) => {
+              setFlasherSubTabReq((prev) => ({
+                tab: 'wifi',
+                focusDeviceId,
+                scrollToUpdate: true,
+                seq: (prev?.seq || 0) + 1,
+              }));
               setActiveTab('flasher');
             }}
             onOpenAlerts={() => setActiveTab('alerts')}

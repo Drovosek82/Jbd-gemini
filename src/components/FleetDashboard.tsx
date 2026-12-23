@@ -52,7 +52,7 @@ interface FleetDashboardProps {
     tab: 'ble' | 'wifi' | 'cloud' | 'demo',
     opts?: { notice?: string; highlightMissing?: boolean; isHashPrefill?: boolean }
   ) => void;
-  onOpenFirmwareUpdates?: () => void;
+  onOpenFirmwareUpdates?: (focusDeviceId?: string) => void;
   onOpenAlerts?: () => void;
   onOpenDevices?: () => void;
 }
@@ -794,6 +794,15 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 ? t.fwUpdate.deviceOne
                 : t.fwUpdate.deviceMany;
 
+            const updateSummary = visibleUpdates
+              .map(
+                (d) =>
+                  `${d.name}: ${
+                    d.currentVersion !== 'unknown' ? `v${d.currentVersion}` : '?'
+                  } → v${d.latestVersion}`
+              )
+              .join(' · ');
+
             return (
               <div
                 className="rounded-2xl p-3.5 sm:p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -802,24 +811,33 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   borderColor: 'rgba(34, 211, 238, 0.45)',
                 }}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-start sm:items-center gap-2.5 min-w-0">
                   <ArrowUpCircle
-                    className="w-5 h-5 shrink-0"
+                    className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0"
                     style={{ color: 'var(--accent-cyan)' }}
                     aria-hidden="true"
                   />
-                  <span
-                    className="text-xs sm:text-sm font-bold leading-snug"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    {t.fwUpdate.bannerPrefix} {n} {unitWord}
-                  </span>
+                  <div className="min-w-0">
+                    <div
+                      className="text-xs sm:text-sm font-bold leading-snug"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {t.fwUpdate.bannerPrefix} {n} {unitWord}
+                    </div>
+                    <div
+                      className="text-[11px] font-mono truncate opacity-85 mt-0.5"
+                      style={{ color: 'var(--text-muted)' }}
+                      title={updateSummary}
+                    >
+                      {updateSummary}
+                    </div>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   {onOpenFirmwareUpdates && (
                     <button
                       type="button"
-                      onClick={onOpenFirmwareUpdates}
+                      onClick={() => onOpenFirmwareUpdates(visibleUpdates[0]?.id)}
                       className="min-h-[44px] px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition-colors cursor-pointer"
                     >
                       {t.fwUpdate.viewBtn}

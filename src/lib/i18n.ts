@@ -196,6 +196,16 @@ export const translations = {
       whatsNewToggle: 'Що нового',
       currentVerShort: 'Поточна:',
       latestVerShort: 'Остання:',
+      foundUpdateBadge: 'Доступне оновлення',
+      quickGuideTitle: 'Як оновити прошивку за 3 прості кроки',
+      quickGuideSteps: [
+        'Обери спосіб: по Wi-Fi / OTA (якщо плата вже в мережі й увімкнено дозвіл на віддалене оновлення) або по кабелю USB (через Chrome/Edge, якщо плата поруч).',
+        'Натисни кнопку запуску оновлення біля потрібної плати (Хаб #1 оновлюється окремо, вузли #2–#10 — через Хаб напряму без репітера).',
+        'Не вимикай живлення 1–2 хвилини, доки плата перезавантажиться і знову з’явиться в мережі.',
+      ],
+      quickGuideUsbBtn: 'Перейти до прошивки по USB',
+      allowOtaDisabledHint:
+        'Віддалене оновлення вимкнено на платі. Увімкніть на веб-сторінці хаба: «Мережа та Хмара» → «Дозволити віддалене оновлення хаба».',
       roleLabel: 'Роль прошивки',
       roleHub: 'Wi-Fi Хаб',
       roleHubDesc: 'ESP32-S3 · PSRAM, MQTT, OTA, локальна BMS',
@@ -972,6 +982,16 @@ export const translations = {
       whatsNewToggle: "What's new",
       currentVerShort: 'Current:',
       latestVerShort: 'Latest:',
+      foundUpdateBadge: 'Update available',
+      quickGuideTitle: 'How to update firmware in 3 simple steps',
+      quickGuideSteps: [
+        'Choose a method: over Wi-Fi / OTA (if the board is already online and remote updates are allowed) or via USB cable (using Chrome/Edge if the board is nearby).',
+        'Click the Update button next to the target board (Hub #1 updates separately; Nodes #2–#10 update directly through the Hub without a repeater).',
+        'Do not turn off power for 1–2 minutes until the board reboots and comes back online.',
+      ],
+      quickGuideUsbBtn: 'Switch to USB flashing',
+      allowOtaDisabledHint:
+        'Remote updates are turned off on the board. Enable on the Hub web page: "Network & Cloud" → "Allow remote Hub OTA".',
       roleLabel: 'Firmware Role',
       roleHub: 'Wi-Fi Hub',
       roleHubDesc: 'ESP32-S3 · PSRAM, MQTT, OTA, local BMS',

@@ -242,10 +242,14 @@ inline void loadWiFiConfig() {
 #endif
 }
 
-inline bool saveWiFiConfig(const String& ssid, const String& password) {
+inline bool saveWiFiConfig(const String& ssid, const String& password, bool clearPass) {
   String cleanSsid = ssid;
   cleanSsid.trim();
   if (cleanSsid.length() == 0) return false;
+
+  bool keepExistingPass = (password.length() == 0 && !clearPass && wifiConfigured &&
+                           cleanSsid == wifiSSID && wifiPassword.length() > 0);
+  String effectivePass = keepExistingPass ? wifiPassword : password;
 
   if (!preferences.begin("bms_app", false)) {
     Serial.println("[Config] Failed to open NVS (bms_app) to save Wi-Fi");
@@ -255,9 +259,11 @@ inline bool saveWiFiConfig(const String& ssid, const String& password) {
   size_t writtenSsid = preferences.putString("ssid", cleanSsid);
   bool success = (writtenSsid == cleanSsid.length());
 
-  if (password.length() > 0) {
-    size_t writtenPass = preferences.putString("pass", password);
-    success &= (writtenPass == password.length());
+  if (effectivePass.length() > 0) {
+    if (!keepExistingPass) {
+      size_t writtenPass = preferences.putString("pass", effectivePass);
+      success &= (writtenPass == effectivePass.length());
+    }
   } else {
     preferences.remove("pass");
   }
@@ -266,9 +272,11 @@ inline bool saveWiFiConfig(const String& ssid, const String& password) {
 
   if (success) {
     wifiSSID = cleanSsid;
-    wifiPassword = password;
+    wifiPassword = effectivePass;
     wifiConfigured = true;
-    Serial.printf("[Config] Saved Wi-Fi STA: %s\n", safeCStr(wifiSSID.c_str(), ""));
+    Serial.printf("[Config] Saved Wi-Fi STA: %s (pass=%s)\n",
+                  safeCStr(wifiSSID.c_str(), ""),
+                  wifiPassword.length() > 0 ? (keepExistingPass ? "kept" : "updated") : "none");
     return true;
   }
   Serial.println("[Config] Failed saving Wi-Fi to NVS");

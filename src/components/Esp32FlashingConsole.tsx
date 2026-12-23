@@ -60,7 +60,12 @@ const STORAGE_KEY_BOARD_ADDRESS = 'jbd_flasher_board_address';
 
 interface Esp32FlashingConsoleProps {
   onChangeTab?: (tab: string) => void;
-  requestedSubTab?: { tab: FlasherTab; seq: number } | null;
+  requestedSubTab?: {
+    tab: FlasherTab;
+    focusDeviceId?: string;
+    scrollToUpdate?: boolean;
+    seq: number;
+  } | null;
 }
 
 function loadSavedRole(): FirmwareRole {
@@ -214,6 +219,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
   // WiFi OTA tab state
   const [boardIp, setBoardIp] = useState<string>(() => loadSavedBoardAddress());
   const [expandedNotesIds, setExpandedNotesIds] = useState<Record<string, boolean>>({});
+  const [highlightedDeviceId, setHighlightedDeviceId] = useState<string | null>(null);
   const [showTargetNotes, setShowTargetNotes] = useState(false);
   const [confirmHubOta, setConfirmHubOta] = useState(false);
   const [hubOtaNotice, setHubOtaNotice] = useState<string | null>(null);
@@ -221,6 +227,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const logContainerRef = useRef<HTMLDivElement>(null);
   const wifiStep1Ref = useRef<HTMLDivElement>(null);
+  const updatesSectionRef = useRef<HTMLDivElement>(null);
+  const deviceCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const autoScrollLogsRef = useRef<boolean>(true);
 
   const lang = langManager.lang;
@@ -250,8 +258,30 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
   const [, setLangTick] = useState(0);
 
   useEffect(() => {
-    if (requestedSubTab?.tab) {
-      setActiveTab(requestedSubTab.tab);
+    if (!requestedSubTab?.tab) return;
+    setActiveTab(requestedSubTab.tab);
+
+    if (requestedSubTab.tab === 'wifi' && (requestedSubTab.scrollToUpdate || requestedSubTab.focusDeviceId)) {
+      const targetId =
+        requestedSubTab.focusDeviceId ||
+        firmwareUpdates.getUpdatableDevices()[0]?.id ||
+        null;
+      setHighlightedDeviceId(targetId);
+
+      const scrollTimer = window.setTimeout(() => {
+        const cardEl = targetId ? deviceCardRefs.current[targetId] : null;
+        const scrollEl = cardEl || updatesSectionRef.current;
+        scrollEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 120);
+
+      const clearTimer = window.setTimeout(() => {
+        setHighlightedDeviceId((cur) => (cur === targetId ? null : cur));
+      }, 9000);
+
+      return () => {
+        window.clearTimeout(scrollTimer);
+        window.clearTimeout(clearTimer);
+      };
     }
   }, [requestedSubTab]);
 
@@ -1303,10 +1333,14 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
           }
         };
 
+        const isRemoteOtaDisabled =
+          (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta) ||
+          (esp32WifiService.isConnected() && esp32WifiService.hubAllowOta === false);
+
         return (
         <div className="space-y-4">
           {/* 0. Device Firmware Versions & Update Check */}
-          <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
+          <div ref={updatesSectionRef} className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="space-y-1">
                 <h2 className="text-base font-bold flex items-center gap-2">
@@ -1387,6 +1421,32 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
 
             <HubOtaStatusBanner />
 
+            {/* Beginner 1-2-3 Update Guide */}
+            <div
+              className={`rounded-xl border p-3.5 space-y-2 text-xs leading-relaxed ${
+                isDark
+                  ? 'bg-cyan-950/25 border-cyan-800/50 text-slate-200'
+                  : 'bg-cyan-50/70 border-cyan-200 text-slate-800'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-cyan-500">{t.quickGuideTitle}</div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('usb')}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-500 hover:text-cyan-400 underline underline-offset-2 cursor-pointer"
+                >
+                  <Usb className="w-3 h-3" />
+                  <span>{t.quickGuideUsbBtn}</span>
+                </button>
+              </div>
+              <ol className="list-decimal pl-4 space-y-1 opacity-90">
+                {t.quickGuideSteps.map((step, idx) => (
+                  <li key={idx}>{step}</li>
+                ))}
+              </ol>
+            </div>
+
             {trackedDevices.length === 0 ? (
               <div className="rounded-xl border border-dashed p-5 text-center space-y-3 opacity-85">
                 <p className="text-xs sm:text-sm">{t.updatesEmpty}</p>
@@ -1417,10 +1477,19 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
               <div className="space-y-2.5">
                 {trackedDevices.map((dev) => {
                   const notesOpen = Boolean(expandedNotesIds[dev.id]);
+                  const isHighlighted = highlightedDeviceId === dev.id;
+                  const showAllowOtaHint = dev.status === 'update' && isRemoteOtaDisabled;
                   return (
                     <div
                       key={dev.id}
-                      className={`rounded-xl border p-3.5 space-y-2 ${subtleCardClass}`}
+                      ref={(el) => {
+                        deviceCardRefs.current[dev.id] = el;
+                      }}
+                      className={`rounded-xl border p-3.5 space-y-2 transition-all duration-300 ${subtleCardClass} ${
+                        isHighlighted
+                          ? 'ring-2 ring-cyan-400 border-cyan-400 shadow-lg shadow-cyan-500/20'
+                          : ''
+                      }`}
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                         <div className="space-y-1 min-w-0">
@@ -1436,7 +1505,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                             )}
                             {dev.status === 'update' ? (
                               <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 font-bold">
-                                {t.statusUpdate}
+                                {isHighlighted ? t.foundUpdateBadge : t.statusUpdate}
                               </span>
                             ) : dev.status === 'uptodate' ? (
                               <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold">
@@ -1449,21 +1518,31 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                             )}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs opacity-80">
-                            <span>
-                              {t.currentVerShort}{' '}
-                              <span className="font-mono font-semibold">
-                                {dev.currentVersion !== 'unknown' ? `v${dev.currentVersion}` : 'unknown'}
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs opacity-85">
+                            {dev.status === 'update' && dev.latestVersion !== '—' ? (
+                              <span className="inline-flex items-center gap-1.5 font-mono font-bold text-cyan-400">
+                                <span>{dev.currentVersion !== 'unknown' ? `v${dev.currentVersion}` : 'unknown'}</span>
+                                <span>→</span>
+                                <span className="text-amber-400">v{dev.latestVersion}</span>
                               </span>
-                            </span>
-                            <span>
-                              {t.latestVerShort}{' '}
-                              <span className="font-mono font-semibold">
-                                {dev.latestVersion !== '—' ? `v${dev.latestVersion}` : '—'}
-                              </span>
-                            </span>
+                            ) : (
+                              <>
+                                <span>
+                                  {t.currentVerShort}{' '}
+                                  <span className="font-mono font-semibold">
+                                    {dev.currentVersion !== 'unknown' ? `v${dev.currentVersion}` : 'unknown'}
+                                  </span>
+                                </span>
+                                <span>
+                                  {t.latestVerShort}{' '}
+                                  <span className="font-mono font-semibold">
+                                    {dev.latestVersion !== '—' ? `v${dev.latestVersion}` : '—'}
+                                  </span>
+                                </span>
+                              </>
+                            )}
                             {dev.buildDate && (
-                              <span>
+                              <span className="opacity-80">
                                 {t.buildDateLabel}{' '}
                                 <span className="font-mono">{dev.buildDate}</span>
                               </span>
@@ -1471,11 +1550,11 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-col sm:items-end gap-1.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => handleDeviceUpdateClick(dev)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                            className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
                               dev.status === 'update'
                                 ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
                                 : isDark
@@ -1486,6 +1565,11 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                             <ArrowUpCircle className="w-3.5 h-3.5" />
                             <span>{t.nodeUpdateBtn}</span>
                           </button>
+                          {showAllowOtaHint && (
+                            <p className="text-[11px] text-amber-400 max-w-xs sm:text-right leading-snug">
+                              {t.allowOtaDisabledHint}
+                            </p>
+                          )}
                         </div>
                       </div>
 

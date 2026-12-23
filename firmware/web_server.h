@@ -93,6 +93,9 @@ inline void handleApiInfo() {
   }
   doc["wifiConnected"] = wifiConnected;
   doc["wifiIp"] = wifiConnected ? localIP.toString() : "";
+  doc["wifiSsid"] = sanitizeJsonString(wifiSSID);
+  doc["wifiConfigured"] = wifiConfigured;
+  doc["wifiHasPass"] = (wifiPassword.length() > 0);
   doc["apSsid"] = getRoleAPName();
 
   String res;
@@ -754,6 +757,9 @@ inline void handleData() {
   doc["imageKey"] = FW_IMAGE_KEY;
   doc["wifiConnected"] = wifiConnected;
   doc["wifiInfo"] = wifiConnected ? localIP.toString() : "";
+  doc["wifiSsid"] = sanitizeJsonString(wifiSSID);
+  doc["wifiConfigured"] = wifiConfigured;
+  doc["wifiHasPass"] = (wifiPassword.length() > 0);
   doc["hwDisplaySupported"] = hwDisplaySupported();
   doc["displayEnabled"] = displayConfig.enabled;
   doc["displayActive"] = displayActive;
@@ -767,6 +773,11 @@ inline void handleData() {
   int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
   if (n < 1 || n > MESH_MAX_NODES) n = 1;
   selectedHubNode = (uint8_t)n;
+  doc["bmsMac"] = sanitizeJsonString(bmsSlots[0].mac);
+  doc["bmsSavedName"] = sanitizeJsonString(bmsSlots[0].name);
+  doc["localBmsName"] = sanitizeJsonString(bmsSlots[0].bmsName);
+  doc["localBmsConnected"] = bmsSlots[0].connected;
+  doc["autoPolling"] = autoPolling;
 
   if (hubNodes == nullptr) {
     doc["nodeId"] = n;
@@ -1421,6 +1432,7 @@ inline void handleWiFiConnect() {
 
   String ssid = doc["ssid"] | "";
   String password = doc.containsKey("password") ? (doc["password"] | "") : (doc["pass"] | "");
+  bool clearPass = doc.containsKey("clearPass") && doc["clearPass"].as<bool>();
   ssid.trim();
 
   if (ssid.length() == 0) {
@@ -1428,7 +1440,7 @@ inline void handleWiFiConnect() {
     return;
   }
 
-  if (saveWiFiConfig(ssid, password)) {
+  if (saveWiFiConfig(ssid, password, clearPass)) {
     shouldRestart = true;
     server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"WiFi saved, restarting...\",\"connected\":false}");
   } else {
@@ -1450,6 +1462,7 @@ inline void handleSaveWiFi() {
 
   String ssid = doc["ssid"] | "";
   String password = doc.containsKey("password") ? (doc["password"] | "") : (doc["pass"] | "");
+  bool clearPass = doc.containsKey("clearPass") && doc["clearPass"].as<bool>();
   ssid.trim();
 
   if (ssid.length() == 0) {
@@ -1457,7 +1470,7 @@ inline void handleSaveWiFi() {
     return;
   }
 
-  if (saveWiFiConfig(ssid, password)) {
+  if (saveWiFiConfig(ssid, password, clearPass)) {
     server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"WiFi saved successfully\"}");
   } else {
     server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"Failed to save WiFi config\"}");

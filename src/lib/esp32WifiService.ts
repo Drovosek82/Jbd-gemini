@@ -286,6 +286,7 @@ class Esp32WifiService {
   public idConflicts: IdConflict[] = [];
   public isDemoMode: boolean = false;
   public hubOtaState: string = 'idle';
+  public hubAllowOta: boolean | null = null;
   public hubOtaMessage: string = '';
   public hubOtaPercent: number = 0;
   public wifiOtaStatus: UnifiedOtaStatus | null = null;
@@ -1063,6 +1064,7 @@ class Esp32WifiService {
       if (typeof d.message === 'string') this.hubOtaMessage = d.message;
       if (typeof d.percent === 'number') this.hubOtaPercent = d.percent;
       if (typeof d.fwVersion === 'string') this.hubVersion = d.fwVersion;
+      if (typeof d.allowOta === 'boolean') this.hubAllowOta = d.allowOta;
 
       const target: 'hub' | 'node' = d.target === 'node' ? 'node' : 'hub';
       const nodeId = Number(d.nodeId || (target === 'hub' ? 1 : 0));

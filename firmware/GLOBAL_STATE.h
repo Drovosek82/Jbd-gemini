@@ -574,7 +574,7 @@ bool checkSTAConnection();
 bool initAPMode();
 void stopAPMode();
 void handleWiFiManager();
-bool saveWiFiConfig(const String& ssid, const String& password);
+bool saveWiFiConfig(const String& ssid, const String& password, bool clearPass = false);
 void loadWiFiConfig();
 void resetWiFiConfig();
 String getWiFiStatusString();
