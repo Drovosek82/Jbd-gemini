@@ -6,6 +6,9 @@
 #include "wifi_manager.h"
 #include <stddef.h>
 #include <Update.h>
+#if defined(FW_ROLE_NODE)
+#include <HTTPClient.h>
+#endif
 
 #if __has_include(<esp_idf_version.h>)
 #include <esp_idf_version.h>
@@ -1563,21 +1566,12 @@ inline void processNodeOta() {
   if (!pendingOtaReady) return;
   pendingOtaReady = false;
   nodeOtaInProgress = true;
-#if !defined(FW_ROLE_REPEATER)
-  struct NodeOtaBleGuard {
-    NodeOtaBleGuard() { stopBleProvisioning(); }
-    ~NodeOtaBleGuard() {
-      if (!nodeOtaInProgress) {
-        resumeBleProvisioning();
-      }
-    }
-  } bleOtaGuard;
-#endif
 
   MeshOtaRequestPayload req = pendingOtaReq;
   uint8_t otaReplyId = (pendingOtaTargetNodeId >= 2 && pendingOtaTargetNodeId <= MESH_MAX_NODES)
                          ? pendingOtaTargetNodeId
                          : nodeId;
+  bool bleDeinitialized = false;
 
   auto sendStatus = [&](uint8_t state, uint8_t pct, uint8_t errCode, const char* msg) {
     MeshOtaStatusPayload st;
@@ -1587,9 +1581,63 @@ inline void processNodeOta() {
     st.percent = pct;
     st.errorCode = errCode;
     strncpy(st.versionStr, req.expectedVersion, sizeof(st.versionStr) - 1);
-    strncpy(st.errorMsg, msg, sizeof(st.errorMsg) - 1);
+    if (msg != nullptr) {
+      strncpy(st.errorMsg, msg, sizeof(st.errorMsg) - 1);
+    }
     sendMeshPacket(MSG_OTA_STATUS, otaReplyId, MESH_MAX_TTL, &st, sizeof(st));
   };
+
+  auto failOta = [&](uint8_t errCode, const char* msg, uint8_t pct = 0) {
+    Serial.printf("[Node-OTA] FAILED code=%u msg='%s' pct=%u\n",
+                  (unsigned)errCode, msg ? msg : "", (unsigned)pct);
+    for (int i = 0; i < 3; i++) {
+      sendStatus(OTA_NODE_ST_ERROR, pct, errCode, msg ? msg : "");
+      delay(80);
+      yield();
+    }
+    WiFi.disconnect(false);
+    nodeOtaInProgress = false;
+    if (bleDeinitialized) {
+      Serial.println("[Node-OTA] Rebooting to restore BLE stack after deinit(true)...");
+      delay(400);
+      ESP.restart();
+    }
+  };
+
+#if !defined(FW_ROLE_REPEATER)
+  // Fully shut down BLE stack before connecting to Hub SoftAP & starting HTTPClient
+  Serial.printf("[Node-OTA] Shutting down BLE before OTA (free heap=%u B)...\n",
+                (unsigned)ESP.getFreeHeap());
+  stopBleProvisioning();
+  if (NimBLEDevice::getInitialized()) {
+    NimBLEScan* pScan = NimBLEDevice::getScan();
+    if (pScan != nullptr) {
+      if (pScan->isScanning()) {
+        pScan->stop();
+      }
+      pScan->clearResults();
+    }
+    isScanning = false;
+    for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+      disconnectBMS(i);
+      bmsSlots[i].pClient = nullptr;
+      bmsSlots[i].pTxCharacteristic = nullptr;
+      bmsSlots[i].pRxCharacteristic = nullptr;
+      bmsSlots[i].lastNotifiedTxChar = nullptr;
+      bmsSlots[i].connected = false;
+      bmsSlots[i].isBusy = false;
+    }
+    delay(120);
+    yield();
+    NimBLEDevice::deinit(true);
+    resetBleProvisioningStateForDeinit();
+    bleDeinitialized = true;
+    delay(150);
+    yield();
+    Serial.printf("[Node-OTA] BLE deinit(true) complete (free heap=%u B)\n",
+                  (unsigned)ESP.getFreeHeap());
+  }
+#endif
 
   Serial.printf("[Node-OTA] Connecting to Hub SoftAP: SSID='%s' ch=%d...\n", req.apSsid, req.channel);
   sendStatus(OTA_NODE_ST_CONNECTING, 0, 0, "");
@@ -1605,68 +1653,56 @@ inline void processNodeOta() {
   }
 
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[Node-OTA] Failed to connect to Hub SoftAP");
-    sendStatus(OTA_NODE_ST_ERROR, 0, 2, "node_ap_connect_failed");
-    nodeOtaInProgress = false;
-    WiFi.disconnect(false);
+    failOta(2, "node_ap_connect_failed");
     return;
   }
 
   IPAddress hubIp(req.hubIp);
-  Serial.printf("[Node-OTA] Connected! My IP=%s. Connecting to Hub %s:%d...\n",
-                WiFi.localIP().toString().c_str(), hubIp.toString().c_str(), req.port);
+  String url = "http://" + hubIp.toString() + ":" + String(req.port) + String(req.path);
+  Serial.printf("[Node-OTA] Connected! My IP=%s. GET %s\n",
+                WiFi.localIP().toString().c_str(), url.c_str());
 
   WiFiClient client;
-  client.setTimeout(10);
-  if (!client.connect(hubIp, req.port)) {
-    Serial.println("[Node-OTA] Failed to connect to Hub HTTP server");
-    sendStatus(OTA_NODE_ST_ERROR, 0, 3, "node_http_connect_failed");
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+  HTTPClient http;
+  http.setReuse(false);
+  http.useHTTP10(true);
+  http.setConnectTimeout(10000);
+  http.setTimeout(25000);
+
+  if (!http.begin(client, url)) {
+    failOta(3, "node_http_connect_failed");
     return;
   }
 
-  client.printf("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n",
-                req.path, hubIp.toString().c_str());
-
-  unsigned long startHttp = millis();
-  while (!client.available() && client.connected() && (millis() - startHttp) < 10000UL) {
-    delay(50);
-    yield();
-  }
-
-  String statusLine = client.readStringUntil('\n');
-  statusLine.trim();
-  if (!statusLine.startsWith("HTTP/1.1 200") && !statusLine.startsWith("HTTP/1.0 200")) {
-    Serial.printf("[Node-OTA] Bad HTTP status: %s\n", statusLine.c_str());
-    int sp = statusLine.indexOf(' ');
-    int codeNum = (sp > 0) ? statusLine.substring(sp + 1).toInt() : 0;
-    String codeMsg = (codeNum > 0) ? ("http_status_" + String(codeNum)) : String("http_status_err");
-    sendStatus(OTA_NODE_ST_ERROR, 0, 4, codeMsg.c_str());
-    client.stop();
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+  int httpCode = http.GET();
+  char errBuf[32];
+  if (httpCode != HTTP_CODE_OK) {
+    Serial.printf("[Node-OTA] HTTPClient GET failed: code=%d (%s) bytes=0/%u\n",
+                  httpCode, HTTPClient::errorToString(httpCode).c_str(), (unsigned)req.fileSize);
+    snprintf(errBuf, sizeof(errBuf), "http_code=%d 0/%u", httpCode, (unsigned)req.fileSize);
+    http.end();
+    failOta(4, errBuf);
     return;
   }
 
-  size_t contentLength = 0;
-  while (client.connected() && (millis() - startHttp) < 15000UL) {
-    String line = client.readStringUntil('\n');
-    line.trim();
-    if (line.startsWith("Content-Length:") || line.startsWith("content-length:")) {
-      contentLength = (size_t)line.substring(15).toInt();
-    }
-    if (line.length() == 0) break;
-  }
-
-  size_t expectedSize = req.fileSize > 0 ? req.fileSize : contentLength;
+  int contentLength = http.getSize();
+  size_t expectedSize = (req.fileSize > 0)
+                          ? (size_t)req.fileSize
+                          : ((contentLength > 0) ? (size_t)contentLength : 0);
   if (expectedSize == 0 || expectedSize > ESP.getFreeSketchSpace()) {
-    Serial.printf("[Node-OTA] Invalid size: %u (free sketch space: %u)\n",
-                  expectedSize, ESP.getFreeSketchSpace());
-    sendStatus(OTA_NODE_ST_ERROR, 0, 5, "invalid_firmware_size");
-    client.stop();
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+    Serial.printf("[Node-OTA] Invalid size: %u (contentLen=%d, free sketch=%u)\n",
+                  (unsigned)expectedSize, contentLength, (unsigned)ESP.getFreeSketchSpace());
+    http.end();
+    failOta(5, "invalid_firmware_size");
+    return;
+  }
+
+  WiFiClient* stream = http.getStreamPtr();
+  if (stream == nullptr) {
+    http.end();
+    snprintf(errBuf, sizeof(errBuf), "http_code=%d 0/%u",
+             HTTPC_ERROR_NO_STREAM, (unsigned)expectedSize);
+    failOta(4, errBuf);
     return;
   }
 
@@ -1674,10 +1710,19 @@ inline void processNodeOta() {
   uint8_t firstBuf[512];
   size_t firstRead = 0;
   unsigned long startFirst = millis();
-  while (firstRead < sizeof(firstBuf) && (firstRead < expectedSize) && (millis() - startFirst < 8000UL)) {
-    if (client.available()) {
-      int r = client.read(firstBuf + firstRead, sizeof(firstBuf) - firstRead);
-      if (r > 0) firstRead += r;
+  while (firstRead < sizeof(firstBuf) && firstRead < expectedSize &&
+         (millis() - startFirst < 10000UL)) {
+    int avail = stream->available();
+    if (avail > 0) {
+      size_t want = sizeof(firstBuf) - firstRead;
+      if (expectedSize - firstRead < want) want = expectedSize - firstRead;
+      if ((size_t)avail < want) want = (size_t)avail;
+      int r = stream->readBytes(firstBuf + firstRead, want);
+      if (r > 0) {
+        firstRead += (size_t)r;
+      }
+    } else if (!stream->connected()) {
+      break;
     } else {
       delay(10);
       yield();
@@ -1685,20 +1730,19 @@ inline void processNodeOta() {
   }
 
   if (firstRead < 16) {
-    sendStatus(OTA_NODE_ST_ERROR, 0, 6, "download_truncated");
-    client.stop();
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+    Serial.printf("[Node-OTA] Header read truncated: %u/%u bytes\n",
+                  (unsigned)firstRead, (unsigned)expectedSize);
+    snprintf(errBuf, sizeof(errBuf), "bytes=%u/%u", (unsigned)firstRead, (unsigned)expectedSize);
+    http.end();
+    failOta(6, errBuf);
     return;
   }
 
   // 1. Magic check: byte 0 == 0xE9
   if (firstBuf[0] != 0xE9) {
     Serial.printf("[Node-OTA] Invalid magic byte: 0x%02X (expected 0xE9)\n", firstBuf[0]);
-    sendStatus(OTA_NODE_ST_ERROR, 0, 7, "invalid_magic_byte");
-    client.stop();
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+    http.end();
+    failOta(7, "invalid_magic_byte");
     return;
   }
 
@@ -1712,20 +1756,16 @@ inline void processNodeOta() {
 
   if (chipId != expectedChipId) {
     Serial.printf("[Node-OTA] Chip ID mismatch: 0x%04X (expected 0x%04X)\n", chipId, expectedChipId);
-    sendStatus(OTA_NODE_ST_ERROR, 0, 8, "chip_id_mismatch");
-    client.stop();
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+    http.end();
+    failOta(8, "chip_id_mismatch");
     return;
   }
 
   // Start Update
   if (!Update.begin(expectedSize, U_FLASH)) {
     Serial.printf("[Node-OTA] Update.begin failed: %s\n", Update.errorString());
-    sendStatus(OTA_NODE_ST_ERROR, 0, 9, "flash_write_error");
-    client.stop();
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+    http.end();
+    failOta(9, "flash_write_error");
     return;
   }
 
@@ -1735,49 +1775,52 @@ inline void processNodeOta() {
 
   if (Update.write(firstBuf, firstRead) != firstRead) {
     Update.abort();
-    sendStatus(OTA_NODE_ST_ERROR, 0, 10, "flash_write_error");
-    client.stop();
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+    http.end();
+    failOta(10, "flash_write_error");
     return;
   }
 
   size_t totalWritten = firstRead;
-  uint8_t chunk[512];
+  uint8_t chunk[1024];
   uint8_t lastPct = 0;
   unsigned long lastStatusMs = millis();
   unsigned long lastDataMs = millis();
+  bool readTimedOut = false;
 
-  sendStatus(OTA_NODE_ST_DOWNLOADING, (uint8_t)((totalWritten * 100) / expectedSize), 0, "");
+  sendStatus(OTA_NODE_ST_DOWNLOADING, (uint8_t)((totalWritten * 100ULL) / expectedSize), 0, "");
 
-  while (totalWritten < expectedSize && (millis() - lastDataMs < 25000UL)) {
-    if (client.available()) {
+  while (totalWritten < expectedSize) {
+    int avail = stream->available();
+    if (avail > 0) {
       size_t toRead = sizeof(chunk);
       if (expectedSize - totalWritten < toRead) toRead = expectedSize - totalWritten;
-      int r = client.read(chunk, toRead);
+      if ((size_t)avail < toRead) toRead = (size_t)avail;
+      int r = stream->readBytes(chunk, toRead);
       if (r > 0) {
-        if (Update.write(chunk, r) != (size_t)r) {
+        if (Update.write(chunk, (size_t)r) != (size_t)r) {
           Serial.println("[Node-OTA] Flash write error!");
           Update.abort();
-          sendStatus(OTA_NODE_ST_ERROR, 0, 11, "flash_write_error");
-          client.stop();
-          WiFi.disconnect(false);
-          nodeOtaInProgress = false;
+          http.end();
+          failOta(11, "flash_write_error", (uint8_t)((totalWritten * 100ULL) / expectedSize));
           return;
         }
-        totalWritten += r;
+        totalWritten += (size_t)r;
         lastDataMs = millis();
 
-        uint8_t pct = (uint8_t)((totalWritten * 100) / expectedSize);
+        uint8_t pct = (uint8_t)((totalWritten * 100ULL) / expectedSize);
         unsigned long nowStMs = millis();
         if (pct >= lastPct + 5 || (nowStMs - lastStatusMs >= 1000UL && pct != lastPct) || pct == 100) {
           lastPct = pct;
           lastStatusMs = nowStMs;
           sendStatus(OTA_NODE_ST_DOWNLOADING, pct, 0, "");
-          Serial.printf("[Node-OTA] Progress: %u%%\n", pct);
+          Serial.printf("[Node-OTA] Progress: %u%% (%u/%u)\n",
+                        (unsigned)pct, (unsigned)totalWritten, (unsigned)expectedSize);
         }
       }
-    } else if (!client.connected()) {
+    } else if (!stream->connected()) {
+      break;
+    } else if (millis() - lastDataMs >= 25000UL) {
+      readTimedOut = true;
       break;
     } else {
       delay(5);
@@ -1785,14 +1828,21 @@ inline void processNodeOta() {
     }
   }
 
-  client.stop();
+  http.end();
 
   if (totalWritten != expectedSize) {
-    Serial.printf("[Node-OTA] Incomplete write: %u / %u bytes\n", totalWritten, expectedSize);
+    uint8_t pct = (uint8_t)((totalWritten * 100ULL) / expectedSize);
+    Serial.printf("[Node-OTA] Incomplete write: %u/%u bytes (timeout=%d)\n",
+                  (unsigned)totalWritten, (unsigned)expectedSize, readTimedOut ? 1 : 0);
     Update.abort();
-    sendStatus(OTA_NODE_ST_ERROR, 0, 12, "download_truncated");
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+    if (readTimedOut) {
+      snprintf(errBuf, sizeof(errBuf), "http_code=%d %u/%u",
+               HTTPC_ERROR_READ_TIMEOUT, (unsigned)totalWritten, (unsigned)expectedSize);
+    } else {
+      snprintf(errBuf, sizeof(errBuf), "http_drop %u/%u",
+               (unsigned)totalWritten, (unsigned)expectedSize);
+    }
+    failOta(12, errBuf, pct);
     return;
   }
 
@@ -1804,23 +1854,21 @@ inline void processNodeOta() {
     Serial.printf("[Node-OTA] Update.end failed: %s\n", uErr.c_str());
     String lowErr = uErr;
     lowErr.toLowerCase();
-    sendStatus(OTA_NODE_ST_ERROR, 100, 13, (lowErr.indexOf("md5") >= 0) ? "md5_mismatch" : "flash_write_error");
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+    failOta(13, (lowErr.indexOf("md5") >= 0) ? "md5_mismatch" : "flash_write_error", 100);
     return;
   }
 
   if (!Update.isFinished()) {
     Serial.println("[Node-OTA] Update not finished!");
-    sendStatus(OTA_NODE_ST_ERROR, 100, 14, "flash_write_error");
-    WiFi.disconnect(false);
-    nodeOtaInProgress = false;
+    failOta(14, "flash_write_error", 100);
     return;
   }
 
   Serial.println("[Node-OTA] Update SUCCESS! Notifying Hub and rebooting...");
-  sendStatus(OTA_NODE_ST_REBOOTING, 100, 0, "");
-  delay(300);
+  for (int i = 0; i < 2; i++) {
+    sendStatus(OTA_NODE_ST_REBOOTING, 100, 0, "");
+    delay(150);
+  }
 
   WiFi.disconnect(false);
   delay(100);

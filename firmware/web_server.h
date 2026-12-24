@@ -2286,30 +2286,85 @@ inline void initWebServer() {
       server.send(404, "text/plain", "Node OTA not ready");
       return;
     }
-    server.sendHeader("Content-Type", "application/octet-stream");
-    server.sendHeader("Content-Length", String(hubNodeOtaBinSize));
-    server.sendHeader("Connection", "close");
-    server.send(200, "application/octet-stream", "");
     WiFiClient client = server.client();
+    if (!client || !client.connected()) {
+      Serial.println("[Hub-Node-OTA] HTTP client disconnected before headers");
+      return;
+    }
+    client.setNoDelay(true);
+    client.setTimeout(30);
+
+    const size_t totalSize = hubNodeOtaBinSize;
+    char hdr[192];
+    int hdrLen = snprintf(
+      hdr, sizeof(hdr),
+      "HTTP/1.1 200 OK\r\n"
+      "Content-Type: application/octet-stream\r\n"
+      "Content-Length: %u\r\n"
+      "Cache-Control: no-store\r\n"
+      "Connection: close\r\n\r\n",
+      (unsigned)totalSize
+    );
+    if (hdrLen <= 0 || client.write((const uint8_t*)hdr, (size_t)hdrLen) != (size_t)hdrLen) {
+      Serial.println("[Hub-Node-OTA] Failed to write HTTP response headers");
+      return;
+    }
+
+    Serial.printf("[Hub-Node-OTA] HTTP stream start: %u bytes\n", (unsigned)totalSize);
+    uint8_t txBuf[2048];
     size_t sent = 0;
+    uint8_t lastLogPct = 0;
+    unsigned long startMs = millis();
+    unsigned long lastWriteOkMs = startMs;
     hubNodeOtaBytesSent = 0;
-    while (sent < hubNodeOtaBinSize && client.connected()) {
-      size_t toWrite = 1024;
-      if (hubNodeOtaBinSize - sent < toWrite) toWrite = hubNodeOtaBinSize - sent;
-      size_t written = client.write(hubNodeOtaBinBuffer + sent, toWrite);
-      if (written == 0) break;
-      sent += written;
-      hubNodeOtaBytesSent = (uint32_t)sent;
-      hubNodeOtaLastProgressMs = millis();
-      otaStatusBytesDone = (uint32_t)sent;
-      otaStatusBytesTotal = (uint32_t)hubNodeOtaBinSize;
-      otaStatusProgress = (uint8_t)((sent * 100UL) / hubNodeOtaBinSize);
-      if (sent >= hubNodeOtaBinSize) {
-        otaStatusPhase = "node_flashing";
-      } else {
-        otaStatusPhase = "ap_transfer";
+
+    while (sent < totalSize) {
+      if (!client.connected()) {
+        Serial.printf("[Hub-Node-OTA] Client disconnected at %u/%u bytes\n",
+                      (unsigned)sent, (unsigned)totalSize);
+        break;
       }
-      yield();
+      size_t toWrite = sizeof(txBuf);
+      if (totalSize - sent < toWrite) toWrite = totalSize - sent;
+      memcpy(txBuf, hubNodeOtaBinBuffer + sent, toWrite);
+
+      size_t written = client.write(txBuf, toWrite);
+      if (written > 0) {
+        sent += written;
+        lastWriteOkMs = millis();
+        hubNodeOtaBytesSent = (uint32_t)sent;
+        hubNodeOtaLastProgressMs = lastWriteOkMs;
+        otaStatusBytesDone = (uint32_t)sent;
+        otaStatusBytesTotal = (uint32_t)totalSize;
+        uint8_t pct = (uint8_t)((sent * 100ULL) / totalSize);
+        otaStatusProgress = pct;
+        otaStatusPhase = (sent >= totalSize) ? "node_flashing" : "ap_transfer";
+        if (pct >= lastLogPct + 10 || sent == totalSize) {
+          lastLogPct = pct;
+          Serial.printf("[Hub-Node-OTA] HTTP stream %u%% (%u/%u bytes)\n",
+                        (unsigned)pct, (unsigned)sent, (unsigned)totalSize);
+        }
+        if (written < toWrite) {
+          delay(4);
+        }
+        yield();
+      } else {
+        if (millis() - lastWriteOkMs > 15000UL) {
+          Serial.printf("[Hub-Node-OTA] HTTP stream write stall timeout at %u/%u bytes\n",
+                        (unsigned)sent, (unsigned)totalSize);
+          break;
+        }
+        delay(10);
+        yield();
+      }
+    }
+
+    client.flush();
+    Serial.printf("[Hub-Node-OTA] HTTP stream end: %u/%u bytes in %lu ms (connected=%d)\n",
+                  (unsigned)sent, (unsigned)totalSize,
+                  (unsigned long)(millis() - startMs), client.connected() ? 1 : 0);
+    if (sent >= totalSize) {
+      delay(80);
     }
   });
 #endif

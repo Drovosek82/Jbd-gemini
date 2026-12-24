@@ -564,6 +564,7 @@ inline void getBleSetupDeviceName(char* buf, size_t len) {
 void initBleProvisioning();
 void stopBleProvisioning();
 void resumeBleProvisioning();
+void resetBleProvisioningStateForDeinit();
 void ensureBleProvisioningAdvertising();
 void handleBleProvisioning();
 #endif

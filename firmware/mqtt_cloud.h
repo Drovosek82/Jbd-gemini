@@ -739,7 +739,8 @@ inline void mqttPublishNodeOtaStatus(
 
   uint32_t effTotal = bytesTotal > 0 ? bytesTotal : (uint32_t)hubNodeOtaBinSize;
   uint32_t effDone = bytesDone;
-  if (effDone == 0 && effTotal > 0 && percent > 0) {
+  if (effDone == 0 && effTotal > 0 && percent > 0 &&
+      hubNodeOtaStateStr != "connecting" && hubNodeOtaStateStr != "error") {
     effDone = (uint32_t)(((uint64_t)effTotal * percent) / 100ULL);
   }
   otaSetUnifiedState("node", node, effPhase, percent, effDone, effTotal, hubNodeOtaError.c_str(), hubNodeOtaVersion.c_str());
@@ -1124,7 +1125,7 @@ inline void handleHubNodeOtaLoop() {
     if (st == OTA_NODE_ST_ACCEPTED) {
       mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "accepted", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
     } else if (st == OTA_NODE_ST_CONNECTING) {
-      mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "connecting", 5, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
+      mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "connecting", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
     } else if (st == OTA_NODE_ST_DOWNLOADING) {
       bool transferDone = (totBytes > 0 && sentNow >= totBytes);
       mqttPublishNodeOtaStatus(

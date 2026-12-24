@@ -207,6 +207,16 @@ inline void resumeBleProvisioning() {
   ensureBleProvisioningAdvertising();
 }
 
+inline void resetBleProvisioningStateForDeinit() {
+  provBleInitialized = false;
+  provBleActive = false;
+  provServer = nullptr;
+  provTxChar = nullptr;
+  provPending = false;
+  provRxBuffer = "";
+  provPendingPayload = "";
+}
+
 inline void provPollSerial() {
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
@@ -465,6 +475,7 @@ inline void handleBleProvisioning() {
 inline void initBleProvisioning() {}
 inline void stopBleProvisioning() {}
 inline void resumeBleProvisioning() {}
+inline void resetBleProvisioningStateForDeinit() {}
 inline void ensureBleProvisioningAdvertising() {}
 inline void handleBleProvisioning() {}
 #endif

@@ -305,6 +305,35 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       techDetail,
     };
   }
+  const httpCodeMatch = /http_code=(-?\d+)/i.exec(low);
+  const bytesRatioMatch = /(\d+\s*\/\s*\d+)/.exec(combined);
+  const bytesSuffix = bytesRatioMatch
+    ? (uk ? ` (передано ${bytesRatioMatch[1]} байт)` : ` (transferred ${bytesRatioMatch[1]} bytes)`)
+    : '';
+  if (httpCodeMatch) {
+    const httpCode = httpCodeMatch[1];
+    const isClientErr = httpCode.startsWith('-');
+    return {
+      title: uk
+        ? (isClientErr ? `Помилка HTTP-клієнта (${httpCode})` : `Сервер повернув помилку HTTP ${httpCode}`)
+        : (isClientErr ? `HTTP client error (${httpCode})` : `Server returned HTTP ${httpCode}`),
+      whatHappened: uk
+        ? `Передача файлу прошивки перервалася з кодом ${httpCode}${bytesSuffix}.`
+        : `Firmware transfer failed with code ${httpCode}${bytesSuffix}.`,
+      whatToDo: uk
+        ? (httpCode === '-11'
+            ? 'Таймаут читання потоку: підсуньте вузол ближче до хаба й повторіть спробу.'
+            : isClientErr
+              ? 'Перевірте сигнал між вузлом і тимчасовою Wi-Fi точкою хаба та повторіть спробу.'
+              : 'Перевірте наявність файлу прошивки та повторіть спробу.')
+        : (httpCode === '-11'
+            ? 'Read timeout: move the node closer to the Hub and try again.'
+            : isClientErr
+              ? 'Check signal quality between the Node and Hub temporary Wi-Fi AP and retry.'
+              : 'Verify the firmware file is available and retry.'),
+      techDetail,
+    };
+  }
   const httpMatch = /http_status_(\d+)/i.exec(low) || /(?:manifest|firmware)_http_(\d+)/i.exec(low);
   if (httpMatch) {
     const httpCode = httpMatch[1];
@@ -355,15 +384,15 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       techDetail,
     };
   }
-  if (low.includes('download_truncated') || low.includes('size_mismatch') || low.includes('invalid_firmware_size') || low.includes('firmware_download_failed') || low.includes('firmware_https_begin_failed')) {
+  if (low.includes('http_drop') || low.includes('bytes=') || low.includes('download_truncated') || low.includes('size_mismatch') || low.includes('invalid_firmware_size') || low.includes('firmware_download_failed') || low.includes('firmware_https_begin_failed')) {
     return {
-      title: uk ? 'Помилка завантаження файлу прошивки' : 'Firmware download failed',
+      title: uk ? 'Передача прошивки обірвалася' : 'Firmware transfer interrupted',
       whatHappened: uk
-        ? 'Завантаження бінарного файлу обірвалося або розмір файлу не збігається з manifest.json.'
-        : 'Binary download was interrupted or its size did not match manifest.json.',
+        ? `Завантаження бінарного файлу обірвалося або розмір не збігся з manifest.json${bytesSuffix}.`
+        : `Binary download was interrupted or its size did not match manifest.json${bytesSuffix}.`,
       whatToDo: uk
-        ? 'Перевірте стабільність Wi-Fi та інтернету на хабі, після чого повторіть оновлення.'
-        : 'Check Hub Wi-Fi and internet stability, then retry the update.',
+        ? 'Перевірте стабільність Wi-Fi (підсуньте вузол ближче до хаба), після чого повторіть оновлення.'
+        : 'Check Wi-Fi stability (move the node closer to the Hub), then retry the update.',
       techDetail,
     };
   }
