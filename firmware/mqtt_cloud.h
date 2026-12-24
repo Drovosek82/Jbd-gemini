@@ -762,7 +762,7 @@ inline void mqttPublishNodeOtaStatus(
   const char* effPhase = unifiedPhase;
   if (!effPhase) {
     if (hubNodeOtaStateStr == "downloading_hub") effPhase = "downloading";
-    else if (hubNodeOtaStateStr == "accepted" || hubNodeOtaStateStr == "connecting") effPhase = "ap_transfer";
+    else if (hubNodeOtaStateStr == "accepted" || hubNodeOtaStateStr == "connecting" || hubNodeOtaStateStr == "node_connecting") effPhase = "ap_transfer";
     else if (hubNodeOtaStateStr == "downloading") effPhase = (hubNodeOtaBytesSent >= hubNodeOtaBinSize && hubNodeOtaBinSize > 0) ? "node_flashing" : "ap_transfer";
     else if (hubNodeOtaStateStr == "verifying") effPhase = "node_flashing";
     else if (hubNodeOtaStateStr == "rebooting") effPhase = "rebooting";
@@ -774,7 +774,8 @@ inline void mqttPublishNodeOtaStatus(
   uint32_t effTotal = bytesTotal > 0 ? bytesTotal : (uint32_t)hubNodeOtaBinSize;
   uint32_t effDone = bytesDone;
   if (effDone == 0 && effTotal > 0 && percent > 0 &&
-      hubNodeOtaStateStr != "connecting" && hubNodeOtaStateStr != "error") {
+      hubNodeOtaStateStr != "connecting" && hubNodeOtaStateStr != "node_connecting" &&
+      hubNodeOtaStateStr != "error") {
     effDone = (uint32_t)(((uint64_t)effTotal * percent) / 100ULL);
   }
   otaSetUnifiedState("node", node, effPhase, percent, effDone, effTotal, hubNodeOtaError.c_str(), hubNodeOtaVersion.c_str());
@@ -832,6 +833,9 @@ inline void endHubNodeOta(bool success, const char* finalErr = "", const char* d
   hubNodeOtaBinSize = 0;
   hubNodeOtaBytesSent = 0;
   hubNodeOtaBinMd5[0] = '\0';
+  hubNodeOtaConfirmed = false;
+  hubNodeOtaReqAttempts = 0;
+  hubNodeOtaLastReqTxMs = 0;
   hubNodeOtaActive = false;
   if (!success && finalErr && strlen(finalErr) > 0) {
     diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_ERR, "N%u OTA err:%s", (unsigned)hubNodeOtaTargetNode, finalErr);
@@ -1126,36 +1130,62 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
 
   Serial.printf("[Hub-Node-OTA] Download OK: %u bytes, MD5=%s\n", hubNodeOtaBinSize, hubNodeOtaBinMd5);
 
-  // 3. Setup temporary SoftAP password
-  hubTempApPassword = generateRandomApPass();
-  WiFi.softAP(getRoleAPName().c_str(), hubTempApPassword.c_str(), hubChannel, 0, 4);
-  Serial.printf("[Hub-Node-OTA] Temporary SoftAP active: SSID='%s', pass='%s', ch=%d\n",
-                getRoleAPName().c_str(), hubTempApPassword.c_str(), hubChannel);
+  // 3. Choose LAN STA transfer when both Hub and target Node have non-zero local STA IPs; else fallback to SoftAP
+  bool hubStaReady = (WiFi.status() == WL_CONNECTED && (uint32_t)WiFi.localIP() != 0);
+  bool nodeStaReady = (nodeSt.staIp != 0);
+  bool useLanSta = (hubStaReady && nodeStaReady);
 
-  // 4. Send OTA_REQUEST frame to node via ESP-NOW
   MeshOtaRequestPayload req;
   memset(&req, 0, sizeof(req));
   req.otaId = hubNodeOtaId;
   strncpy(req.imageKey, imgKey.c_str(), sizeof(req.imageKey) - 1);
-  strncpy(req.apSsid, getRoleAPName().c_str(), sizeof(req.apSsid) - 1);
-  strncpy(req.apPass, hubTempApPassword.c_str(), sizeof(req.apPass) - 1);
-  req.channel = hubChannel;
-  IPAddress apIp = WiFi.softAPIP();
-  req.hubIp = (uint32_t)apIp;
   req.port = 80;
   strncpy(req.path, "/ota/node.bin", sizeof(req.path) - 1);
   req.fileSize = (uint32_t)hubNodeOtaBinSize;
   strncpy(req.md5, hubNodeOtaBinMd5, sizeof(req.md5) - 1);
   strncpy(req.expectedVersion, hubNodeOtaVersion.c_str(), sizeof(req.expectedVersion) - 1);
 
+  if (useLanSta) {
+    hubTempApPassword = "";
+    req.apSsid[0] = '\0';
+    req.apPass[0] = '\0';
+    uint8_t staCh = WiFi.channel();
+    req.channel = (staCh >= 1 && staCh <= 13) ? staCh : hubChannel;
+    IPAddress hubStaIp = WiFi.localIP();
+    req.hubIp = (uint32_t)hubStaIp;
+    Serial.printf("[Hub-Node-OTA] Using LAN STA transfer: http://%s:%u%s (target node=%u, nodeIp=%s)\n",
+                  hubStaIp.toString().c_str(), (unsigned)req.port, req.path,
+                  (unsigned)targetNode, IPAddress(nodeSt.staIp).toString().c_str());
+  } else {
+    hubTempApPassword = generateRandomApPass();
+    if (!WiFi.softAP(getRoleAPName().c_str(), hubTempApPassword.c_str(), hubChannel, 0, 4)) {
+      Serial.println("[Hub-Node-OTA] Failed to start temporary SoftAP");
+      endHubNodeOta(false, "softap_start_failed");
+      return false;
+    }
+    delay(400);
+    Serial.printf("[Hub-Node-OTA] Temporary SoftAP active: SSID='%s', pass='%s', ch=%d\n",
+                  getRoleAPName().c_str(), hubTempApPassword.c_str(), hubChannel);
+    strncpy(req.apSsid, getRoleAPName().c_str(), sizeof(req.apSsid) - 1);
+    strncpy(req.apPass, hubTempApPassword.c_str(), sizeof(req.apPass) - 1);
+    req.channel = hubChannel;
+    IPAddress apIp = WiFi.softAPIP();
+    req.hubIp = (uint32_t)apIp;
+  }
+
+  // 4. Send initial OTA_REQUEST via ESP-NOW; retries continue in handleHubNodeOtaLoop() every 500 ms up to 6 attempts
+  hubNodeOtaLastReq = req;
+  hubNodeOtaConfirmed = false;
   hubNodeOtaLastProgressMs = millis();
   hubNodeOtaStartMs = millis();
   hubNodeOtaBytesSent = 0;
 
-  for (int a = 0; a < 3; a++) {
-    sendMeshOtaRequest(targetNode, req);
-    delay(100);
-  }
+  bool txOk = sendMeshOtaRequest(targetNode, req);
+  hubNodeOtaReqAttempts = 1;
+  hubNodeOtaLastReqTxMs = millis();
+  Serial.printf("[Hub-Node-OTA] OTA_REQUEST attempt %u/6 tx=%d (mode=%s, ch=%u, node=%u)\n",
+                (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0,
+                useLanSta ? "STA" : "SoftAP", (unsigned)req.channel, (unsigned)targetNode);
 
   mqttPublishNodeOtaStatus(targetNode, "connecting", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, (uint32_t)hubNodeOtaBinSize, true);
   return true;
@@ -1173,6 +1203,7 @@ inline void handleHubNodeOtaLoop() {
     uint8_t errCode = hubNodeOtaLastReportedError;
     const char* errMsg = hubNodeOtaLastReportedMsg;
 
+    hubNodeOtaConfirmed = true;
     hubNodeOtaLastProgressMs = now;
     uint32_t sentNow = (uint32_t)hubNodeOtaBytesSent;
     uint32_t totBytes = (uint32_t)hubNodeOtaBinSize;
@@ -1183,7 +1214,7 @@ inline void handleHubNodeOtaLoop() {
     if (st == OTA_NODE_ST_ACCEPTED) {
       mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "accepted", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
     } else if (st == OTA_NODE_ST_CONNECTING) {
-      mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "connecting", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
+      mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "node_connecting", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
     } else if (st == OTA_NODE_ST_DOWNLOADING) {
       bool transferDone = (totBytes > 0 && sentNow >= totBytes);
       mqttPublishNodeOtaStatus(
@@ -1212,6 +1243,16 @@ inline void handleHubNodeOtaLoop() {
       endHubNodeOta(false, err.c_str());
       return;
     }
+  }
+
+  // Retry broadcast OTA_REQUEST every 500 ms (up to 6 attempts) until Node confirms receipt
+  if (!hubNodeOtaConfirmed && hubNodeOtaReqAttempts < 6 &&
+      (now - hubNodeOtaLastReqTxMs >= 500UL)) {
+    bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq);
+    hubNodeOtaReqAttempts++;
+    hubNodeOtaLastReqTxMs = now;
+    Serial.printf("[Hub-Node-OTA] OTA_REQUEST attempt %u/6 tx=%d (node=%u)\n",
+                  (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0, (unsigned)hubNodeOtaTargetNode);
   }
 
   // 1. Total timeout: 10 min
@@ -1243,8 +1284,9 @@ inline void handleHubNodeOtaLoop() {
     return;
   }
 
-  // 3. Node did not answer in 20s
-  if (hubNodeOtaPercent == 0 && (hubNodeOtaStateStr == "connecting" || hubNodeOtaStateStr == "downloading_hub")) {
+  // 3. Node did not answer in 20s (node_connecting / accepted clear this via hubNodeOtaConfirmed)
+  if (!hubNodeOtaConfirmed && hubNodeOtaPercent == 0 &&
+      (hubNodeOtaStateStr == "connecting" || hubNodeOtaStateStr == "downloading_hub")) {
     if (now - hubNodeOtaStartMs > 20000UL) {
       Serial.println("[Hub-Node-OTA] Node did not respond within 20s");
       endHubNodeOta(false, "node_unreachable");

@@ -769,6 +769,10 @@ inline uint8_t hubNodeOtaLastReportedState = 0;
 inline uint8_t hubNodeOtaLastReportedPercent = 0;
 inline uint8_t hubNodeOtaLastReportedError = 0;
 inline char hubNodeOtaLastReportedMsg[32] = {0};
+inline MeshOtaRequestPayload hubNodeOtaLastReq;
+inline bool hubNodeOtaConfirmed = false;
+inline uint8_t hubNodeOtaReqAttempts = 0;
+inline unsigned long hubNodeOtaLastReqTxMs = 0;
 #else
 inline bool hubNodeOtaActive = false;
 inline uint8_t* hubNodeOtaBinBuffer = nullptr;
@@ -1193,33 +1197,55 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   if (hdr.nodeId == 1) return; // Reserved ID=1: ignore directed OTA/commands
   bool matchesOtaId = (hdr.nodeId >= 2 && hdr.nodeId <= MESH_MAX_NODES) &&
                       (hdr.nodeId == nodeId || findSlotByVirtualNodeId(hdr.nodeId) >= 0);
-  if (hdr.msgType == MSG_OTA_REQUEST && matchesOtaId && payloadLen >= sizeof(MeshOtaRequestPayload)) {
+  if (hdr.msgType == MSG_OTA_REQUEST && payloadLen >= sizeof(MeshOtaRequestPayload)) {
     MeshOtaRequestPayload req;
     memcpy(&req, payload, sizeof(req));
-    if (!hasKnownHubMac || srcMac == nullptr || memcmp(srcMac, knownHubMac, 6) != 0 || hdr.ttl != MESH_MAX_TTL) {
-      Serial.printf("[Node-OTA] Rejected: untrusted or relayed OTA_REQUEST (hasKnownHubMac=%d, ttl=%d)\n",
-                    hasKnownHubMac ? 1 : 0, hdr.ttl);
+    auto sendOtaReject = [&](uint8_t replyId, uint8_t errCode, const char* reason) {
+      MeshOtaStatusPayload st;
+      memset(&st, 0, sizeof(st));
+      st.otaId = req.otaId;
+      st.state = OTA_NODE_ST_ERROR;
+      st.errorCode = errCode;
+      if (reason != nullptr) {
+        strncpy(st.errorMsg, reason, sizeof(st.errorMsg) - 1);
+      }
+      sendMeshPacket(MSG_OTA_STATUS, replyId, MESH_MAX_TTL, &st, sizeof(st));
+    };
+
+    if (!matchesOtaId) {
+      Serial.printf("[Node-OTA] Rejected: node_id_mismatch (req=%u, mine=%u)\n",
+                    (unsigned)hdr.nodeId, (unsigned)nodeId);
+      // Report with our own nodeId when configured (2..10) so we never abort another node's OTA on the Hub
+      uint8_t replyId = (nodeId >= 2 && nodeId <= MESH_MAX_NODES) ? nodeId : hdr.nodeId;
+      sendOtaReject(replyId, 1, "node_id_mismatch");
+      return;
+    }
+    if (hdr.ttl != MESH_MAX_TTL) {
+      Serial.printf("[Node-OTA] Rejected: relayed_ttl (ttl=%d, expected=%d)\n",
+                    hdr.ttl, MESH_MAX_TTL);
+      sendOtaReject(hdr.nodeId, 1, "relayed_ttl");
+      return;
+    }
+    if (!hasKnownHubMac || srcMac == nullptr || memcmp(srcMac, knownHubMac, 6) != 0) {
+      Serial.printf("[Node-OTA] Rejected: untrusted_hub_mac (hasKnownHubMac=%d)\n",
+                    hasKnownHubMac ? 1 : 0);
+      sendOtaReject(hdr.nodeId, 1, "untrusted_hub_mac");
       return;
     }
     lastHubHeartbeat = millis();
     diagNodeLastHubAckMs = lastHubHeartbeat;
     if (strncmp(req.imageKey, FW_IMAGE_KEY, sizeof(req.imageKey)) != 0) {
       Serial.printf("[Node-OTA] Rejected: imageKey mismatch (got '%s', mine '%s')\n", req.imageKey, FW_IMAGE_KEY);
-      MeshOtaStatusPayload st;
-      memset(&st, 0, sizeof(st));
-      st.otaId = req.otaId;
-      st.state = OTA_NODE_ST_ERROR;
-      st.errorCode = 1;
-      strncpy(st.errorMsg, "imageKey mismatch", sizeof(st.errorMsg) - 1);
-      sendMeshPacket(MSG_OTA_STATUS, hdr.nodeId, MESH_MAX_TTL, &st, sizeof(st));
+      sendOtaReject(hdr.nodeId, 1, "imageKey mismatch");
       return;
     }
     if (!nodeOtaInProgress && !pendingOtaReady) {
       pendingOtaReq = req;
       pendingOtaTargetNodeId = hdr.nodeId;
       pendingOtaReady = true;
-      Serial.printf("[Node-OTA] Accepted OTA request id=%u for key=%s (nid=%u)\n",
-                    req.otaId, req.imageKey, (unsigned)hdr.nodeId);
+      Serial.printf("[Node-OTA] Accepted OTA request id=%u for key=%s (nid=%u, mode=%s)\n",
+                    req.otaId, req.imageKey, (unsigned)hdr.nodeId,
+                    req.apSsid[0] == '\0' ? "STA" : "SoftAP");
       MeshOtaStatusPayload st;
       memset(&st, 0, sizeof(st));
       st.otaId = req.otaId;
@@ -1343,15 +1369,21 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   if (hdr.msgType == MSG_OTA_STATUS && payloadLen >= sizeof(MeshOtaStatusPayload)) {
     MeshOtaStatusPayload st;
     memcpy(&st, payload, sizeof(st));
-    if (hubNodeOtaActive && st.otaId == hubNodeOtaId && hdr.nodeId == hubNodeOtaTargetNode) {
-      hubNodeOtaLastProgressMs = millis();
-      hubNodeOtaPercent = st.percent;
-      hubNodeOtaLastReportedState = st.state;
-      hubNodeOtaLastReportedPercent = st.percent;
-      hubNodeOtaLastReportedError = st.errorCode;
-      strncpy(hubNodeOtaLastReportedMsg, st.errorMsg, sizeof(hubNodeOtaLastReportedMsg) - 1);
-      hubNodeOtaLastReportedMsg[sizeof(hubNodeOtaLastReportedMsg) - 1] = '\0';
-      hubNodeOtaStatusPending = true;
+    if (hubNodeOtaActive && st.otaId == hubNodeOtaId) {
+      if (hdr.nodeId == hubNodeOtaTargetNode) {
+        hubNodeOtaLastProgressMs = millis();
+        hubNodeOtaPercent = st.percent;
+        hubNodeOtaLastReportedState = st.state;
+        hubNodeOtaLastReportedPercent = st.percent;
+        hubNodeOtaLastReportedError = st.errorCode;
+        strncpy(hubNodeOtaLastReportedMsg, st.errorMsg, sizeof(hubNodeOtaLastReportedMsg) - 1);
+        hubNodeOtaLastReportedMsg[sizeof(hubNodeOtaLastReportedMsg) - 1] = '\0';
+        hubNodeOtaStatusPending = true;
+      } else {
+        Serial.printf("[Hub-Node-OTA] Ignored OTA_STATUS from node=%u (target=%u, state=%u, msg='%s')\n",
+                      (unsigned)hdr.nodeId, (unsigned)hubNodeOtaTargetNode,
+                      (unsigned)st.state, st.errorMsg);
+      }
     }
     return;
   }
@@ -1654,8 +1686,15 @@ inline void processNodeOta() {
     }
   };
 
+  // Repeat OTA_NODE_ST_ACCEPTED 3x with 60 ms spacing before BLE deinit (broadcast has no ACK)
+  for (int i = 0; i < 3; i++) {
+    sendStatus(OTA_NODE_ST_ACCEPTED, 0, 0, "");
+    delay(60);
+    yield();
+  }
+
 #if !defined(FW_ROLE_REPEATER)
-  // Fully shut down BLE stack before connecting to Hub SoftAP & starting HTTPClient
+  // Fully shut down BLE stack before connecting/downloading firmware
   Serial.printf("[Node-OTA] Shutting down BLE before OTA (free heap=%u B)...\n",
                 (unsigned)ESP.getFreeHeap());
   stopBleProvisioning();
@@ -1689,27 +1728,43 @@ inline void processNodeOta() {
   }
 #endif
 
-  Serial.printf("[Node-OTA] Connecting to Hub SoftAP: SSID='%s' ch=%d...\n", req.apSsid, req.channel);
-  sendStatus(OTA_NODE_ST_CONNECTING, 0, 0, "");
+  auto connectToTempSoftAp = [&]() -> bool {
+    Serial.printf("[Node-OTA] Connecting to Hub SoftAP: SSID='%s' ch=%d...\n", req.apSsid, req.channel);
+    sendStatus(OTA_NODE_ST_CONNECTING, 0, 0, "");
 
-  WiFi.disconnect(false);
-  delay(120);
-  WiFi.begin(req.apSsid, req.apPass, req.channel);
+    WiFi.disconnect(false);
+    delay(120);
+    WiFi.begin(req.apSsid, req.apPass, req.channel);
 
-  unsigned long startConn = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - startConn) < 20000UL) {
-    delay(150);
-    yield();
-  }
+    unsigned long startConn = millis();
+    while (WiFi.status() != WL_CONNECTED && (millis() - startConn) < 20000UL) {
+      delay(150);
+      yield();
+    }
+    return (WiFi.status() == WL_CONNECTED);
+  };
 
-  if (WiFi.status() != WL_CONNECTED) {
-    failOta(2, "node_ap_connect_failed");
-    return;
+  bool usingStaMode = (req.apSsid[0] == '\0');
+  bool connectedToTempAp = false;
+  if (usingStaMode) {
+    if (WiFi.status() != WL_CONNECTED) {
+      failOta(2, "node_sta_not_connected");
+      return;
+    }
+    Serial.printf("[Node-OTA] Using LAN STA connection (no WiFi.disconnect), My IP=%s\n",
+                  WiFi.localIP().toString().c_str());
+    sendStatus(OTA_NODE_ST_CONNECTING, 0, 0, "");
+  } else {
+    if (!connectToTempSoftAp()) {
+      failOta(2, "node_ap_connect_failed");
+      return;
+    }
+    connectedToTempAp = true;
   }
 
   IPAddress hubIp(req.hubIp);
   String url = "http://" + hubIp.toString() + ":" + String(req.port) + String(req.path);
-  Serial.printf("[Node-OTA] Connected! My IP=%s. GET %s\n",
+  Serial.printf("[Node-OTA] Ready! My IP=%s. GET %s\n",
                 WiFi.localIP().toString().c_str(), url.c_str());
 
   WiFiClient client;
@@ -1725,6 +1780,22 @@ inline void processNodeOta() {
   }
 
   int httpCode = http.GET();
+  if (httpCode != HTTP_CODE_OK && !connectedToTempAp && req.apSsid[0] != '\0') {
+    Serial.printf("[Node-OTA] STA HTTP GET failed (code=%d), falling back to Hub SoftAP '%s'\n",
+                  httpCode, req.apSsid);
+    http.end();
+    if (!connectToTempSoftAp()) {
+      failOta(2, "node_ap_connect_failed");
+      return;
+    }
+    connectedToTempAp = true;
+    if (!http.begin(client, url)) {
+      failOta(3, "node_http_connect_failed");
+      return;
+    }
+    httpCode = http.GET();
+  }
+
   char errBuf[32];
   if (httpCode != HTTP_CODE_OK) {
     Serial.printf("[Node-OTA] HTTPClient GET failed: code=%d (%s) bytes=0/%u\n",
