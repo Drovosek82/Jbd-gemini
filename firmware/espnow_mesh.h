@@ -776,14 +776,11 @@ inline size_t hubNodeOtaBinSize = 0;
 #endif
 
 #if defined(FW_ROLE_NODE)
-inline bool nodeOtaInProgress = false;
 inline bool pendingOtaReady = false;
 inline uint8_t pendingOtaTargetNodeId = 0;
 inline MeshOtaRequestPayload pendingOtaReq;
 inline uint8_t knownHubMac[6] = {0};
 inline bool hasKnownHubMac = false;
-#else
-inline bool nodeOtaInProgress = false;
 #endif
 
 inline bool isAnyOtaActive() {
