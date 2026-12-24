@@ -410,11 +410,11 @@ inline void mqttPublishState() {
   float totalCap = 0.0f;
   float remCap = 0.0f;
   int onlineCnt = 0;
+  int knownCnt = 0;
   JsonArray arr = doc.createNestedArray("nodes");
 
   if (hubNodes != nullptr) {
     unsigned long now = millis();
-    int knownCnt = 0;
     for (int i = 0; i < MESH_MAX_NODES; i++) {
       HubNodeState& st = hubNodes[i];
       st.name[sizeof(st.name) - 1] = '\0';
