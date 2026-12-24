@@ -173,6 +173,11 @@ static void syncLocalBmsToHubSlot0() {
                   bmsSlots[0].loadWarnSinceMs, bmsSlots[0].loadCritSinceMs, millis());
   st.limitA = bmsSlots[0].limitA;
   st.loadState = bmsSlots[0].loadState;
+  st.covpMv = sl.connected ? d.covpMv : 0;
+  st.cuvpMv = sl.connected ? d.cuvpMv : 0;
+  st.chemCode = sl.connected
+    ? resolveEffectiveChemistry(d.covpMv, d.cuvpMv, d.cellVoltages, d.cellCount)
+    : CHEM_UNKNOWN;
   if (sl.bmsName.length() > 0) {
     updateHubNodeBmsName(1, sl.bmsName.c_str());
   }

@@ -86,6 +86,9 @@ struct MeshBasicInfoPayload {
   char     bmsName[49]; // UTF-8 sanitized BMS device name (max 24 chars, 48B + NUL)
   uint16_t limitA;      // Configured current limit (A), 0 = unset
   uint8_t  loadState;   // 0=ok, 1=warn, 2=crit
+  uint16_t covpMv;      // EEPROM REG_COVP (0x24) in mV, 0 = unread
+  uint16_t cuvpMv;      // EEPROM REG_CUVP (0x26) in mV, 0 = unread
+  uint8_t  chemCode;    // 0=unknown, 1=li-ion, 2=lifepo4, 3=lto
 };
 static_assert(sizeof(MeshHeader) + sizeof(MeshBasicInfoPayload) <= 250, "MeshBasicInfoPayload exceeds ESP-NOW 250B limit");
 
@@ -342,6 +345,9 @@ struct HubNodeState {
   char     bmsName[49];
   uint16_t limitA;
   uint8_t  loadState;
+  uint16_t covpMv;
+  uint16_t cuvpMv;
+  uint8_t  chemCode;
 };
 
 #define HUB_HISTORY_CAP 720 // 6 hours @ 30s per node
@@ -1668,6 +1674,22 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     } else {
       st.loadState = 0;
     }
+    if (payloadLen >= offsetof(MeshBasicInfoPayload, covpMv) + sizeof(uint16_t)) {
+      st.covpMv = p.covpMv;
+    } else {
+      st.covpMv = 0;
+    }
+    if (payloadLen >= offsetof(MeshBasicInfoPayload, cuvpMv) + sizeof(uint16_t)) {
+      st.cuvpMv = p.cuvpMv;
+    } else {
+      st.cuvpMv = 0;
+    }
+    if (payloadLen >= offsetof(MeshBasicInfoPayload, chemCode) + sizeof(uint8_t)) {
+      st.chemCode = p.chemCode;
+    } else {
+      st.chemCode = CHEM_UNKNOWN;
+    }
+    st.chemCode = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
     // Mark node known only when explicitly bound to this Hub.
     if (st.hasBoundMac && (p.bmsConnected != 0 || p.voltage_cV > 0 || p.cellCount > 0 || p.nodeName[0] != '\0')) {
       markHubNodeKnown(hdr.nodeId);
@@ -1717,6 +1739,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     for (int i = 0; i < 16 && i < p.cellCount; i++) {
       st.cellVoltages[i] = p.cells_mV[i] / 1000.0f;
     }
+    st.chemCode = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
     return;
   }
 
@@ -1729,6 +1752,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     for (int i = 0; i < 8 && (16 + i) < p.cellCount; i++) {
       st.cellVoltages[16 + i] = p.cells_mV[i] / 1000.0f;
     }
+    st.chemCode = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
     return;
   }
 
@@ -1914,6 +1938,9 @@ inline void meshBroadcastTelemetry(int slotIdx) {
     for (int i = 0; i < cellCnt && i < 24; i++) {
       cellsSnapshot[i] = d.cellVoltages[i];
     }
+    info.covpMv = d.covpMv;
+    info.cuvpMv = d.cuvpMv;
+    info.chemCode = resolveEffectiveChemistry(d.covpMv, d.cuvpMv, d.cellVoltages, d.cellCount);
     xSemaphoreGive(bmsDataMutex);
   }
 

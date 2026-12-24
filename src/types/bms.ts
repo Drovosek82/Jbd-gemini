@@ -42,6 +42,9 @@ export interface BmsData {
   deltaVoltage: number; // mV
   hardwareName: string;
   softwareVersion: string;
+  chem?: string;
+  covpMv?: number;
+  cuvpMv?: number;
   lastUpdated: Date;
 }
 

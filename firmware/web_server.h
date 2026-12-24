@@ -467,6 +467,10 @@ inline void handleApiNodes() {
       o["version"] = st.fwVersion[0] ? String(st.fwVersion) : "";
       o["chip"] = st.chipCode[0] ? String(st.chipCode) : "";
       o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
+      uint8_t effChem = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
+      o["chem"] = chemCodeToStr(effChem);
+      o["covpMv"] = st.covpMv;
+      o["cuvpMv"] = st.cuvpMv;
       o["bound"] = st.hasBoundMac;
       if (st.hasBoundMac) {
         char bMac[18];
@@ -1030,6 +1034,10 @@ inline void handleData() {
     doc["softwareVersion"] = String(st.softwareVersion);
     doc["productionDate"] = sanitizeJsonString(String(st.prodDate));
     doc["nodeIp"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
+    uint8_t effChem = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
+    doc["chem"] = chemCodeToStr(effChem);
+    doc["covpMv"] = st.covpMv;
+    doc["cuvpMv"] = st.cuvpMv;
 
     if (bmsOk && st.tempSensorCount > 0) {
       JsonArray temps = doc.createNestedArray("temperatures");
@@ -1140,6 +1148,10 @@ inline void handleData() {
       doc["protectionDecoded"] = sanitizeJsonString(decodeProtectionState(d.protectionStatus));
       doc["softwareVersion"] = sanitizeJsonString(String(d.softwareVersion));
       doc["productionDate"] = sanitizeJsonString(d.productionDate);
+      uint8_t effChem = resolveEffectiveChemistry(d.covpMv, d.cuvpMv, d.cellVoltages, d.cellCount);
+      doc["chem"] = chemCodeToStr(effChem);
+      doc["covpMv"] = d.covpMv;
+      doc["cuvpMv"] = d.cuvpMv;
 
       if (d.tempSensorCount > 0) {
         JsonArray temps = doc.createNestedArray("temperatures");

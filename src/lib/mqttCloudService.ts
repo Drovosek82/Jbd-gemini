@@ -1710,6 +1710,9 @@ class MqttCloudService {
         version: n.version,
         chip: n.chip,
         ip: typeof n.ip === 'string' ? n.ip.trim() : '',
+        chem: typeof n.chem === 'string' ? n.chem.trim() : undefined,
+        covpMv: typeof n.covpMv === 'number' ? Number(n.covpMv) : undefined,
+        cuvpMv: typeof n.cuvpMv === 'number' ? Number(n.cuvpMv) : undefined,
         mac: (typeof n.boundMac === 'string' && n.boundMac.trim())
           ? n.boundMac.trim().toUpperCase()
           : (typeof n.mac === 'string' ? n.mac.trim().toUpperCase() : ''),
@@ -1747,6 +1750,9 @@ class MqttCloudService {
           isOnline: true,
           bmsConnected: Boolean(active.bmsConnected),
           source: 'mqtt',
+          chem: active.chem,
+          covpMv: active.covpMv,
+          cuvpMv: active.cuvpMv,
         });
       } else {
         bleManager.handleSourceOffline();

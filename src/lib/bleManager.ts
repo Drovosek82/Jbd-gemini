@@ -1184,6 +1184,9 @@ export class BmsBleManager {
     isOnline?: boolean;
     bmsConnected?: boolean;
     source?: 'wifi' | 'mqtt';
+    chem?: string;
+    covpMv?: number;
+    cuvpMv?: number;
   }) {
     // If real Web Bluetooth hardware is connected, do not overwrite live BLE telemetry
     if (this.connectionState === 'connected' && !this.isSimulationMode) {
@@ -1257,6 +1260,9 @@ export class BmsBleManager {
       minCellIndex: minIdx + 1,
       deltaVoltage,
       hardwareName: rec.device_name || 'JBD-SP14S004',
+      chem: rec.chem,
+      covpMv: rec.covpMv,
+      cuvpMv: rec.cuvpMv,
       lastUpdated: new Date(tsMs),
     };
 

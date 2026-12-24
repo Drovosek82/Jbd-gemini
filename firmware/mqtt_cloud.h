@@ -454,6 +454,10 @@ inline void mqttPublishState() {
       o["version"] = String(st.fwVersion);
       o["chip"] = String(st.chipCode);
       o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
+      uint8_t effChem = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
+      o["chem"] = chemCodeToStr(effChem);
+      o["covpMv"] = st.covpMv;
+      o["cuvpMv"] = st.cuvpMv;
       o["bound"] = st.hasBoundMac;
       if (st.hasBoundMac) {
         char bMac[18];

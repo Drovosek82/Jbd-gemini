@@ -178,7 +178,55 @@ struct BMSData {
   uint8_t tempSensorCount;
   String productionDate;
   String hardwareVersion;
+  uint16_t covpMv;      // EEPROM REG_COVP (0x24) in mV (0 = unread)
+  uint16_t cuvpMv;      // EEPROM REG_CUVP (0x26) in mV (0 = unread)
+  uint8_t  chemCode;    // 0=unknown, 1=li-ion, 2=lifepo4, 3=lto
+  bool     eepromRead;  // true once EEPROM COVP/CUVP read succeeded on this connection
 };
+
+#define CHEM_UNKNOWN 0
+#define CHEM_LI_ION  1
+#define CHEM_LIFEPO4 2
+#define CHEM_LTO     3
+
+inline const char* chemCodeToStr(uint8_t code) {
+  switch (code) {
+    case CHEM_LI_ION:  return "li-ion";
+    case CHEM_LIFEPO4: return "lifepo4";
+    case CHEM_LTO:     return "lto";
+    default:           return "unknown";
+  }
+}
+
+inline uint8_t detectChemistryFromThresholds(uint16_t covpMv, uint16_t cuvpMv) {
+  (void)cuvpMv;
+  if (covpMv >= 3950) return CHEM_LI_ION;
+  if (covpMv >= 3350 && covpMv <= 3850) return CHEM_LIFEPO4;
+  if (covpMv > 0 && covpMv <= 3000) return CHEM_LTO;
+  return CHEM_UNKNOWN;
+}
+
+inline uint8_t detectChemistryFromCells(const float* cellVoltages, uint8_t cellCount) {
+  if (cellVoltages == nullptr || cellCount == 0) return CHEM_UNKNOWN;
+  uint16_t maxMv = 0;
+  uint16_t minMv = 0xFFFF;
+  for (uint8_t i = 0; i < cellCount && i < 24; i++) {
+    if (cellVoltages[i] <= 0.1f || cellVoltages[i] > 5.5f) continue;
+    uint16_t mv = (uint16_t)lroundf(cellVoltages[i] * 1000.0f);
+    if (mv > maxMv) maxMv = mv;
+    if (mv < minMv) minMv = mv;
+  }
+  if (maxMv >= 3750) return CHEM_LI_ION;
+  if (maxMv > 0 && maxMv <= 2700 && minMv >= 1500) return CHEM_LTO;
+  return CHEM_UNKNOWN;
+}
+
+inline uint8_t resolveEffectiveChemistry(uint16_t covpMv, uint16_t cuvpMv,
+                                         const float* cellVoltages, uint8_t cellCount) {
+  uint8_t fromEeprom = detectChemistryFromThresholds(covpMv, cuvpMv);
+  if (fromEeprom != CHEM_UNKNOWN) return fromEeprom;
+  return detectChemistryFromCells(cellVoltages, cellCount);
+}
 
 inline const char* safeCStr(const char* s, const char* fallback = "") {
   return s ? s : fallback;
@@ -266,6 +314,8 @@ struct BmsSlot {
   size_t lastBleChunkLen;
   unsigned long lastBleChunkMs;
   bool isBusy;
+  bool eepromPending;
+  bool basicInfoReadOnce;
   unsigned long lastPollMs;
   unsigned long lastReconnectMs;
   unsigned long connectedSinceMs;
@@ -311,6 +361,10 @@ inline void resetBMSDataStruct(BMSData& d) {
   d.tempSensorCount = 0;
   d.productionDate = "";
   d.hardwareVersion = "";
+  d.covpMv = 0;
+  d.cuvpMv = 0;
+  d.chemCode = CHEM_UNKNOWN;
+  d.eepromRead = false;
 }
 
 inline void resetBMSData() {

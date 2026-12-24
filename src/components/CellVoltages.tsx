@@ -1,5 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
+import { esp32WifiService } from '../lib/esp32WifiService';
+import { mqttCloudService } from '../lib/mqttCloudService';
+import {
+  formatThresholdV,
+  getManualBatteryChemistry,
+  resolveCellChemistry,
+} from '../lib/batteryChemistry';
 import { langManager, translations } from '../lib/i18n';
 import { Layers, Zap, Scale, Award, Info } from 'lucide-react';
 import { InfoTip } from './InfoTip';
@@ -9,9 +16,13 @@ export const CellVoltages: React.FC = () => {
 
   useEffect(() => {
     const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
+    const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
+    const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
     return () => {
       unsubBle();
+      unsubWifi();
+      unsubMqtt();
       unsubLang();
     };
   }, []);
@@ -20,10 +31,30 @@ export const CellVoltages: React.FC = () => {
   const params = bleManager.parameters;
   const t = translations[langManager.lang].cellsPage;
 
-  // Compute cell min/max range based on chemistry
-  const minThreshold = params.cellUnderVoltage || 2.5;
-  const maxThreshold = params.cellOverVoltage || 3.65;
-  const range = maxThreshold - minThreshold || 1.15;
+  const isDirectBle = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
+  const activeNode = !isDirectBle
+    ? esp32WifiService.nodesList.find((n) => n.id === esp32WifiService.selectedNodeId)
+    : undefined;
+  const hubKey = mqttCloudService.selectedHubId || 'local';
+  const batteryChemKey =
+    isDirectBle
+      ? `ble:${bms.hardwareName || 'default'}`
+      : (activeNode?.boundMac || activeNode?.mac || `${hubKey}:node:${esp32WifiService.selectedNodeId || 1}`);
+  const manualChem = getManualBatteryChemistry(batteryChemKey);
+  const directBleEepromCovp = isDirectBle && params.covp > 0 ? params.covp : undefined;
+  const directBleEepromCuvp = isDirectBle && params.cuvp > 0 ? params.cuvp : undefined;
+
+  const resolvedChem = resolveCellChemistry({
+    manualChem,
+    eepromChem: bms.chem || activeNode?.chem,
+    covpMv: bms.covpMv || activeNode?.covpMv || directBleEepromCovp,
+    cuvpMv: bms.cuvpMv || activeNode?.cuvpMv || directBleEepromCuvp,
+    cellVoltages: bms.cells.map((c) => c.voltage),
+  });
+
+  const minThreshold = resolvedChem.minV;
+  const maxThreshold = resolvedChem.maxV;
+  const range = Math.max(0.1, maxThreshold - minThreshold);
 
   const balancingCells = bms.cells.filter((c) => c.isBalancing);
 
@@ -127,7 +158,9 @@ export const CellVoltages: React.FC = () => {
 
           <div className="flex items-center space-x-2 text-xs text-slate-400 bg-slate-950/60 px-3 py-1.5 rounded-xl border border-slate-800">
             <Info className="w-3.5 h-3.5 text-cyan-400" />
-            <span>{t.chemistry} <strong className="text-cyan-300">{params.chemistry}</strong> ({t.minLabel} {minThreshold}V, {t.maxLabel} {maxThreshold}V)</span>
+            <span>
+              {t.chemistry} <strong className="text-cyan-300">{resolvedChem.label}</strong> ({t.minLabel} {formatThresholdV(minThreshold)}V, {t.maxLabel} {formatThresholdV(maxThreshold)}V)
+            </span>
           </div>
         </div>
 
@@ -199,9 +232,9 @@ export const CellVoltages: React.FC = () => {
                         ? 'bg-purple-500'
                         : isMin
                         ? 'bg-amber-500'
-                        : cell.voltage < params.cellUnderVoltage
+                        : cell.voltage < minThreshold
                         ? 'bg-rose-500'
-                        : cell.voltage > params.cellOverVoltage
+                        : cell.voltage > maxThreshold
                         ? 'bg-rose-500'
                         : 'bg-cyan-500'
                     }`}

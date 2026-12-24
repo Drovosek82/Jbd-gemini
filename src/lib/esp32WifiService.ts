@@ -31,6 +31,9 @@ export interface MeshNodeInfo {
   bmsName?: string;
   limitA?: number;
   loadState?: number;
+  chem?: string;
+  covpMv?: number;
+  cuvpMv?: number;
 }
 
 export function formatShortMac(mac?: string): string {
@@ -1497,6 +1500,9 @@ class Esp32WifiService {
                   version: n.version,
                   chip: n.chip,
                   ip: typeof n.ip === 'string' ? n.ip.trim() : '',
+                  chem: typeof n.chem === 'string' ? n.chem.trim() : undefined,
+                  covpMv: typeof n.covpMv === 'number' ? Number(n.covpMv) : undefined,
+                  cuvpMv: typeof n.cuvpMv === 'number' ? Number(n.cuvpMv) : undefined,
                   mac: (typeof n.boundMac === 'string' && n.boundMac.trim())
                     ? n.boundMac.trim().toUpperCase()
                     : (typeof n.mac === 'string' ? n.mac.trim().toUpperCase() : ''),
@@ -1680,6 +1686,9 @@ class Esp32WifiService {
         isOnline: true,
         bmsConnected: true,
         source: 'wifi',
+        chem: typeof payload.chem === 'string' ? payload.chem.trim() : undefined,
+        covpMv: typeof payload.covpMv === 'number' ? Number(payload.covpMv) : undefined,
+        cuvpMv: typeof payload.cuvpMv === 'number' ? Number(payload.cuvpMv) : undefined,
       });
 
       // Also update matching slot in nodesList
@@ -1704,6 +1713,9 @@ class Esp32WifiService {
           capacityTotal: Number(payload.nominal_capacity || 100),
           temperatures: payload.temperatures || [],
           cellVoltages: payload.cell_voltages || [],
+          chem: typeof payload.chem === 'string' ? payload.chem.trim() : this.nodesList[nodeIdx].chem,
+          covpMv: typeof payload.covpMv === 'number' ? Number(payload.covpMv) : this.nodesList[nodeIdx].covpMv,
+          cuvpMv: typeof payload.cuvpMv === 'number' ? Number(payload.cuvpMv) : this.nodesList[nodeIdx].cuvpMv,
         };
         if (typeof payload.breakerTotalA === 'number') this.breakerTotalA = Number(payload.breakerTotalA || 0);
         if (typeof payload.totalLoadState === 'number') this.totalLoadState = Number(payload.totalLoadState || 0);

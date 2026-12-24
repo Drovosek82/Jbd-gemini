@@ -724,6 +724,79 @@ inline bool exitFactoryModeWithoutSave(int slotIdx) {
   return (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0x01 && sl.bmsResponse[2] == 0x00);
 }
 
+// One-shot EEPROM chemistry read on connect (no write: always exits without save)
+inline bool readEepromChemistryOnConnect(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
+  BmsSlot& sl = bmsSlots[slotIdx];
+  if (!sl.connected || sl.isBusy || isEEPROMBusy) return false;
+
+  sl.isBusy = true;
+  uint16_t covpMv = 0;
+  uint16_t cuvpMv = 0;
+  uint8_t failStep = REG_COVP;
+  bool ok = false;
+
+  if (!enterFactoryMode(slotIdx)) {
+    failStep = 0x00;
+  } else {
+    delay(60);
+    yield();
+    if (!readEEPROMReg(REG_COVP, covpMv, slotIdx)) {
+      failStep = REG_COVP;
+    } else {
+      delay(60);
+      yield();
+      if (!readEEPROMReg(REG_CUVP, cuvpMv, slotIdx)) {
+        failStep = REG_CUVP;
+      } else {
+        ok = true;
+      }
+    }
+    delay(60);
+    yield();
+    if (!exitFactoryModeWithoutSave(slotIdx) && ok) {
+      failStep = 0x01;
+      ok = false;
+    }
+  }
+
+  sl.isBusy = false;
+  sl.eepromPending = false;
+
+  if (ok && covpMv > 0) {
+    uint8_t chem = resolveEffectiveChemistry(covpMv, cuvpMv, sl.data.cellVoltages, sl.data.cellCount);
+    if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+      sl.data.covpMv = covpMv;
+      sl.data.cuvpMv = cuvpMv;
+      sl.data.chemCode = chem;
+      sl.data.eepromRead = true;
+      xSemaphoreGive(bmsDataMutex);
+    } else {
+      sl.data.covpMv = covpMv;
+      sl.data.cuvpMv = cuvpMv;
+      sl.data.chemCode = chem;
+      sl.data.eepromRead = true;
+    }
+    Serial.printf("[BMS][S%d/N%u] EEPROM read OK: COVP=%umV CUVP=%umV chem=%s\n",
+                  slotIdx, (unsigned)sl.virtualNodeId,
+                  (unsigned)covpMv, (unsigned)cuvpMv, chemCodeToStr(chem));
+    return true;
+  }
+
+  uint8_t fallbackChem = detectChemistryFromCells(sl.data.cellVoltages, sl.data.cellCount);
+  if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    sl.data.chemCode = fallbackChem;
+    sl.data.eepromRead = false;
+    xSemaphoreGive(bmsDataMutex);
+  } else {
+    sl.data.chemCode = fallbackChem;
+    sl.data.eepromRead = false;
+  }
+  Serial.printf("[BMS][S%d/N%u] EEPROM read failed (step=0x%02X)\n",
+                slotIdx, (unsigned)sl.virtualNodeId, (unsigned)failStep);
+  return false;
+}
+
 // ──────────────────────────────────────────────────────────────────
 
 inline void initBMS() {
@@ -740,6 +813,8 @@ inline void initBMS() {
     bmsSlots[i].lastBleChunkLen = 0;
     bmsSlots[i].lastBleChunkMs = 0;
     bmsSlots[i].isBusy = false;
+    bmsSlots[i].eepromPending = false;
+    bmsSlots[i].basicInfoReadOnce = false;
     bmsSlots[i].lastPollMs = 0;
     bmsSlots[i].lastReconnectMs = 0;
     bmsSlots[i].connectedSinceMs = 0;
@@ -895,6 +970,13 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
   }
   diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "BLE S%d conn (%d dBm)", slotIdx, sl.lastRssi);
 
+  sl.data.covpMv = 0;
+  sl.data.cuvpMv = 0;
+  sl.data.chemCode = CHEM_UNKNOWN;
+  sl.data.eepromRead = false;
+  sl.eepromPending = true;
+  sl.basicInfoReadOnce = false;
+
   // Read BMS hardware/device name once after each successful BLE connection
   delay(100);
   readBMSDeviceName(slotIdx);
@@ -934,6 +1016,8 @@ inline void disconnectBMS(int slotIdx = 0) {
   sl.connectedSinceMs = 0;
   sl.bleRxLen = 0;
   sl.newDataReceived = false;
+  sl.eepromPending = false;
+  sl.basicInfoReadOnce = false;
 }
 
 inline bool updateBMSData(int slotIdx = 0) {
@@ -941,6 +1025,11 @@ inline bool updateBMSData(int slotIdx = 0) {
   BmsSlot& sl = bmsSlots[slotIdx];
   if (!sl.connected || sl.isBusy || isEEPROMBusy) {
     return false;
+  }
+
+  // Run one-shot EEPROM chemistry read in its own cycle (never mixed with 0x03/0x04)
+  if (sl.eepromPending && sl.basicInfoReadOnce) {
+    return readEepromChemistryOnConnect(slotIdx);
   }
 
   if (!readBasicInfo(slotIdx)) {
@@ -955,6 +1044,10 @@ inline bool updateBMSData(int slotIdx = 0) {
     Serial.printf("[BMS][S%d] Failed reading cell voltages (0x04)\n", slotIdx);
     return false;
   }
+
+  sl.basicInfoReadOnce = true;
+  sl.data.chemCode = resolveEffectiveChemistry(sl.data.covpMv, sl.data.cuvpMv,
+                                               sl.data.cellVoltages, sl.data.cellCount);
 
   Serial.printf("[BMS][S%d/N%u] OK: V=%.2fV I=%.2fA SOC=%u%% Cells=%u\n",
                 slotIdx, (unsigned)sl.virtualNodeId,
