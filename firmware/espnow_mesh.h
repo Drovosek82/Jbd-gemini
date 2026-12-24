@@ -91,6 +91,7 @@ static_assert(sizeof(MeshHeader) + sizeof(MeshBasicInfoPayload) <= 250, "MeshBas
 
 #define MSG_OTA_REQUEST   0x15
 #define MSG_NODE_REBOOT   0x16  // Hub -> Node: Remote reboot
+#define MSG_HUB_BIND      0x17  // Hub -> Node: Bind / Unbind hub MAC
 #define MSG_OTA_STATUS    0x26
 
 #define OTA_NODE_ST_ACCEPTED    0
@@ -129,6 +130,14 @@ struct MeshNodeRebootPayload {
   uint8_t  reason;
 };
 static_assert(sizeof(MeshHeader) + sizeof(MeshNodeRebootPayload) <= 250, "MeshNodeRebootPayload exceeds ESP-NOW 250B limit");
+
+struct MeshHubBindPayload {
+  uint8_t  action;       // 1 = BIND, 0 = UNBIND
+  uint8_t  targetMac[6]; // Target Node STA MAC
+  uint8_t  hubMac[6];    // Sender Hub STA MAC (verified against srcMac)
+  uint32_t token;
+};
+static_assert(sizeof(MeshHeader) + sizeof(MeshHubBindPayload) <= 250, "MeshHubBindPayload exceeds ESP-NOW 250B limit");
 
 struct MeshCells1To16Payload {
   uint8_t  cellCount;
@@ -195,6 +204,7 @@ struct MeshDiscoveredPeer {
   uint8_t       roleGuess; // ROLE_WIFI_HUB, ROLE_BMS_NODE, ROLE_REPEATER, or 0
   uint8_t       channel;
   uint8_t       lastTtl;
+  int8_t        lastRssi;
   unsigned long lastSeenMs;
 };
 
@@ -219,7 +229,34 @@ inline void formatMacAddress(const uint8_t* mac, char* out, size_t len) {
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
-inline void recordDiscoveredPeer(const uint8_t* srcMac, uint8_t peerNodeId, uint8_t roleGuess, uint8_t channel, uint8_t ttl) {
+inline bool parseMacAddress(const char* str, uint8_t outMac[6]) {
+  if (!str || !outMac) return false;
+  unsigned int b[6];
+  if (sscanf(str, "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
+    return false;
+  }
+  // Ensure strict canonical length (17 chars, no trailing garbage)
+  if (strlen(str) != 17) return false;
+  bool allZero = true;
+  bool allFF = true;
+  for (int i = 0; i < 6; i++) {
+    if (b[i] > 0xFF) return false;
+    outMac[i] = (uint8_t)b[i];
+    if (outMac[i] != 0x00) allZero = false;
+    if (outMac[i] != 0xFF) allFF = false;
+  }
+  return (!allZero && !allFF);
+}
+
+inline bool isMacNonZero(const uint8_t mac[6]) {
+  if (!mac) return false;
+  for (int i = 0; i < 6; i++) {
+    if (mac[i] != 0) return true;
+  }
+  return false;
+}
+
+inline void recordDiscoveredPeer(const uint8_t* srcMac, uint8_t peerNodeId, uint8_t roleGuess, uint8_t channel, uint8_t ttl, int8_t rssi = 0) {
   espnowHeardTotal++;
   unsigned long now = millis();
   espnowLastRxMs = now;
@@ -236,6 +273,7 @@ inline void recordDiscoveredPeer(const uint8_t* srcMac, uint8_t peerNodeId, uint
         p.nodeId = peerNodeId;
         p.channel = channel;
         p.lastTtl = ttl;
+        if (rssi != 0) p.lastRssi = rssi;
         p.lastSeenMs = now;
         return;
       }
@@ -256,6 +294,7 @@ inline void recordDiscoveredPeer(const uint8_t* srcMac, uint8_t peerNodeId, uint
   dst.roleGuess = roleGuess;
   dst.channel = channel;
   dst.lastTtl = ttl;
+  dst.lastRssi = rssi;
   dst.lastSeenMs = now;
 }
 
@@ -269,6 +308,8 @@ struct HubNodeState {
   bool     bmsConnected;
   bool     hasMac;
   uint8_t  mac[6];
+  bool     hasBoundMac;
+  uint8_t  boundMac[6];
   unsigned long lastSeenMs;
   float    totalVoltage;
   float    current;
@@ -417,6 +458,8 @@ inline void updateHubNodeBmsName(uint8_t nodeId, const char* bmsName) {
   }
 }
 
+inline void saveHubNodeBindingsNvs();
+
 inline bool forgetHubNode(uint8_t nodeId) {
   if (nodeId < 2 || nodeId > MESH_MAX_NODES) return false;
   uint8_t idx = nodeId - 1;
@@ -437,6 +480,14 @@ inline bool forgetHubNode(uint8_t nodeId) {
   snprintf(key, sizeof(key), "bms_%d", (int)idx);
   p.remove(key);
   p.end();
+  if (hubNodes != nullptr) {
+    hubNodes[idx].hasBoundMac = false;
+    memset(hubNodes[idx].boundMac, 0, 6);
+    hubNodes[idx].hasMac = false;
+    memset(hubNodes[idx].mac, 0, 6);
+    hubNodes[idx].staIp = 0;
+  }
+  saveHubNodeBindingsNvs();
   Serial.printf("[Hub] Node #%u forgotten (mask=0x%03X)\n", (unsigned)nodeId, (unsigned)hubKnownMask);
   return true;
 }
@@ -467,7 +518,87 @@ struct HubDevicePersist {
   uint8_t role;
   char    name[24];
 };
+
+struct HubNodeBindPersist {
+  uint8_t hasBoundMac;
+  uint8_t mac[6];
+};
 #pragma pack(pop)
+
+inline void saveHubNodeBindingsNvs() {
+  if (!hubNodes) return;
+  HubNodeBindPersist buf[MESH_MAX_NODES];
+  memset(buf, 0, sizeof(buf));
+  for (int i = 1; i < MESH_MAX_NODES; i++) {
+    if (hubNodes[i].hasBoundMac && isMacNonZero(hubNodes[i].boundMac)) {
+      buf[i].hasBoundMac = 1;
+      memcpy(buf[i].mac, hubNodes[i].boundMac, 6);
+    }
+  }
+  Preferences p;
+  p.begin("hub_devs", false);
+  p.putBytes("nodes", buf, sizeof(buf));
+  p.end();
+}
+
+inline bool isHubNodeMacAllowed(uint8_t nodeId, const uint8_t* srcMac) {
+  if (nodeId < 2 || nodeId > MESH_MAX_NODES || !hubNodes) return true;
+  const HubNodeState& st = hubNodes[nodeId - 1];
+  if (!st.hasBoundMac) return true;
+  return (srcMac != nullptr && memcmp(srcMac, st.boundMac, 6) == 0);
+}
+
+inline bool isMacBoundToAnyNode(const uint8_t mac[6], uint8_t* outNodeId = nullptr) {
+  if (!hubNodes || !mac) return false;
+  for (int i = 1; i < MESH_MAX_NODES; i++) {
+    if (hubNodes[i].hasBoundMac && memcmp(hubNodes[i].boundMac, mac, 6) == 0) {
+      if (outNodeId) *outNodeId = (uint8_t)(i + 1);
+      return true;
+    }
+  }
+  return false;
+}
+
+inline bool bindHubNodeMac(uint8_t nodeId, const uint8_t mac[6]) {
+  if (nodeId < 2 || nodeId > MESH_MAX_NODES || !hubNodes || !isMacNonZero(mac)) return false;
+  uint8_t idx = nodeId - 1;
+  HubNodeState& st = hubNodes[idx];
+  bool macChanged = (!st.hasBoundMac || memcmp(st.boundMac, mac, 6) != 0);
+  if (macChanged) {
+    // Clear stale telemetry from any previous device occupying this slot
+    st.hasData = false;
+    st.bmsConnected = false;
+    st.lastSeenMs = 0;
+    st.staIp = 0;
+    st.hasMac = false;
+    memset(st.mac, 0, 6);
+  }
+  memcpy(st.boundMac, mac, 6);
+  st.hasBoundMac = true;
+  markHubNodeKnown(nodeId);
+  saveHubNodeBindingsNvs();
+  char macStr[18];
+  formatMacAddress(mac, macStr, sizeof(macStr));
+  Serial.printf("[Hub] Node #%u bound to MAC %s\n", (unsigned)nodeId, macStr);
+  return true;
+}
+
+inline bool unbindHubNodeMac(uint8_t nodeId) {
+  if (nodeId < 2 || nodeId > MESH_MAX_NODES || !hubNodes) return false;
+  uint8_t idx = nodeId - 1;
+  HubNodeState& st = hubNodes[idx];
+  st.hasBoundMac = false;
+  memset(st.boundMac, 0, 6);
+  st.hasData = false;
+  st.bmsConnected = false;
+  st.lastSeenMs = 0;
+  st.staIp = 0;
+  st.hasMac = false;
+  memset(st.mac, 0, 6);
+  saveHubNodeBindingsNvs();
+  Serial.printf("[Hub] Node #%u unbound\n", (unsigned)nodeId);
+  return true;
+}
 
 inline HubDeviceEntry hubDevices[HUB_DEVICES_MAX];
 
@@ -575,6 +706,22 @@ inline void loadHubDevices() {
       strncpy(hubDevices[slot].name, buf[i].name, sizeof(hubDevices[slot].name) - 1);
       hubDevices[slot].name[sizeof(hubDevices[slot].name) - 1] = '\0';
       hubDevices[slot].lastSeenMs = 0; // offline until heard again
+    }
+  }
+  if (hubNodes != nullptr) {
+    size_t bindLen = p.getBytesLength("nodes");
+    if (bindLen == sizeof(HubNodeBindPersist) * MESH_MAX_NODES) {
+      HubNodeBindPersist binds[MESH_MAX_NODES];
+      p.getBytes("nodes", binds, sizeof(binds));
+      for (int i = 1; i < MESH_MAX_NODES; i++) {
+        if (binds[i].hasBoundMac && isMacNonZero(binds[i].mac)) {
+          hubNodes[i].hasBoundMac = true;
+          memcpy(hubNodes[i].boundMac, binds[i].mac, 6);
+        } else {
+          hubNodes[i].hasBoundMac = false;
+          memset(hubNodes[i].boundMac, 0, 6);
+        }
+      }
     }
   }
   p.end();
@@ -795,6 +942,11 @@ inline volatile bool pendingRemoteReboot = false;
 inline unsigned long pendingRemoteRebootAtMs = 0;
 inline uint8_t knownHubMac[6] = {0};
 inline bool hasKnownHubMac = false;
+inline uint8_t boundHubMac[6] = {0};
+inline bool hubBound = false;
+inline volatile bool pendingBindReady = false;
+inline uint8_t pendingBindAction = 0; // 1 = BIND, 0 = UNBIND
+inline uint8_t pendingBindHubMac[6] = {0};
 #endif
 
 inline bool isAnyOtaActive() {
@@ -932,12 +1084,71 @@ inline void loadMeshConfig() {
   nodeName = p.getString("node_name", "Battery-" + String(nodeId));
   hubChannel = p.getUChar("channel", MESH_DEFAULT_CH);
   if (hubChannel < 1 || hubChannel > 13) hubChannel = MESH_DEFAULT_CH;
+#if defined(FW_ROLE_NODE)
+  hubBound = (p.getUChar("hub_bound", 0) != 0);
+  memset(boundHubMac, 0, 6);
+  if (hubBound && p.getBytesLength("hub_mac") == 6) {
+    p.getBytes("hub_mac", boundHubMac, 6);
+    if (isMacNonZero(boundHubMac)) {
+      memcpy(knownHubMac, boundHubMac, 6);
+      hasKnownHubMac = true;
+    } else {
+      hubBound = false;
+      memset(boundHubMac, 0, 6);
+    }
+  } else {
+    hubBound = false;
+  }
+#endif
   p.end();
 
   selectedHubNode = 1;
+#if defined(FW_ROLE_NODE)
+  if (hubBound) {
+    char bMac[18];
+    formatMacAddress(boundHubMac, bMac, sizeof(bMac));
+    Serial.printf("[Mesh] Role=%d NodeID=%d Name=%s Channel=%d BoundHub=%s\n",
+                  deviceRole, nodeId, safeCStr(nodeName.c_str(), "Battery"), hubChannel, bMac);
+  } else {
+    Serial.printf("[Mesh] Role=%d NodeID=%d Name=%s Channel=%d BoundHub=NONE\n",
+                  deviceRole, nodeId, safeCStr(nodeName.c_str(), "Battery"), hubChannel);
+  }
+#else
   Serial.printf("[Mesh] Role=%d NodeID=%d Name=%s Channel=%d\n",
                 deviceRole, nodeId, safeCStr(nodeName.c_str(), "Battery"), hubChannel);
+#endif
 }
+
+#if defined(FW_ROLE_NODE)
+inline void saveNodeHubBinding(const uint8_t mac[6]) {
+  if (!isMacNonZero(mac)) return;
+  memcpy(boundHubMac, mac, 6);
+  hubBound = true;
+  memcpy(knownHubMac, mac, 6);
+  hasKnownHubMac = true;
+  Preferences p;
+  p.begin("mesh_cfg", false);
+  p.putBytes("hub_mac", boundHubMac, 6);
+  p.putUChar("hub_bound", 1);
+  p.end();
+  char macStr[18];
+  formatMacAddress(boundHubMac, macStr, sizeof(macStr));
+  Serial.printf("[Node] Bound to Hub MAC %s (saved to NVS)\n", macStr);
+}
+
+inline void clearNodeHubBinding() {
+  hubBound = false;
+  memset(boundHubMac, 0, 6);
+  hasKnownHubMac = false;
+  memset(knownHubMac, 0, 6);
+  Preferences p;
+  p.begin("mesh_cfg", false);
+  p.remove("hub_mac");
+  p.putUChar("hub_bound", 0);
+  p.end();
+  Serial.println("[Node] Hub MAC binding CLEARED (now open to bind)");
+}
+#endif
 
 inline bool saveMeshConfig(uint8_t id, const String& name, uint8_t channel) {
 #if defined(FW_ROLE_NODE)
@@ -1114,9 +1325,11 @@ inline void _onEspNowSend(const uint8_t* mac_addr, esp_now_send_status_t status)
 #if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR >= 5
 inline void _onEspNowRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
   const uint8_t* srcMac = (info != nullptr) ? info->src_addr : nullptr;
+  int8_t rxRssi = (info != nullptr && info->rx_ctrl != nullptr) ? (int8_t)info->rx_ctrl->rssi : 0;
 #else
 inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   const uint8_t* srcMac = mac;
+  int8_t rxRssi = 0;
 #endif
   if (len < (int)sizeof(MeshHeader) || len > 250) {
     diagEspnowRxInvalid++;
@@ -1136,7 +1349,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   uint8_t roleGuess = 0;
   if (hdr.ttl < MESH_MAX_TTL) {
     roleGuess = ROLE_REPEATER;
-  } else if (hdr.msgType == MSG_HEARTBEAT || hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM || hdr.msgType == MSG_OTA_REQUEST || hdr.msgType == MSG_NODE_REBOOT) {
+  } else if (hdr.msgType == MSG_HEARTBEAT || hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM || hdr.msgType == MSG_OTA_REQUEST || hdr.msgType == MSG_NODE_REBOOT || hdr.msgType == MSG_HUB_BIND) {
     roleGuess = ROLE_WIFI_HUB;
   } else if (hdr.msgType == MSG_BASIC_INFO || hdr.msgType == MSG_CELLS_1_16 || hdr.msgType == MSG_CELLS_17_24 || hdr.msgType == MSG_ACK_RESP) {
     roleGuess = ROLE_BMS_NODE;
@@ -1150,7 +1363,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   uint8_t activeCh = (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh >= 1 && espnowScanCurrentCh <= 13)
                        ? espnowScanCurrentCh
                        : hubChannel;
-  recordDiscoveredPeer(srcMac, hdr.nodeId, roleGuess, activeCh, hdr.ttl);
+  recordDiscoveredPeer(srcMac, hdr.nodeId, roleGuess, activeCh, hdr.ttl, rxRssi);
 
 #if defined(FW_ROLE_REPEATER)
   if (isPacketSeenAndRecord(hdr.nodeId, hdr.packetId)) {
@@ -1168,7 +1381,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       if (hip != 0) knownHubIp = hip;
     }
   }
-  if (hdr.ttl > 0 && hdr.msgType != MSG_OTA_REQUEST && hdr.msgType != MSG_NODE_REBOOT) {
+  if (hdr.ttl > 0 && hdr.msgType != MSG_OTA_REQUEST && hdr.msgType != MSG_NODE_REBOOT && hdr.msgType != MSG_HUB_BIND) {
     uint8_t nextIdx = (relayWriteIdx + 1) % RELAY_QUEUE_SIZE;
     if (nextIdx != relayReadIdx) {
       RelaySlot& slot = relayQueue[relayWriteIdx];
@@ -1184,8 +1397,68 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   }
   return;
 #elif defined(FW_ROLE_NODE)
+  auto isFromTrustedHub = [&]() -> bool {
+    if (!srcMac) return false;
+    if (hubBound) return memcmp(srcMac, boundHubMac, 6) == 0;
+    return (hasKnownHubMac && memcmp(srcMac, knownHubMac, 6) == 0);
+  };
+
+  if (hdr.msgType == MSG_HUB_BIND && payloadLen >= sizeof(MeshHubBindPayload)) {
+    if (hdr.ttl != MESH_MAX_TTL || srcMac == nullptr) return;
+    MeshHubBindPayload bp;
+    memcpy(&bp, payload, sizeof(bp));
+    uint8_t selfMac[6];
+    _getLocalStaMac(selfMac);
+    if (memcmp(bp.targetMac, selfMac, 6) != 0) return;
+    if (memcmp(bp.hubMac, srcMac, 6) != 0) return;
+
+    MeshAckPayload ack;
+    memset(&ack, 0, sizeof(ack));
+    ack.reqId = hdr.packetId;
+    ack.ackForMsgType = MSG_HUB_BIND;
+    ack.hasEeprom = 0;
+
+    if (hubBound && memcmp(srcMac, boundHubMac, 6) != 0) {
+      Serial.println("[Node] Ignored MSG_HUB_BIND from foreign Hub (already bound)");
+      ack.status = 2; // rejected: bound to another hub
+      sendMeshPacket(MSG_ACK_RESP, hdr.nodeId, MESH_MAX_TTL, &ack, 5);
+      return;
+    }
+
+    if (bp.action == 1) {
+      memcpy(knownHubMac, srcMac, 6);
+      hasKnownHubMac = true;
+      memcpy(pendingBindHubMac, srcMac, 6);
+      pendingBindAction = 1;
+      pendingBindReady = true;
+      ack.status = 0;
+    } else if (bp.action == 0) {
+      pendingBindAction = 0;
+      pendingBindReady = true;
+      ack.status = 0;
+    } else {
+      ack.status = 1;
+    }
+    sendMeshPacket(MSG_ACK_RESP, hdr.nodeId, MESH_MAX_TTL, &ack, 5);
+    return;
+  }
+
   if (hdr.msgType == MSG_HEARTBEAT && payloadLen >= 5) {
     if (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh != hubChannel) return;
+    if (hubBound) {
+      if (srcMac == nullptr || hdr.ttl != MESH_MAX_TTL || memcmp(srcMac, boundHubMac, 6) != 0) {
+        return; // Strictly ignore heartbeats from neighboring Hubs
+      }
+    } else if (srcMac && hdr.ttl == MESH_MAX_TTL) {
+      if (!hasKnownHubMac) {
+        memcpy(knownHubMac, srcMac, 6);
+        hasKnownHubMac = true;
+      } else if (memcmp(srcMac, knownHubMac, 6) != 0) {
+        return; // Do not overwrite knownHubMac from a neighboring Hub
+      }
+    } else {
+      return;
+    }
     MeshHeartbeatPayload hb;
     memset(&hb, 0, sizeof(hb));
     memcpy(&hb, payload, min(payloadLen, sizeof(hb)));
@@ -1194,10 +1467,6 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     if (payloadLen >= sizeof(MeshHeartbeatPayload)) {
       uint32_t hip = (uint32_t)IPAddress(hb.hubIp[0], hb.hubIp[1], hb.hubIp[2], hb.hubIp[3]);
       if (hip != 0) knownHubIp = hip;
-    }
-    if (srcMac && hdr.ttl == MESH_MAX_TTL) {
-      memcpy(knownHubMac, srcMac, 6);
-      hasKnownHubMac = true;
     }
     if (!wifiConnected && hb.wifiChannel >= 1 && hb.wifiChannel <= 13 && hb.wifiChannel != hubChannel) {
       hubChannel = hb.wifiChannel;
@@ -1209,9 +1478,9 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
                       (hdr.nodeId == nodeId || findSlotByVirtualNodeId(hdr.nodeId) >= 0);
   if (hdr.msgType == MSG_NODE_REBOOT && payloadLen >= sizeof(MeshNodeRebootPayload)) {
     if (!matchesOtaId) return;
-    if (!hasKnownHubMac || srcMac == nullptr || memcmp(srcMac, knownHubMac, 6) != 0 || hdr.ttl != MESH_MAX_TTL) {
-      Serial.printf("[Node] Ignored untrusted MSG_NODE_REBOOT (ttl=%d, hasKnownHubMac=%d)\n",
-                    hdr.ttl, hasKnownHubMac ? 1 : 0);
+    if (!isFromTrustedHub() || hdr.ttl != MESH_MAX_TTL) {
+      Serial.printf("[Node] Ignored untrusted MSG_NODE_REBOOT (ttl=%d, hubBound=%d, hasKnown=%d)\n",
+                    hdr.ttl, hubBound ? 1 : 0, hasKnownHubMac ? 1 : 0);
       return;
     }
     Serial.printf("[Node] Remote reboot requested for nid=%u; restarting in 250 ms\n",
@@ -1249,9 +1518,9 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       sendOtaReject(hdr.nodeId, 1, "relayed_ttl");
       return;
     }
-    if (!hasKnownHubMac || srcMac == nullptr || memcmp(srcMac, knownHubMac, 6) != 0) {
-      Serial.printf("[Node-OTA] Rejected: untrusted_hub_mac (hasKnownHubMac=%d)\n",
-                    hasKnownHubMac ? 1 : 0);
+    if (!isFromTrustedHub()) {
+      Serial.printf("[Node-OTA] Rejected: untrusted_hub_mac (hubBound=%d, hasKnown=%d)\n",
+                    hubBound ? 1 : 0, hasKnownHubMac ? 1 : 0);
       sendOtaReject(hdr.nodeId, 1, "untrusted_hub_mac");
       return;
     }
@@ -1284,6 +1553,9 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   }
   if ((hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM) &&
       findSlotByVirtualNodeId(hdr.nodeId) >= 0) {
+    if (hdr.ttl != MESH_MAX_TTL || !isFromTrustedHub()) {
+      return; // Reject commands from foreign/neighboring Hubs
+    }
     if (nodeOtaInProgress) return; // 3.2: Ignore commands during OTA
     lastHubHeartbeat = millis();
     diagNodeLastHubAckMs = lastHubHeartbeat;
@@ -1317,6 +1589,10 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     return;
   }
   if (hdr.nodeId < 2 || hdr.nodeId > MESH_MAX_NODES) return;
+  if (!isHubNodeMacAllowed(hdr.nodeId, srcMac)) {
+    // Neighboring system's node shares the same nodeId: drop telemetry, staIp, OTA_STATUS, and ACK
+    return;
+  }
   uint8_t idx = hdr.nodeId - 1;
 
   if (hdr.msgType == MSG_BASIC_INFO && payloadLen >= 68 && hubNodes) {
@@ -2300,6 +2576,42 @@ inline bool sendMeshNodeReboot(uint8_t targetNode, uint8_t reason = 1) {
   }
   return anyOk;
 }
+
+inline bool sendMeshHubBind(uint8_t targetNode, const uint8_t targetMac[6], bool bind, bool& outAcked, uint8_t& outAckStatus) {
+  outAcked = false;
+  outAckStatus = 255;
+  if (!meshInitialized || meshRadioScanLocked) return false;
+  if (targetNode < 2 || targetNode > MESH_MAX_NODES || !isMacNonZero(targetMac)) return false;
+
+  MeshHubBindPayload p;
+  memset(&p, 0, sizeof(p));
+  p.action = bind ? 1 : 0;
+  memcpy(p.targetMac, targetMac, 6);
+  _getLocalStaMac(p.hubMac);
+  p.token = (uint32_t)millis() ^ (uint32_t)random(1000, 999999);
+
+  bool anyTx = false;
+  for (int i = 0; i < 3; i++) {
+    uint16_t reqId = nextPacketId();
+    hubAckReceived = false;
+    hubAckWaitReqId = reqId;
+    hubAckWaitNodeId = targetNode;
+    if (sendMeshPacket(MSG_HUB_BIND, targetNode, MESH_MAX_TTL, &p, sizeof(p), reqId)) {
+      anyTx = true;
+    }
+    unsigned long waitStart = millis();
+    while (millis() - waitStart < 180UL) {
+      if (hubAckReceived && hubAckData.ackForMsgType == MSG_HUB_BIND) {
+        outAcked = true;
+        outAckStatus = hubAckData.status;
+        return true;
+      }
+      delay(5);
+      yield();
+    }
+  }
+  return anyTx;
+}
 #endif
 
 // ─── BOOT Button & Auto-Sleep Controller ──────────────────
@@ -2482,6 +2794,17 @@ inline void handleMesh() {
   sendDeviceInfoIfDue(now);
   return;
 #elif defined(FW_ROLE_NODE)
+  if (pendingBindReady) {
+    uint8_t act = pendingBindAction;
+    uint8_t macCopy[6];
+    memcpy(macCopy, pendingBindHubMac, 6);
+    pendingBindReady = false;
+    if (act == 1) {
+      saveNodeHubBinding(macCopy);
+    } else {
+      clearNodeHubBinding();
+    }
+  }
   if (pendingRemoteReboot && (long)(millis() - pendingRemoteRebootAtMs) >= 0) {
     Serial.println("[Node] Executing pending remote reboot...");
     ESP.restart();

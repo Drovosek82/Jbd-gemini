@@ -222,11 +222,22 @@ inline void handleApiEspnow() {
   doc["hubLinked"] = hbLinked;
   doc["hubLastSeenSec"] = (lastHubHeartbeat > 0) ? (unsigned long)((now - lastHubHeartbeat) / 1000UL) : 999999UL;
   doc["hubIp"] = (knownHubIp != 0) ? IPAddress(knownHubIp).toString() : "";
+#if defined(FW_ROLE_NODE)
+  doc["hubBound"] = hubBound;
+  if (hubBound) {
+    char bhMac[18];
+    formatMacAddress(boundHubMac, bhMac, sizeof(bhMac));
+    doc["boundHubMac"] = bhMac;
+  } else {
+    doc["boundHubMac"] = "";
+  }
+#endif
 #endif
   doc["onlineCount"] = onlineCnt;
   doc["totalHeard"] = (uint32_t)espnowHeardTotal;
 
   JsonArray peersArr = doc.createNestedArray("peers");
+  JsonArray availArr = doc.createNestedArray("availablePeers");
   JsonArray guideArr = doc.createNestedArray("guidance");
 
   uint8_t firstMacForNode[MESH_MAX_NODES + 1][6];
@@ -275,8 +286,33 @@ inline void handleApiEspnow() {
     jo["role"] = p.roleGuess;
     jo["roleName"] = roleLbl;
     jo["channel"] = p.channel;
+    jo["rssi"] = (int)p.lastRssi;
     jo["lastSeenSec"] = ageSec;
     jo["status"] = statusStr;
+#if defined(FW_ROLE_HUB)
+    uint8_t boundSlot = 0;
+    bool isBoundThisHub = isMacBoundToAnyNode(p.mac, &boundSlot);
+    bool slotBoundOther = false;
+    if (hubNodes && p.nodeId >= 2 && p.nodeId <= MESH_MAX_NODES) {
+      const HubNodeState& bst = hubNodes[p.nodeId - 1];
+      if (bst.hasBoundMac && memcmp(bst.boundMac, p.mac, 6) != 0) {
+        slotBoundOther = true;
+      }
+    }
+    jo["bound"] = isBoundThisHub;
+    if (isBoundThisHub) jo["boundNodeId"] = boundSlot;
+    jo["slotBound"] = slotBoundOther;
+    bool isAvail = (p.roleGuess == ROLE_BMS_NODE && !isBoundThisHub && ageSec <= 120);
+    jo["available"] = isAvail;
+    if (isAvail) {
+      JsonObject ao = availArr.createNestedObject();
+      ao["mac"] = macStr;
+      ao["nodeId"] = p.nodeId;
+      ao["rssi"] = (int)p.lastRssi;
+      ao["ageSec"] = ageSec;
+      ao["slotBound"] = slotBoundOther;
+    }
+#endif
 
     if (p.channel != hubChannel && ageSec <= 180) {
       char gBuf[192];
@@ -2661,6 +2697,15 @@ inline void initWebServer() {
   server.on("/api/nodes",       HTTP_OPTIONS, handleOptions);
   server.on("/api/nodes/forget", HTTP_POST,   handleApiNodesForget);
   server.on("/api/nodes/forget", HTTP_OPTIONS, handleOptions);
+#if defined(FW_ROLE_NODE)
+  server.on("/api/node/unbind", HTTP_POST, []() {
+    markWebActivity();
+    sendCorsHeaders();
+    clearNodeHubBinding();
+    server.send(200, "application/json", "{\"ok\":true,\"hubBound\":false}");
+  });
+  server.on("/api/node/unbind", HTTP_OPTIONS, handleOptions);
+#endif
   server.on("/api/devices",      HTTP_GET,     handleApiDevices);
   server.on("/api/devices",      HTTP_OPTIONS, handleOptions);
   server.on("/api/devices/forget", HTTP_POST,    handleApiDevicesForget);

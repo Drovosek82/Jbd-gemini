@@ -65,6 +65,40 @@ export interface MqttNodeOtaStatus {
   updatedAt: number;
 }
 
+export interface HubEntry {
+  hubId: string;
+  lastSeenMs: number;
+  online: boolean;
+  fw?: string;
+  ip?: string;
+  ch?: number;
+  uptimeSec?: number;
+  onlineCount?: number;
+}
+
+interface HubCachedData {
+  hubStatus: 'online' | 'offline' | 'unknown';
+  lastStatusRaw: string;
+  lastUpdateMs: number;
+  lastState: any;
+  lastStateUptimeSec: number | null;
+  lastStateRaw: string;
+  lastStateRxMs: number;
+  fwVersion: string;
+  hubImageKey: string;
+  otaState: string;
+  otaMessage: string;
+  otaPercent: number;
+  allowMosfet: boolean;
+  allowOta: boolean;
+  allowEeprom: boolean;
+  auditLog: MqttAuditEntry[];
+  lastResult: MqttCommandResult | null;
+  nodeOtaStatus: MqttNodeOtaStatus | null;
+  unifiedOtaStatus: UnifiedOtaStatus | null;
+  otaTrace: string[];
+}
+
 const LS_HOST = LS_KEYS.CLOUD_HOST;
 const LS_PORT = LS_KEYS.CLOUD_PORT;
 const LS_USER = LS_KEYS.CLOUD_USER;
@@ -74,6 +108,7 @@ const LS_AUTOCONNECT = LS_KEYS.CLOUD_AUTOCONNECT;
 const LS_CTRL_USER = LS_KEYS.CLOUD_CTRL_USER;
 const LS_CTRL_PASS = LS_KEYS.CLOUD_CTRL_PASS;
 const LS_CTRL_REMEMBER = LS_KEYS.CLOUD_CTRL_REMEMBER;
+const LS_SELECTED_HUB = LS_KEYS.CLOUD_SELECTED_HUB;
 
 const RECONNECT_DELAYS_SEC = [1, 2, 5, 10, 30] as const;
 
@@ -304,6 +339,11 @@ class MqttCloudService {
   public lastParseError: string = '';
   public subscribedFilter: string = '';
 
+  // Multi-Hub discovery registry & active selection
+  public hubs: Map<string, HubEntry> = new Map();
+  public selectedHubId: string = '';
+  private hubCaches: Map<string, HubCachedData> = new Map();
+
   public pendingHashPrefill: MqttHashPrefill | null = null;
   public hashPrefillNoticeActive: boolean = false;
 
@@ -356,6 +396,8 @@ class MqttCloudService {
       this.config.password = safeGetItem(LS_PASS) || '';
       const savedPrefix = safeGetItem(LS_PREFIX);
       this.config.prefix = savedPrefix && savedPrefix.trim() ? savedPrefix.trim() : DEFAULT_MQTT_PREFIX;
+      const savedHub = safeGetItem(LS_SELECTED_HUB);
+      this.selectedHubId = savedHub && savedHub.trim() ? savedHub.trim() : '';
     } catch {
       // ignore storage errors
     }
@@ -393,6 +435,7 @@ class MqttCloudService {
       this.dismissedUnifiedOtaSig = '';
       this.dismissedNodeOtaSig = '';
       this.dismissedHubOtaSig = '';
+      this.selectedHubId = '';
       this.notify();
     });
 
@@ -808,6 +851,10 @@ class MqttCloudService {
 
     if (!changed) return;
 
+    if (mergedPrefix !== prev.prefix) {
+      this.clearHubsRegistry();
+    }
+
     // Reset auth failure and backoff whenever user updates connection settings
     this.authFailed = false;
     this.backoffIdx = 0;
@@ -1098,17 +1145,25 @@ class MqttCloudService {
       this.clearReconnectTimers();
       this.connectionState = 'connected';
       this.lastError = null;
-      const filter = `${prefix}/#`;
-      this.subscribedFilter = filter;
-      client.subscribe(filter, { qos: 0 }, (err, granted) => {
+      const filters = [
+        `${prefix}/hubs/+/presence`,
+        `${prefix}/hubs/+/state`,
+        `${prefix}/hubs/+/ota/status`,
+        `${prefix}/hubs/+/ota/node`,
+        `${prefix}/hubs/+/ota`,
+        `${prefix}/hubs/+/audit`,
+        `${prefix}/hubs/+/result`,
+      ];
+      this.subscribedFilter = `${prefix}/hubs/+/#`;
+      client.subscribe(filters, { qos: 0 }, (err, granted) => {
         if (this.client !== client) return;
         if (err) {
           this.lastError = err.message;
         } else if (Array.isArray(granted) && granted.some((g) => g.qos === 128)) {
           this.lastError =
             langManager.lang === 'uk'
-              ? `Брокер заборонив підписку на ${filter} (перевірте ACL у EMQX).`
-              : `Broker denied subscribe permission for ${filter} (check EMQX ACL).`;
+              ? `Брокер заборонив підписку на ${this.subscribedFilter} (перевірте ACL у EMQX).`
+              : `Broker denied subscribe permission for ${this.subscribedFilter} (check EMQX ACL).`;
         }
         this.notify();
       });
@@ -1192,6 +1247,7 @@ class MqttCloudService {
     this.lastStateRxMs = 0;
     this.lastParseError = '';
     this.subscribedFilter = '';
+    this.clearHubsRegistry();
     esp32WifiService.hasHubSnapshot = false;
     esp32WifiService.devicesRegistry = {
       total: 0,
@@ -1204,6 +1260,232 @@ class MqttCloudService {
     };
     bleManager.handleSourceOffline();
     this.notify();
+  }
+
+  public getHubList(): HubEntry[] {
+    return Array.from(this.hubs.values()).sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return a.hubId.localeCompare(b.hubId);
+    });
+  }
+
+  public selectHub(hubId: string) {
+    const clean = (hubId || '').trim();
+    if (!clean || clean === this.selectedHubId) return;
+    if (this.selectedHubId) {
+      this.syncSelectedToCache(this.selectedHubId);
+    }
+    this.selectedHubId = clean;
+    safeSetItem(LS_SELECTED_HUB, clean);
+    this.applySelectedFromCache(clean);
+    this.notify();
+  }
+
+  private clearHubsRegistry() {
+    this.hubs.clear();
+    this.hubCaches.clear();
+    this.auditLog = [];
+    this.lastResult = null;
+    this.nodeOtaStatus = null;
+    this.unifiedOtaStatus = null;
+    this.otaTrace = [];
+    this.fwVersion = '';
+    this.hubImageKey = '';
+    this.otaState = 'idle';
+    this.otaMessage = '';
+    this.otaPercent = 0;
+    this.allowMosfet = false;
+    this.allowOta = false;
+    this.allowEeprom = false;
+  }
+
+  private getOrCreateHubCache(hubId: string): HubCachedData {
+    let c = this.hubCaches.get(hubId);
+    if (!c) {
+      c = {
+        hubStatus: 'unknown',
+        lastStatusRaw: '',
+        lastUpdateMs: 0,
+        lastState: null,
+        lastStateUptimeSec: null,
+        lastStateRaw: '',
+        lastStateRxMs: 0,
+        fwVersion: '',
+        hubImageKey: '',
+        otaState: 'idle',
+        otaMessage: '',
+        otaPercent: 0,
+        allowMosfet: false,
+        allowOta: false,
+        allowEeprom: false,
+        auditLog: [],
+        lastResult: null,
+        nodeOtaStatus: null,
+        unifiedOtaStatus: null,
+        otaTrace: [],
+      };
+      this.hubCaches.set(hubId, c);
+    }
+    return c;
+  }
+
+  private syncSelectedToCache(hubId: string) {
+    const c = this.getOrCreateHubCache(hubId);
+    c.hubStatus = this.hubStatus;
+    c.lastStatusRaw = this.lastStatusRaw;
+    c.lastUpdateMs = this.lastUpdateMs;
+    c.lastState = this.lastState;
+    c.lastStateUptimeSec = this.lastStateUptimeSec;
+    c.lastStateRaw = this.lastStateRaw;
+    c.lastStateRxMs = this.lastStateRxMs;
+    c.fwVersion = this.fwVersion;
+    c.hubImageKey = this.hubImageKey;
+    c.otaState = this.otaState;
+    c.otaMessage = this.otaMessage;
+    c.otaPercent = this.otaPercent;
+    c.allowMosfet = this.allowMosfet;
+    c.allowOta = this.allowOta;
+    c.allowEeprom = this.allowEeprom;
+    c.auditLog = this.auditLog;
+    c.lastResult = this.lastResult;
+    c.nodeOtaStatus = this.nodeOtaStatus;
+    c.unifiedOtaStatus = this.unifiedOtaStatus;
+    c.otaTrace = this.otaTrace;
+  }
+
+  private applyDevicesRegistryFromState(d: any, hubIsOnline: boolean) {
+    if (d.devices && typeof d.devices === 'object' && Array.isArray(d.devices.list)) {
+      const parseRole = (r: any): number => {
+        if (r === 'hub' || Number(r) === 3) return 3;
+        if (r === 'repeater' || Number(r) === 2) return 2;
+        return 1;
+      };
+      const list: NetworkDeviceInfo[] = d.devices.list.map((dev: any) => {
+        const role = parseRole(dev.role);
+        return {
+          mac: String(dev.mac || ''),
+          role,
+          name: String(dev.name || ''),
+          version: String(dev.ver || dev.fwVersion || dev.version || ''),
+          bmsSlots: Number(dev.batt ?? dev.bmsCount ?? dev.bmsSlots ?? 0),
+          ip: typeof dev.ip === 'string' ? dev.ip.trim() : '',
+          apSsid: typeof dev.apSsid === 'string' ? dev.apSsid.trim() : undefined,
+          lastSeenSec: typeof dev.lastSeenSec === 'number' ? dev.lastSeenSec : (dev.online ? 0 : 999999),
+          online: hubIsOnline ? Boolean(dev.online) : false,
+          self: role === 3,
+        };
+      });
+      const hubEntry = list.find((x) => x.role === 3 && x.ip);
+      const fallbackHubIp = typeof d.wifiInfo === 'string' ? d.wifiInfo.trim() : '';
+      esp32WifiService.devicesRegistry = {
+        total: typeof d.devices.total === 'number' ? Number(d.devices.total) : list.length,
+        online: hubIsOnline
+          ? (typeof d.devices.online === 'number'
+              ? Number(d.devices.online)
+              : list.filter((x) => x.online).length)
+          : 0,
+        counts: {
+          hub: list.filter((x) => x.role === 3).length,
+          node: list.filter((x) => x.role === 1).length,
+          repeater: list.filter((x) => x.role === 2).length,
+        },
+        list,
+        hubIp: hubEntry?.ip || fallbackHubIp,
+        fallback: false,
+        source: 'mqtt',
+        updatedAt: Date.now(),
+      };
+    } else {
+      esp32WifiService.devicesRegistry = esp32WifiService.buildFallbackDevicesRegistry('mqtt', hubIsOnline);
+    }
+  }
+
+  private applySelectedFromCache(hubId: string) {
+    const c = this.getOrCreateHubCache(hubId);
+    const entry = this.hubs.get(hubId);
+    this.hubStatus = c.hubStatus !== 'unknown' ? c.hubStatus : (entry ? (entry.online ? 'online' : 'offline') : 'unknown');
+    this.lastStatusRaw = c.lastStatusRaw;
+    this.lastUpdateMs = c.lastUpdateMs;
+    this.lastState = c.lastState;
+    this.lastStateUptimeSec = c.lastStateUptimeSec;
+    this.lastStateRaw = c.lastStateRaw;
+    this.lastStateRxMs = c.lastStateRxMs;
+    this.fwVersion = c.fwVersion || entry?.fw || '';
+    this.hubImageKey = c.hubImageKey;
+    this.otaState = c.otaState;
+    this.otaMessage = c.otaMessage;
+    this.otaPercent = c.otaPercent;
+    this.allowMosfet = c.allowMosfet;
+    this.allowOta = c.allowOta;
+    this.allowEeprom = c.allowEeprom;
+    this.auditLog = c.auditLog;
+    this.lastResult = c.lastResult;
+    this.nodeOtaStatus = c.nodeOtaStatus;
+    this.unifiedOtaStatus = c.unifiedOtaStatus;
+    this.otaTrace = c.otaTrace;
+
+    if (c.lastState) {
+      const d = c.lastState;
+      const hubIsOnline = this.hubStatus === 'online';
+      esp32WifiService.isDemoMode = false;
+      esp32WifiService.hubRole = Number(d.role || 3);
+      esp32WifiService.hubChannel = Number(d.channel || 6);
+      esp32WifiService.onlineCount = hubIsOnline ? Number(d.onlineCount || 0) : 0;
+      esp32WifiService.totalPower = Number(d.totalPower || 0);
+      esp32WifiService.totalCapacityAh = Number(d.totalCapacityAh || 0);
+      esp32WifiService.remainingCapacityAh = Number(d.remainingCapacityAh || 0);
+      if (typeof d.breakerTotalA === 'number') esp32WifiService.breakerTotalA = Number(d.breakerTotalA || 0);
+      if (typeof d.totalLoadState === 'number') esp32WifiService.totalLoadState = Number(d.totalLoadState || 0);
+      if (Array.isArray(d.idConflicts)) {
+        esp32WifiService.idConflicts = d.idConflicts
+          .filter((x: any) => x && typeof x.mac === 'string' && x.mac.trim())
+          .map((x: any) => ({
+            mac: String(x.mac).trim(),
+            ageSec: typeof x.ageSec === 'number' ? x.ageSec : undefined,
+          }));
+      } else {
+        esp32WifiService.idConflicts = [];
+      }
+      this.applyNodesFromState(d, hubIsOnline);
+      this.applyDevicesRegistryFromState(d, hubIsOnline);
+      esp32WifiService.notifyExternal();
+    } else {
+      esp32WifiService.hasHubSnapshot = false;
+      esp32WifiService.onlineCount = 0;
+      esp32WifiService.nodesList = [];
+      esp32WifiService.idConflicts = [];
+      esp32WifiService.devicesRegistry = {
+        total: 0,
+        online: 0,
+        counts: { hub: 0, node: 0, repeater: 0 },
+        list: [],
+        hubIp: entry?.ip || '',
+        source: 'fallback',
+        updatedAt: 0,
+      };
+      bleManager.handleSourceOffline();
+      esp32WifiService.notifyExternal();
+    }
+  }
+
+  private upsertHub(hubId: string, patch: Partial<HubEntry>) {
+    const prev = this.hubs.get(hubId);
+    const next: HubEntry = {
+      hubId,
+      lastSeenMs: patch.lastSeenMs ?? Date.now(),
+      online: patch.online ?? prev?.online ?? false,
+      fw: patch.fw ?? prev?.fw,
+      ip: patch.ip ?? prev?.ip,
+      ch: patch.ch ?? prev?.ch,
+      uptimeSec: patch.uptimeSec ?? prev?.uptimeSec,
+      onlineCount: patch.onlineCount ?? prev?.onlineCount,
+    };
+    this.hubs.set(hubId, next);
+  }
+
+  private getSelectedCmdTopic(prefix: string): string | null {
+    if (!this.selectedHubId) return null;
+    return `${prefix}/hubs/${this.selectedHubId}/cmd`;
   }
 
   private markAllNodesOffline() {
@@ -1305,30 +1587,129 @@ class MqttCloudService {
     this.rxCount += 1;
     this.lastRxTopic = topic;
 
-    if (topic === `${prefix}/status`) {
-      const norm = text.trim().toLowerCase();
-      this.lastStatusRaw = norm || text.trim();
-      if (norm === 'online') {
-        this.hubStatus = 'online';
-        this.lastUpdateMs = Date.now();
-        // If a retained state arrived just before status='online', apply node online flags now
-        if (this.lastState) {
-          this.applyNodesFromState(this.lastState, true);
-          esp32WifiService.notifyExternal();
+    const hubsBase = `${prefix}/hubs/`;
+    if (!topic.startsWith(hubsBase)) return;
+    const rest = topic.slice(hubsBase.length);
+    const slashIdx = rest.indexOf('/');
+    if (slashIdx <= 0) return;
+    const hubId = rest.slice(0, slashIdx);
+    const subTopic = rest.slice(slashIdx + 1);
+
+    const nowMs = Date.now();
+    this.upsertHub(hubId, { lastSeenMs: nowMs });
+    if (!this.selectedHubId) {
+      this.selectedHubId = hubId;
+      safeSetItem(LS_SELECTED_HUB, hubId);
+    }
+    const isSelected = hubId === this.selectedHubId;
+    const cache = this.getOrCreateHubCache(hubId);
+
+    if (subTopic === 'presence') {
+      const trimmed = text.trim();
+      let isOnline = false;
+      let statusRaw = trimmed.toLowerCase();
+      let parsed: any = null;
+      if (trimmed.startsWith('{')) {
+        try {
+          parsed = JSON.parse(trimmed);
+          statusRaw = String(parsed.status || '').trim().toLowerCase();
+        } catch {
+          parsed = null;
         }
-      } else {
-        this.hubStatus = 'offline';
-        this.markAllNodesOffline();
+      }
+      isOnline = statusRaw === 'online';
+      this.upsertHub(hubId, {
+        online: isOnline,
+        lastSeenMs: nowMs,
+        fw: typeof parsed?.fw === 'string' && parsed.fw ? parsed.fw : undefined,
+        ip: typeof parsed?.ip === 'string' ? parsed.ip : undefined,
+        ch: typeof parsed?.ch === 'number' ? parsed.ch : undefined,
+        uptimeSec: typeof parsed?.uptimeSec === 'number' ? parsed.uptimeSec : undefined,
+        onlineCount: typeof parsed?.onlineCount === 'number' ? parsed.onlineCount : undefined,
+      });
+      cache.hubStatus = isOnline ? 'online' : 'offline';
+      cache.lastStatusRaw = statusRaw || trimmed;
+      if (isOnline) {
+        cache.lastUpdateMs = nowMs;
+      }
+      if (typeof parsed?.fw === 'string' && parsed.fw) {
+        cache.fwVersion = parsed.fw;
+      }
+      if (isSelected) {
+        this.lastStatusRaw = cache.lastStatusRaw;
+        if (isOnline) {
+          this.hubStatus = 'online';
+          this.lastUpdateMs = nowMs;
+          if (typeof parsed?.fw === 'string' && parsed.fw) this.fwVersion = parsed.fw;
+          // If a retained state arrived just before presence='online', apply node online flags now
+          if (this.lastState) {
+            this.applyNodesFromState(this.lastState, true);
+            esp32WifiService.notifyExternal();
+          }
+        } else {
+          this.hubStatus = 'offline';
+          this.markAllNodesOffline();
+        }
       }
       this.notify();
       return;
     }
 
-    if (topic === `${prefix}/ota`) {
+    if (subTopic === 'ota/status' || subTopic === 'ota') {
       try {
         const d = JSON.parse(text);
-        if (typeof d.version === 'string') this.fwVersion = d.version;
-        if (typeof d.allowOta === 'boolean') this.allowOta = d.allowOta;
+        if (typeof d.version === 'string') {
+          cache.fwVersion = d.version;
+          if (isSelected) this.fwVersion = d.version;
+        }
+        if (typeof d.allowOta === 'boolean') {
+          cache.allowOta = d.allowOta;
+          if (isSelected) this.allowOta = d.allowOta;
+        }
+        if (!isSelected) {
+          const target: 'hub' | 'node' = d.target === 'node' ? 'node' : 'hub';
+          const nodeId = Number(d.nodeId || (target === 'hub' ? 1 : 0));
+          let phase = normalizeUnifiedOtaPhase(d.phase, d.state);
+          const errStr = typeof d.error === 'string' && d.error.trim()
+            ? d.error.trim()
+            : phase === 'error' && typeof d.message === 'string' && d.message.trim()
+            ? d.message.trim()
+            : undefined;
+          if (errStr) phase = 'error';
+          const rawTs = typeof d.ts === 'number' && d.ts > 1700000000 ? d.ts : 0;
+          const nextTrace = Array.isArray(d.trace)
+            ? d.trace.filter((x: unknown) => typeof x === 'string' && x.length > 0).map(String)
+            : undefined;
+          if (nextTrace && nextTrace.length > 0) cache.otaTrace = nextTrace;
+          if (phase === 'idle') {
+            cache.otaState = 'idle';
+            cache.otaMessage = '';
+            cache.otaPercent = 0;
+          } else if (!(isRetained && !rawTs)) {
+            if (typeof d.state === 'string') cache.otaState = d.state;
+            if (typeof d.message === 'string') cache.otaMessage = d.message;
+            if (typeof d.percent === 'number') cache.otaPercent = d.percent;
+            cache.unifiedOtaStatus = {
+              target,
+              nodeId,
+              phase,
+              progress: Math.max(0, Math.min(100, Number(d.progress ?? d.percent ?? 0))),
+              bytesDone: Number(d.bytesDone || 0),
+              bytesTotal: Number(d.bytesTotal || 0),
+              error: errStr,
+              message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : undefined,
+              trace: nextTrace ?? cache.unifiedOtaStatus?.trace,
+              version: typeof d.version === 'string' && d.version ? d.version : cache.unifiedOtaStatus?.version,
+              ts: rawTs > 0 ? rawTs : Math.floor(nowMs / 1000),
+              hasValidTs: rawTs > 0,
+              startedInSession: false,
+              updatedAt: nowMs,
+              source: 'mqtt',
+            };
+          }
+          this.notify();
+          return;
+        }
 
         const target: 'hub' | 'node' = d.target === 'node' ? 'node' : 'hub';
         const nodeId = Number(d.nodeId || (target === 'hub' ? 1 : 0));
@@ -1475,13 +1856,37 @@ class MqttCloudService {
       } catch {
         // ignore malformed json
       }
+      this.syncSelectedToCache(hubId);
       this.notify();
       return;
     }
 
-    if (topic === `${prefix}/ota/node`) {
+    if (subTopic === 'ota/node') {
       try {
         const d = JSON.parse(text);
+        if (!isSelected) {
+          const nextTrace = Array.isArray(d.trace)
+            ? d.trace.filter((x: unknown) => typeof x === 'string' && x.length > 0).map(String)
+            : undefined;
+          if (nextTrace && nextTrace.length > 0) cache.otaTrace = nextTrace;
+          const nodeNum = Number(d.node || 0);
+          const rawState = String(d.state || 'idle');
+          const nextErr = typeof d.error === 'string' && d.error.trim() ? d.error.trim() : undefined;
+          const verStr = typeof d.version === 'string' ? d.version : undefined;
+          cache.nodeOtaStatus = {
+            active: typeof d.active === 'boolean' ? d.active : undefined,
+            node: nodeNum,
+            state: rawState,
+            percent: Number(d.percent || 0),
+            version: verStr,
+            error: nextErr,
+            elapsedSec: typeof d.elapsedSec === 'number' ? d.elapsedSec : undefined,
+            trace: nextTrace,
+            updatedAt: nowMs,
+          };
+          this.notify();
+          return;
+        }
         const nodeNum = Number(d.node || 0);
         const rawState = String(d.state || 'idle');
         const nextErr = typeof d.error === 'string' && d.error.trim() ? d.error.trim() : undefined;
@@ -1602,28 +2007,41 @@ class MqttCloudService {
       } catch {
         // ignore malformed json
       }
+      this.syncSelectedToCache(hubId);
       this.notify();
       return;
     }
 
-    if (topic === `${prefix}/result`) {
+    if (subTopic === 'result') {
       try {
         const d = JSON.parse(text) as MqttCommandResult;
-        this.lastResult = d;
+        cache.lastResult = d;
         if (d.cmd === 'get_ota_trace' && Array.isArray(d.trace)) {
           const cleanTrace = d.trace.filter((x) => typeof x === 'string' && x.length > 0).map(String);
-          this.otaTrace = cleanTrace;
-          if (this.unifiedOtaStatus) {
-            this.unifiedOtaStatus = { ...this.unifiedOtaStatus, trace: cleanTrace };
+          cache.otaTrace = cleanTrace;
+          if (cache.unifiedOtaStatus) {
+            cache.unifiedOtaStatus = { ...cache.unifiedOtaStatus, trace: cleanTrace };
           }
-          if (this.nodeOtaStatus) {
-            this.nodeOtaStatus = { ...this.nodeOtaStatus, trace: cleanTrace };
+          if (cache.nodeOtaStatus) {
+            cache.nodeOtaStatus = { ...cache.nodeOtaStatus, trace: cleanTrace };
+          }
+          if (isSelected) {
+            this.otaTrace = cleanTrace;
+            if (this.unifiedOtaStatus) {
+              this.unifiedOtaStatus = { ...this.unifiedOtaStatus, trace: cleanTrace };
+            }
+            if (this.nodeOtaStatus) {
+              this.nodeOtaStatus = { ...this.nodeOtaStatus, trace: cleanTrace };
+            }
           }
         }
-        if (!d.ok && (d.cmd === 'ota' || d.cmd === 'ota_node')) {
-          const target: 'hub' | 'node' = d.cmd === 'ota_node' ? 'node' : 'hub';
-          const nid = d.cmd === 'ota_node' ? Number(d.node || 0) : 1;
-          this.setUnifiedOtaError(target, nid, d.error || 'ota_failed');
+        if (isSelected) {
+          this.lastResult = d;
+          if (!d.ok && (d.cmd === 'ota' || d.cmd === 'ota_node')) {
+            const target: 'hub' | 'node' = d.cmd === 'ota_node' ? 'node' : 'hub';
+            const nid = d.cmd === 'ota_node' ? Number(d.node || 0) : 1;
+            this.setUnifiedOtaError(target, nid, d.error || 'ota_failed');
+          }
         }
         const waiter = d.id ? this.pendingWaiters.get(d.id) : undefined;
         if (waiter) {
@@ -1633,15 +2051,20 @@ class MqttCloudService {
       } catch {
         // ignore malformed json
       }
+      if (isSelected) this.syncSelectedToCache(hubId);
       this.notify();
       return;
     }
 
-    if (topic === `${prefix}/audit`) {
+    if (subTopic === 'audit') {
       try {
         const arr = JSON.parse(text);
         if (Array.isArray(arr)) {
-          this.auditLog = arr.slice(-20);
+          const sliced = arr.slice(-20);
+          cache.auditLog = sliced;
+          if (isSelected) {
+            this.auditLog = sliced;
+          }
         }
       } catch {
         // ignore malformed json
@@ -1650,15 +2073,62 @@ class MqttCloudService {
       return;
     }
 
-    if (topic === `${prefix}/state`) {
+    if (subTopic === 'state') {
       try {
         const d = JSON.parse(text);
-        this.lastParseError = '';
-        this.lastStateRxMs = Date.now();
-
-        const nowSec = Math.floor(Date.now() / 1000);
+        const nowSec = Math.floor(nowMs / 1000);
         const pktTs = typeof d.ts === 'number' && d.ts > 1700000000 ? d.ts : null;
         const pktUptime = typeof d.uptimeSec === 'number' ? d.uptimeSec : null;
+        const isUptimeAdvancingCache =
+          pktUptime !== null &&
+          cache.lastStateUptimeSec !== null &&
+          pktUptime !== cache.lastStateUptimeSec;
+        const isPayloadChangedCache =
+          cache.lastStateRaw !== '' && text !== cache.lastStateRaw;
+        const isTsFreshCache = pktTs !== null && Math.abs(nowSec - pktTs) <= 60;
+        const isFreshCache =
+          !isRetained ||
+          isUptimeAdvancingCache ||
+          isPayloadChangedCache ||
+          (cache.hubStatus !== 'offline' && isTsFreshCache);
+
+        const hubIpFromList =
+          d.devices && Array.isArray(d.devices.list)
+            ? d.devices.list.find((dev: any) => (dev.role === 'hub' || Number(dev.role) === 3) && typeof dev.ip === 'string' && dev.ip.trim())?.ip?.trim()
+            : undefined;
+        const stateIp = hubIpFromList || (typeof d.wifiInfo === 'string' && d.wifiInfo.trim() ? d.wifiInfo.trim() : undefined);
+        this.upsertHub(hubId, {
+          lastSeenMs: nowMs,
+          online: isFreshCache ? true : undefined,
+          fw: typeof d.fwVersion === 'string' && d.fwVersion ? d.fwVersion : undefined,
+          ip: stateIp,
+          ch: typeof d.channel === 'number' ? d.channel : undefined,
+          uptimeSec: pktUptime ?? undefined,
+          onlineCount: typeof d.onlineCount === 'number' ? d.onlineCount : undefined,
+        });
+
+        cache.lastState = d;
+        cache.lastStateUptimeSec = pktUptime;
+        cache.lastStateRaw = text;
+        cache.lastStateRxMs = nowMs;
+        if (isFreshCache) {
+          cache.lastUpdateMs = nowMs;
+          cache.hubStatus = 'online';
+        }
+        if (typeof d.fwVersion === 'string') cache.fwVersion = d.fwVersion;
+        if (typeof d.imageKey === 'string') cache.hubImageKey = d.imageKey;
+        if (typeof d.allowMosfet === 'boolean') cache.allowMosfet = d.allowMosfet;
+        if (typeof d.allowOta === 'boolean') cache.allowOta = d.allowOta;
+        if (typeof d.allowEeprom === 'boolean') cache.allowEeprom = d.allowEeprom;
+
+        if (!isSelected) {
+          this.notify();
+          return;
+        }
+
+        this.lastParseError = '';
+        this.lastStateRxMs = nowMs;
+
         const isUptimeAdvancing =
           pktUptime !== null &&
           this.lastStateUptimeSec !== null &&
@@ -1763,52 +2233,10 @@ class MqttCloudService {
           this.checkRebootCompletionFromLiveState();
         }
 
-        if (d.devices && typeof d.devices === 'object' && Array.isArray(d.devices.list)) {
-          const parseRole = (r: any): number => {
-            if (r === 'hub' || Number(r) === 3) return 3;
-            if (r === 'repeater' || Number(r) === 2) return 2;
-            return 1;
-          };
-          const list: NetworkDeviceInfo[] = d.devices.list.map((dev: any) => {
-            const role = parseRole(dev.role);
-            return {
-              mac: String(dev.mac || ''),
-              role,
-              name: String(dev.name || ''),
-              version: String(dev.ver || dev.fwVersion || dev.version || ''),
-              bmsSlots: Number(dev.batt ?? dev.bmsCount ?? dev.bmsSlots ?? 0),
-              ip: typeof dev.ip === 'string' ? dev.ip.trim() : '',
-              apSsid: typeof dev.apSsid === 'string' ? dev.apSsid.trim() : undefined,
-              lastSeenSec: typeof dev.lastSeenSec === 'number' ? dev.lastSeenSec : (dev.online ? 0 : 999999),
-              online: hubIsOnline ? Boolean(dev.online) : false,
-              self: role === 3,
-            };
-          });
-          const hubEntry = list.find((x) => x.role === 3 && x.ip);
-          const fallbackHubIp = typeof d.wifiInfo === 'string' ? d.wifiInfo.trim() : '';
-          esp32WifiService.devicesRegistry = {
-            total: typeof d.devices.total === 'number' ? Number(d.devices.total) : list.length,
-            online: hubIsOnline
-              ? (typeof d.devices.online === 'number'
-                  ? Number(d.devices.online)
-                  : list.filter((x) => x.online).length)
-              : 0,
-            counts: {
-              hub: list.filter((x) => x.role === 3).length,
-              node: list.filter((x) => x.role === 1).length,
-              repeater: list.filter((x) => x.role === 2).length,
-            },
-            list,
-            hubIp: hubEntry?.ip || fallbackHubIp,
-            fallback: false,
-            source: 'mqtt',
-            updatedAt: Date.now(),
-          };
-        } else {
-          esp32WifiService.devicesRegistry = esp32WifiService.buildFallbackDevicesRegistry('mqtt', hubIsOnline);
-        }
+        this.applyDevicesRegistryFromState(d, hubIsOnline);
 
         esp32WifiService.notifyExternal();
+        this.syncSelectedToCache(hubId);
       } catch (err: any) {
         this.lastParseError = err?.message || 'Invalid JSON in /state';
       }
@@ -2206,12 +2634,26 @@ class MqttCloudService {
       });
 
       const prefix = sanitizeMqttPrefix(this.config.prefix);
+      const cmdTopic = this.getSelectedCmdTopic(prefix);
+      if (!cmdTopic) {
+        clearTimeout(timer);
+        this.pendingWaiters.delete(id);
+        resolve({
+          id,
+          cmd: cmdLabel,
+          node: Number(payload.node || 0),
+          ok: false,
+          verified: false,
+          error: 'no_hub_selected',
+        });
+        return;
+      }
       const body = JSON.stringify({
         ...payload,
         id,
         ts: Math.floor(Date.now() / 1000),
       });
-      publisher.publish(`${prefix}/cmd`, body, { qos: 1 }, (err) => {
+      publisher.publish(cmdTopic, body, { qos: 1 }, (err) => {
         if (err) {
           clearTimeout(timer);
           this.pendingWaiters.delete(id);
@@ -2281,9 +2723,10 @@ class MqttCloudService {
     const pub = this.ctrlClient?.connected ? this.ctrlClient : (this.client?.connected ? this.client : null);
     if (!pub || !this.allowMosfet) return false;
     if (node < 1 || node > 10 || mask < 0 || mask > 3) return false;
-    const prefix = sanitizeMqttPrefix(this.config.prefix);
+    const cmdTopic = this.getSelectedCmdTopic(sanitizeMqttPrefix(this.config.prefix));
+    if (!cmdTopic) return false;
     pub.publish(
-      `${prefix}/cmd`,
+      cmdTopic,
       JSON.stringify({ id: this.nextCmdId('mos'), ts: Math.floor(Date.now() / 1000), node, mosfet: { mask } })
     );
     return true;
@@ -2292,9 +2735,10 @@ class MqttCloudService {
   public publishOtaUpdate(): boolean {
     const pub = this.ctrlClient?.connected ? this.ctrlClient : null;
     if (!pub || !this.allowOta) return false;
-    const prefix = sanitizeMqttPrefix(this.config.prefix);
+    const cmdTopic = this.getSelectedCmdTopic(sanitizeMqttPrefix(this.config.prefix));
+    if (!cmdTopic) return false;
     pub.publish(
-      `${prefix}/cmd`,
+      cmdTopic,
       JSON.stringify({ id: this.nextCmdId('ota'), ts: Math.floor(Date.now() / 1000), ota: 'update' })
     );
     return true;
@@ -2364,12 +2808,12 @@ class MqttCloudService {
 
       client.on('connect', () => {
         brokerConnected = true;
-        client.subscribe(`${prefix}/status`, { qos: 0 }, (err) => {
+        client.subscribe(`${prefix}/hubs/+/presence`, { qos: 0 }, (err) => {
           if (err) {
             finish({ ok: false, status: 'error', error: err.message }, client);
             return;
           }
-          // Wait briefly for a retained hub status message; if none exists yet
+          // Wait briefly for a retained hub presence message; if none exists yet
           // (e.g. pre-flash test on a new EMQX cluster), treat broker WSS as reachable.
           if (statusWaitTimer) clearTimeout(statusWaitTimer);
           statusWaitTimer = setTimeout(() => {
@@ -2379,9 +2823,17 @@ class MqttCloudService {
       });
 
       client.on('message', (topic, payload) => {
-        if (topic === `${prefix}/status`) {
-          const val = new TextDecoder('utf-8').decode(payload).trim().toLowerCase();
-          finish({ ok: val === 'online', status: val }, client);
+        if (topic.startsWith(`${prefix}/hubs/`) && topic.endsWith('/presence')) {
+          const raw = new TextDecoder('utf-8').decode(payload).trim();
+          let val = raw.toLowerCase();
+          if (raw.startsWith('{')) {
+            try {
+              val = String(JSON.parse(raw).status || '').trim().toLowerCase();
+            } catch {
+              // ignore malformed json
+            }
+          }
+          finish({ ok: val === 'online', status: val || 'offline' }, client);
         }
       });
 

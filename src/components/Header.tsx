@@ -63,6 +63,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
   const unreadCritWarn = bleManager.getUnreadLiveAlertCount();
   const fwUpdateCount = firmwareUpdates.getUpdateCount();
   const cloudStatus = mqttCloudService.getStatusSummary(uk);
+  const discoveredHubs = mqttCloudService.getHubList();
+  const selectedHubId = mqttCloudService.selectedHubId;
+  const selectedHub = discoveredHubs.find((h) => h.hubId === selectedHubId) || null;
 
   // 5 primary navigation items matching mobile bottom bar
   const navItems = [
@@ -162,6 +165,49 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
                 <ShieldCheck className="w-4 h-4" aria-hidden="true" />
                 <span>{uk ? 'Норма' : 'OK'}</span>
               </span>
+            )}
+
+            {discoveredHubs.length > 0 && (
+              <div
+                className={`min-h-[36px] px-2 rounded-xl border inline-flex items-center gap-1.5 max-w-[200px] sm:max-w-[260px] ${
+                  isDark
+                    ? 'bg-slate-800/70 border-slate-700 text-slate-200'
+                    : 'bg-slate-100 border-slate-200 text-slate-700'
+                }`}
+                title={
+                  selectedHub
+                    ? `${selectedHub.hubId} — ${selectedHub.online ? (uk ? 'онлайн' : 'online') : (uk ? 'офлайн' : 'offline')}${selectedHub.ip ? ` (${selectedHub.ip})` : ''}`
+                    : uk
+                    ? 'Вибір хаба'
+                    : 'Select Hub'
+                }
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    selectedHub?.online ? 'bg-emerald-500' : 'bg-slate-400'
+                  }`}
+                />
+                <select
+                  aria-label={uk ? 'Вибір хаба' : 'Select Hub'}
+                  value={selectedHubId}
+                  onChange={(e) => mqttCloudService.selectHub(e.target.value)}
+                  className="bg-transparent text-[11px] font-semibold outline-none cursor-pointer truncate max-w-[165px] sm:max-w-[225px]"
+                  style={{ color: 'inherit' }}
+                >
+                  {!discoveredHubs.some((h) => h.hubId === selectedHubId) && selectedHubId && (
+                    <option value={selectedHubId} className="text-slate-900">
+                      ○ {selectedHubId}
+                    </option>
+                  )}
+                  {discoveredHubs.map((h) => (
+                    <option key={h.hubId} value={h.hubId} className="text-slate-900">
+                      {h.online ? '●' : '○'} {h.hubId}
+                      {h.ip ? ` (${h.ip})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
 
             {cloudStatus.kind !== 'incomplete' && cloudStatus.kind !== 'idle' && (

@@ -229,8 +229,48 @@ inline unsigned long lastMqttReconnectAttempt = 0;
 inline unsigned long lastMqttPublishMs = 0;
 inline unsigned long lastMqttHeartbeatMs = 0;
 
+// Hardware Hub identity derived strictly from the last 3 bytes of the factory eFuse MAC
+// (never WiFi.macAddress() and never any NVS / cfg_bak value).
+inline String getHardwareHubSuffix() {
+  uint64_t efuse = ESP.getEfuseMac();
+  const uint8_t* b = (const uint8_t*)&efuse;
+  char buf[7];
+  snprintf(buf, sizeof(buf), "%02x%02x%02x", b[3], b[4], b[5]);
+  return String(buf);
+}
+
+inline String getHardwareHubId() {
+  return String("jbd-hub-") + getHardwareHubSuffix();
+}
+
 inline String mqttTopic(const char* suffix) {
-  return mqttPrefix + "/" + suffix;
+  return mqttPrefix + "/hubs/" + getHardwareHubId() + "/" + suffix;
+}
+
+inline bool mqttPublishPresence(bool online) {
+  if (!mqttClient.connected()) return false;
+  uint16_t onlineCnt = 0;
+  if (hubNodes != nullptr) {
+    for (int i = 0; i < MESH_MAX_NODES; i++) {
+      if (isHubNodeOnline(i)) onlineCnt++;
+    }
+  }
+  String hubId = getHardwareHubId();
+  String ipStr = wifiConnected ? localIP.toString() : String("");
+  char buf[256];
+  snprintf(
+    buf,
+    sizeof(buf),
+    "{\"status\":\"%s\",\"hubId\":\"%s\",\"fw\":\"%s\",\"ip\":\"%s\",\"ch\":%d,\"uptimeSec\":%lu,\"onlineCount\":%u}",
+    online ? "online" : "offline",
+    hubId.c_str(),
+    FW_VERSION,
+    ipStr.c_str(),
+    (int)hubChannel,
+    (unsigned long)(millis() / 1000UL),
+    (unsigned int)onlineCnt
+  );
+  return mqttClient.publish(mqttTopic("presence").c_str(), buf, true);
 }
 
 inline void otaTraceAttachJson(JsonDocument& doc, size_t maxTotalBytes = 1536) {
@@ -282,6 +322,7 @@ inline void mqttPublishUnifiedOtaStatus(bool force) {
   bool includeTrace = (otaStatusTarget == "node" && (otaStatusPhase == "error" || otaStatusPhase == "done"));
   PSRAM_JSON_DOC(doc, 2560);
   // Unified OTA fields
+  doc["hubId"] = getHardwareHubId();
   doc["target"] = otaStatusTarget;
   doc["nodeId"] = otaStatusNodeId;
   doc["phase"] = otaStatusPhase;
@@ -309,7 +350,7 @@ inline void mqttPublishUnifiedOtaStatus(bool force) {
 
   String out;
   serializeJson(doc, out);
-  mqttClient.publish(mqttTopic("ota").c_str(), out.c_str(), true);
+  mqttClient.publish(mqttTopic("ota/status").c_str(), out.c_str(), true);
 }
 
 inline void mqttPublishOtaStatus(const char* state, const String& msg) {
@@ -347,6 +388,7 @@ inline void mqttPublishState() {
   if (!mqttClient.connected()) return;
 
   PSRAM_JSON_DOC(doc, 16384);
+  doc["hubId"] = getHardwareHubId();
   doc["role"] = deviceRole;
   doc["channel"] = hubChannel;
   doc["fwVersion"] = FW_VERSION;
@@ -419,6 +461,17 @@ inline void mqttPublishState() {
       o["version"] = String(st.fwVersion);
       o["chip"] = String(st.chipCode);
       o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
+      o["bound"] = st.hasBoundMac;
+      if (st.hasBoundMac) {
+        char bMac[18];
+        formatMacAddress(st.boundMac, bMac, sizeof(bMac));
+        o["boundMac"] = String(bMac);
+        o["mac"] = String(bMac);
+      } else if (st.hasMac) {
+        char sMac[18];
+        formatMacAddress(st.mac, sMac, sizeof(sMac));
+        o["mac"] = String(sMac);
+      }
       JsonArray tArr = o.createNestedArray("temperatures");
       for (uint8_t t = 0; t < st.tempSensorCount && t < 6; t++) {
         tArr.add(st.temperatures[t]);
@@ -482,6 +535,31 @@ inline void mqttPublishState() {
       o["online"] = onl;
     }
     (void)devNow;
+  }
+
+  {
+    JsonArray ap = doc.createNestedArray("availablePeers");
+    unsigned long pNow = millis();
+    uint8_t added = 0;
+    uint8_t selfMac[6];
+    _getLocalStaMac(selfMac);
+    for (int i = 0; i < MESH_DISCOVERY_MAX && added < 8; i++) {
+      const MeshDiscoveredPeer& dp = discoveredPeers[i];
+      if (!dp.used) continue;
+      if (dp.roleGuess != ROLE_BMS_NODE) continue;
+      unsigned long ageSec = (pNow - dp.lastSeenMs) / 1000UL;
+      if (ageSec > 120) continue;
+      if (memcmp(dp.mac, selfMac, 6) == 0) continue;
+      if (isMacBoundToAnyNode(dp.mac)) continue;
+      char mStr[18];
+      formatMacAddress(dp.mac, mStr, sizeof(mStr));
+      JsonObject po = ap.createNestedObject();
+      po["mac"] = String(mStr);
+      po["nodeId"] = dp.nodeId;
+      po["rssi"] = (int)dp.lastRssi;
+      po["ageSec"] = ageSec;
+      added++;
+    }
   }
 
   doc["heapMin"] = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -829,6 +907,7 @@ inline void mqttPublishNodeOtaStatus(
   if (!mqttClient.connected()) return;
 
   PSRAM_JSON_DOC(doc, 2560);
+  doc["hubId"] = getHardwareHubId();
   doc["active"] = hubNodeOtaActive;
   doc["node"] = node;
   doc["state"] = hubNodeOtaStateStr;
@@ -1619,6 +1698,82 @@ inline void processPendingMqttCommand() {
     return;
   }
 
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "bind_node") {
+    if (!checkControlEnvelope("bind_node", n)) return;
+    rememberMqttCmdId(cmdId);
+    if (n < 2 || n > MESH_MAX_NODES) {
+      mqttPublishCmdResult(cmdId, "bind_node", n, false, false, "invalid_node");
+      return;
+    }
+    String macRaw = doc.containsKey("mac") ? doc["mac"].as<String>() : "";
+    macRaw.trim();
+    uint8_t targetMac[6];
+    if (!parseMacAddress(macRaw.c_str(), targetMac)) {
+      mqttPublishCmdResult(cmdId, "bind_node", n, false, false, "invalid_mac");
+      return;
+    }
+    uint8_t prevBoundMac[6] = {0};
+    bool hadPrevBound = (hubNodes && hubNodes[n - 1].hasBoundMac);
+    if (hadPrevBound) memcpy(prevBoundMac, hubNodes[n - 1].boundMac, 6);
+
+    // Save whitelist before sending so ACK from targetMac passes the filter
+    bindHubNodeMac((uint8_t)n, targetMac);
+
+    MeshHeartbeatPayload hb;
+    memset(&hb, 0, sizeof(hb));
+    hb.wifiChannel = hubChannel;
+    hb.hubTimestamp = (uint32_t)(millis() / 1000UL);
+    if (wifiConnected) {
+      hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
+    }
+    sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+    delay(40);
+
+    bool acked = false;
+    uint8_t ackStatus = 255;
+    bool txOk = sendMeshHubBind((uint8_t)n, targetMac, true, acked, ackStatus);
+    if (acked && ackStatus == 2) {
+      // Node is already bound to a neighboring Hub: roll back local slot
+      if (hadPrevBound) {
+        bindHubNodeMac((uint8_t)n, prevBoundMac);
+      } else {
+        unbindHubNodeMac((uint8_t)n);
+      }
+      mqttPublishCmdResult(cmdId, "bind_node", n, false, true, "node_bound_to_other_hub");
+      mqttPublishState();
+      return;
+    }
+    bool verified = acked && (ackStatus == 0);
+    mqttPublishCmdResult(cmdId, "bind_node", n, txOk, verified,
+                         verified ? "bound" : (txOk ? "bound_local_unacked" : "espnow_tx_failed"));
+    mqttPublishState();
+    return;
+  }
+
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "unbind_node") {
+    if (!checkControlEnvelope("unbind_node", n)) return;
+    rememberMqttCmdId(cmdId);
+    if (n < 2 || n > MESH_MAX_NODES) {
+      mqttPublishCmdResult(cmdId, "unbind_node", n, false, false, "invalid_node");
+      return;
+    }
+    bool hadBound = (hubNodes && hubNodes[n - 1].hasBoundMac);
+    uint8_t oldMac[6] = {0};
+    if (hadBound) memcpy(oldMac, hubNodes[n - 1].boundMac, 6);
+
+    bool acked = false;
+    uint8_t ackStatus = 255;
+    if (hadBound) {
+      sendMeshHubBind((uint8_t)n, oldMac, false, acked, ackStatus);
+    }
+    unbindHubNodeMac((uint8_t)n);
+    bool verified = acked && (ackStatus == 0);
+    mqttPublishCmdResult(cmdId, "unbind_node", n, true, verified,
+                         verified ? "unbound" : (hadBound ? "unbound_local_unacked" : "not_bound"));
+    mqttPublishState();
+    return;
+  }
+
   bool isMosfet = doc.containsKey("mosfet") || (doc.containsKey("node") && doc.containsKey("mask"));
   if (isMosfet) {
     if (!checkControlEnvelope("mosfet", n)) return;
@@ -1805,8 +1960,9 @@ inline void mqttReconnectNonBlocking() {
     mqttClientConfigured = true;
   }
 
-  String clientId = "jbd-hub-" + String((uint32_t)(ESP.getEfuseMac() & 0xFFFFFF), HEX);
-  String willTopic = mqttTopic("status");
+  String clientId = getHardwareHubId();
+  String willTopic = mqttTopic("presence");
+  String willPayload = "{\"status\":\"offline\",\"hubId\":\"" + clientId + "\"}";
   Serial.printf("[MQTT] Connecting to %s:%d as %s...\n", mqttHost.c_str(), mqttPort > 0 ? mqttPort : 8883, clientId.c_str());
 
   bool ok = mqttClient.connect(
@@ -1816,7 +1972,7 @@ inline void mqttReconnectNonBlocking() {
     willTopic.c_str(),
     1,
     true,
-    "offline"
+    willPayload.c_str()
   );
 
   static bool mqttEverConnected = false;
@@ -1833,7 +1989,7 @@ inline void mqttReconnectNonBlocking() {
     }
     diagLogEvent(DIAG_EVT_MQTT, DIAG_LVL_INFO, "MQTT connected");
     Serial.println("[MQTT] Connected (TLS verified)");
-    if (mqttClient.publish(willTopic.c_str(), "online", true)) diagMqttPubOk++; else diagMqttPubFail++;
+    if (mqttPublishPresence(true)) diagMqttPubOk++; else diagMqttPubFail++;
     mqttClient.subscribe(mqttTopic("cmd").c_str());
     mqttPublishOtaStatus(mqttOtaState.c_str(), mqttOtaMessage.length() > 0 ? mqttOtaMessage : "Ready");
     mqttPublishState();
@@ -1887,7 +2043,7 @@ inline void mqttReconnectNonBlocking() {
 inline void resetMqttConnection() {
   bool wasConn = mqttConnected || mqttClient.connected();
   if (mqttClient.connected()) {
-    mqttClient.publish(mqttTopic("status").c_str(), "offline", true);
+    mqttPublishPresence(false);
     mqttClient.disconnect();
   }
   mqttConnected = false;
@@ -1963,11 +2119,11 @@ inline void handleMqttCloud() {
 
   if (now - lastMqttHeartbeatMs >= 10000UL) {
     lastMqttHeartbeatMs = now;
-    if (mqttClient.publish(mqttTopic("status").c_str(), "online", true)) {
+    if (mqttPublishPresence(true)) {
       diagMqttPubOk++;
     } else {
       diagMqttPubFail++;
-      Serial.println("[MQTT] Heartbeat publish failed (/status)");
+      Serial.println("[MQTT] Heartbeat publish failed (/presence)");
     }
   }
   if (now - lastMqttPublishMs >= 5000UL) {
