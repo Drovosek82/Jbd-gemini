@@ -736,8 +736,8 @@ class Esp32WifiService {
       return {
         ok: false,
         error: uk
-          ? 'Видалення доступне при прямому Wi-Fi підключенні до хаба'
-          : 'Forget is available when connected directly to the Hub via Wi-Fi',
+          ? 'Видалення доступне при підключенні до хаба через Wi-Fi або Хмару (MQTT)'
+          : 'Forget is available when connected to the Hub via Wi-Fi or Cloud (MQTT)',
       };
     }
     try {
@@ -766,6 +766,30 @@ class Esp32WifiService {
     } catch {
       return { ok: false, error: uk ? 'Хаб не відповідає' : 'Hub not responding' };
     }
+  }
+
+  public clearLocalNodeSlot(nodeId: number): void {
+    const nid = Math.trunc(nodeId);
+    if (nid < 2 || nid > 10) return;
+    const idx = nid - 1;
+    if (this.nodesList[idx]) {
+      this.nodesList[idx] = {
+        ...this.nodesList[idx],
+        known: false,
+        bound: false,
+        boundMac: '',
+        mac: '',
+        online: false,
+        lastSeenSec: 999999,
+        bmsName: '',
+      };
+    }
+    this.knownCount = this.nodesList.filter(isNodeKnown).length;
+    if (this.selectedNodeId === nid) {
+      const nextKnown = this.nodesList.find(isNodeKnown);
+      this.selectedNodeId = nextKnown ? nextKnown.id : 1;
+    }
+    this.notify();
   }
 
   public async bindNode(

@@ -433,7 +433,9 @@ inline void handleApiNodes() {
     for (int i = 0; i < MESH_MAX_NODES; i++) {
       HubNodeState& st = hubNodes[i];
       st.name[sizeof(st.name) - 1] = '\0';
-      bool online = isHubNodeOnline(i);
+      bool isBoundOrLocal = (i == 0) || st.hasBoundMac;
+      bool online = isBoundOrLocal && isHubNodeOnline(i);
+      bool known = (i == 0) ? isHubNodeKnown(i) : (isHubNodeKnown(i) && st.hasBoundMac);
       float pwr = st.totalVoltage * st.current;
       if (online) {
         onlineCnt++;
@@ -447,7 +449,7 @@ inline void handleApiNodes() {
       JsonObject o = arr.createNestedObject();
       o["id"] = i + 1;
       if (i == 0) o["local"] = true;
-      o["known"] = isHubNodeKnown(i);
+      o["known"] = known;
       o["name"] = sanitizeJsonString(String(st.name));
       o["bmsName"] = sanitizeJsonString(String(st.bmsName));
       o["online"] = online;

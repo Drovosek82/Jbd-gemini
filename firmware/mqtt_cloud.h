@@ -414,10 +414,14 @@ inline void mqttPublishState() {
 
   if (hubNodes != nullptr) {
     unsigned long now = millis();
+    int knownCnt = 0;
     for (int i = 0; i < MESH_MAX_NODES; i++) {
       HubNodeState& st = hubNodes[i];
       st.name[sizeof(st.name) - 1] = '\0';
-      bool online = isHubNodeOnline(i);
+      bool isBoundOrLocal = (i == 0) || st.hasBoundMac;
+      bool online = isBoundOrLocal && isHubNodeOnline(i);
+      bool known = (i == 0) ? isHubNodeKnown(i) : (isHubNodeKnown(i) && st.hasBoundMac);
+      if (known) knownCnt++;
       float pwr = st.totalVoltage * st.current;
       if (online) {
         onlineCnt++;
@@ -430,7 +434,7 @@ inline void mqttPublishState() {
       JsonObject o = arr.createNestedObject();
       o["id"] = i + 1;
       if (i == 0) o["local"] = true;
-      o["known"] = isHubNodeKnown(i);
+      o["known"] = known;
       o["name"] = String(st.name);
       o["bmsName"] = String(st.bmsName);
       o["online"] = online;
@@ -476,7 +480,7 @@ inline void mqttPublishState() {
   doc["totalCapacityAh"] = totalCap;
   doc["remainingCapacityAh"] = remCap;
   doc["onlineCount"] = onlineCnt;
-  doc["knownCount"] = getHubKnownCount();
+  doc["knownCount"] = (hubNodes != nullptr) ? knownCnt : getHubKnownCount();
   doc["breakerTotalA"] = hubBreakerTotalA;
   doc["totalLoadState"] = hubTotalLoadState;
 
@@ -1924,6 +1928,31 @@ inline void processPendingMqttCommand() {
     bool verified = acked && (ackStatus == 0);
     mqttPublishCmdResult(cmdId, "unbind_node", n, true, verified,
                          verified ? "unbound" : (hadBound ? "unbound_local_unacked" : "not_bound"));
+    mqttPublishState();
+    return;
+  }
+
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "forget_node") {
+    if (!checkControlEnvelope("forget_node", n)) return;
+    rememberMqttCmdId(cmdId);
+    if (n < 2 || n > MESH_MAX_NODES) {
+      mqttPublishCmdResult(cmdId, "forget_node", n, false, false, "invalid_node");
+      return;
+    }
+    bool hadBound = (hubNodes && hubNodes[n - 1].hasBoundMac);
+    uint8_t oldMac[6] = {0};
+    if (hadBound) memcpy(oldMac, hubNodes[n - 1].boundMac, 6);
+
+    bool acked = false;
+    uint8_t ackStatus = 255;
+    if (hadBound) {
+      sendMeshHubBind((uint8_t)n, oldMac, false, acked, ackStatus);
+    }
+    unbindHubNodeMac((uint8_t)n);
+    forgetHubNode((uint8_t)n);
+    bool verified = !hadBound || (acked && (ackStatus == 0));
+    mqttPublishCmdResult(cmdId, "forget_node", n, true, verified,
+                         verified ? "forgotten" : "forgotten_local_unacked");
     mqttPublishState();
     return;
   }

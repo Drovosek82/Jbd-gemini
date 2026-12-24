@@ -63,8 +63,16 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
   const isMqttControlMode = isMqtt && !isWifi;
   const mqttTargetBlock = isMqttControlMode ? mqttCloudService.getCommandTargetBlockError(uk) : null;
   const isRemoteMqtt = isMqtt && !isWifi && !isAppOnLocalNetwork();
+  const selectedHubId = mqttCloudService.selectedHubId;
   const registry = esp32WifiService.devicesRegistry;
   const hubUrl = getNodeWebUrl(esp32WifiService.getHubWebIp());
+
+  useEffect(() => {
+    setConfirmForgetMac(null);
+    setConfirmUnbindNodeId(null);
+    setBindFeedback(null);
+    setForgetError(null);
+  }, [selectedHubId]);
 
   const sortedDevices: NetworkDeviceInfo[] = [...registry.list].sort((a, b) => {
     const aSelf = a.self || a.role === 3 ? 0 : 1;

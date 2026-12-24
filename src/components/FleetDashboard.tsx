@@ -103,6 +103,14 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   const uk = lang === 'uk';
   const t = translations[lang].fleetHome;
   const expertMode = appSettings.expertMode;
+  const selectedHubId = mqttCloudService.selectedHubId;
+
+  useEffect(() => {
+    setConfirmForgetId(null);
+    setConfirmUnbindId(null);
+    setBindFeedback(null);
+    setForgetError(null);
+  }, [selectedHubId]);
 
   const {
     sourceKind,
@@ -1191,8 +1199,9 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                             <div className="flex items-center justify-center gap-1">
                               <button
                                 type="button"
+                                disabled={remoteCmdBlocked}
                                 onClick={() => handleConfirmForget(node.id)}
-                                className="flex-1 min-h-[28px] px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer"
+                                className="flex-1 min-h-[28px] px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                               >
                                 {uk ? 'Підтвердити' : 'Confirm'}
                               </button>
@@ -1208,8 +1217,10 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                           ) : (
                             <button
                               type="button"
+                              disabled={remoteCmdBlocked}
+                              title={remoteCmdBlocked ? mqttTargetBlock?.message : undefined}
                               onClick={() => setConfirmForgetId(node.id)}
-                              className="w-full min-h-[28px] px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                              className="w-full min-h-[28px] px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                             >
                               <Trash2 className="w-3 h-3 shrink-0" aria-hidden="true" />
                               <span>{uk ? 'Забути' : 'Forget'}</span>

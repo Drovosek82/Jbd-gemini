@@ -58,14 +58,26 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
 
   const uk = langManager.lang === 'uk';
   const isDark = themeManager.theme === 'dark';
-  const isMqttHubOffline =
-    mqttCloudService.connectionState === 'connected' &&
-    !esp32WifiService.isDemoMode &&
-    !mqttCloudService.isHubOnline;
+  const isWifiConnected = esp32WifiService.isConnected() && !esp32WifiService.isDemoMode;
+  const isMqttConnected = mqttCloudService.connectionState === 'connected' && !esp32WifiService.isDemoMode;
+  const isHubBacked = isWifiConnected || isMqttConnected;
+  const isMqttHubOffline = isMqttConnected && !mqttCloudService.isHubOnline;
+  const selectedHubId = mqttCloudService.selectedHubId;
+
+  useEffect(() => {
+    setConfirmForgetId(null);
+    setForgetError(null);
+  }, [selectedHubId]);
 
   const nodes = [...esp32WifiService.nodesList]
     .map((n) => (isMqttHubOffline ? { ...n, online: false } : n))
-    .filter(isNodeKnown)
+    .filter((n) => {
+      if (!isNodeKnown(n)) return false;
+      if (isHubBacked && !n.local && n.id >= 2) {
+        return n.bound === true;
+      }
+      return true;
+    })
     .sort((a, b) => {
       const ah = a.local || a.id === 1 ? 0 : 1;
       const bh = b.local || b.id === 1 ? 0 : 1;
@@ -79,9 +91,8 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
     selectedNode?.ip || (selectedNode?.local || selectedNode?.id === 1 ? esp32WifiService.getHubWebIp() : '');
   const selectedNodeWebUrl = getNodeWebUrl(selectedNodeIp);
   const isRemoteMqtt =
-    mqttCloudService.connectionState === 'connected' &&
-    !esp32WifiService.isConnected() &&
-    !esp32WifiService.isDemoMode &&
+    isMqttConnected &&
+    !isWifiConnected &&
     !isAppOnLocalNetwork();
 
   useEffect(() => {
@@ -92,7 +103,31 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
 
   const handleConfirmForget = async (nodeId: number) => {
     setForgetError(null);
-    const res = await esp32WifiService.forgetNode(nodeId);
+    let res: { ok: boolean; error?: string };
+    if (!esp32WifiService.isDemoMode && !isWifiConnected && isMqttConnected) {
+      const targetBlock = mqttCloudService.getCommandTargetBlockError(uk);
+      if (targetBlock) {
+        res = { ok: false, error: targetBlock.message };
+      } else {
+        const mRes = await mqttCloudService.sendForgetNodeCommand(nodeId);
+        if (mRes.ok) {
+          esp32WifiService.clearLocalNodeSlot(nodeId);
+          res = { ok: true };
+        } else {
+          const errText =
+            mRes.error === 'control_not_connected'
+              ? (uk ? 'Підключіть акаунт керування MQTT' : 'Connect MQTT control account')
+              : mRes.error === 'legacy_mqtt_format' || mRes.error === 'no_hub_selected' || mRes.error === 'hub_version_unknown'
+              ? (mqttCloudService.getCommandTargetBlockError(uk)?.message || mRes.error)
+              : mRes.error === 'timeout'
+              ? (uk ? 'Хаб не відповів на команду' : 'Hub did not respond to the command')
+              : mRes.error || (uk ? 'Не вдалося забути вузол' : 'Failed to forget node');
+          res = { ok: false, error: errText };
+        }
+      }
+    } else {
+      res = await esp32WifiService.forgetNode(nodeId);
+    }
     setConfirmForgetId(null);
     if (!res.ok && res.error) {
       setForgetError(res.error);

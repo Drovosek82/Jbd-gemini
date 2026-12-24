@@ -144,7 +144,15 @@ export function useEnergySource() {
         )
       : rawNodes;
 
-  const knownNodes = nodes.filter(isNodeKnown);
+  const isHubBackedSource =
+    sourceKind === 'wifi' || sourceKind === 'mqtt_online' || sourceKind === 'mqtt_offline';
+  const knownNodes = nodes.filter((n) => {
+    if (!isNodeKnown(n)) return false;
+    if (isHubBackedSource && !n.local && n.id >= 2) {
+      return n.bound === true;
+    }
+    return true;
+  });
   const knownCount = knownNodes.length;
   const onlineNodes = knownNodes.filter((n) => n.online);
   const activeBatteryCount =
@@ -334,9 +342,30 @@ export function useEnergySource() {
     }
   }, [isWifiConnected]);
 
-  const forgetNode = useCallback(async (nodeId: number) => {
+  const forgetNode = useCallback(async (nodeId: number): Promise<{ ok: boolean; error?: string }> => {
+    const uk = langManager.lang === 'uk';
+    if (!isDemo && !isWifiConnected && isMqttConnected) {
+      const targetBlock = mqttCloudService.getCommandTargetBlockError(uk);
+      if (targetBlock) {
+        return { ok: false, error: targetBlock.message };
+      }
+      const res = await mqttCloudService.sendForgetNodeCommand(nodeId);
+      if (res.ok) {
+        esp32WifiService.clearLocalNodeSlot(nodeId);
+        return { ok: true };
+      }
+      const errText =
+        res.error === 'control_not_connected'
+          ? (uk ? 'Підключіть акаунт керування MQTT' : 'Connect MQTT control account')
+          : res.error === 'legacy_mqtt_format' || res.error === 'no_hub_selected' || res.error === 'hub_version_unknown'
+          ? (mqttCloudService.getCommandTargetBlockError(uk)?.message || res.error)
+          : res.error === 'timeout'
+          ? (uk ? 'Хаб не відповів на команду' : 'Hub did not respond to the command')
+          : res.error || (uk ? 'Не вдалося забути вузол' : 'Failed to forget node');
+      return { ok: false, error: errText };
+    }
     return esp32WifiService.forgetNode(nodeId);
-  }, []);
+  }, [isDemo, isWifiConnected, isMqttConnected]);
 
   return {
     sourceKind,

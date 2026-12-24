@@ -1601,13 +1601,17 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     memset(&p, 0, sizeof(p));
     memcpy(&p, payload, min(payloadLen, sizeof(p)));
     HubNodeState& st = hubNodes[idx];
-    st.nodeId = hdr.nodeId;
-    st.hasData = true;
-    st.lastSeenMs = millis();
     if (srcMac && hdr.ttl == MESH_MAX_TTL) {
       memcpy(st.mac, srcMac, 6);
       st.hasMac = true;
     }
+    if (!st.hasBoundMac) {
+      // Keep only MAC so the Hub can offer explicit binding; do not populate telemetry or mark known.
+      return;
+    }
+    st.nodeId = hdr.nodeId;
+    st.hasData = true;
+    st.lastSeenMs = millis();
     st.bmsConnected = (p.bmsConnected != 0);
     st.totalVoltage = p.voltage_cV / 100.0f;
     st.current = p.current_cA / 100.0f;
@@ -1664,8 +1668,8 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     } else {
       st.loadState = 0;
     }
-    // Mark node known upon first valid packet with telemetry or node metadata
-    if (p.bmsConnected != 0 || p.voltage_cV > 0 || p.cellCount > 0 || p.nodeName[0] != '\0') {
+    // Mark node known only when explicitly bound to this Hub.
+    if (st.hasBoundMac && (p.bmsConnected != 0 || p.voltage_cV > 0 || p.cellCount > 0 || p.nodeName[0] != '\0')) {
       markHubNodeKnown(hdr.nodeId);
     }
     return;
@@ -1704,9 +1708,10 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   }
 
   if (hdr.msgType == MSG_CELLS_1_16 && payloadLen >= sizeof(MeshCells1To16Payload) && hubNodes) {
+    HubNodeState& st = hubNodes[idx];
+    if (!st.hasBoundMac) return;
     MeshCells1To16Payload p;
     memcpy(&p, payload, sizeof(p));
-    HubNodeState& st = hubNodes[idx];
     st.lastSeenMs = millis();
     st.cellCount = p.cellCount;
     for (int i = 0; i < 16 && i < p.cellCount; i++) {
@@ -1716,9 +1721,10 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   }
 
   if (hdr.msgType == MSG_CELLS_17_24 && payloadLen >= sizeof(MeshCells17To24Payload) && hubNodes) {
+    HubNodeState& st = hubNodes[idx];
+    if (!st.hasBoundMac) return;
     MeshCells17To24Payload p;
     memcpy(&p, payload, sizeof(p));
-    HubNodeState& st = hubNodes[idx];
     st.lastSeenMs = millis();
     for (int i = 0; i < 8 && (16 + i) < p.cellCount; i++) {
       st.cellVoltages[16 + i] = p.cells_mV[i] / 1000.0f;
