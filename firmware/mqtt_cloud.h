@@ -1920,6 +1920,7 @@ inline void processPendingMqttCommand() {
       sendMeshHubBind((uint8_t)n, oldMac, false, acked, ackStatus);
     }
     unbindHubNodeMac((uint8_t)n);
+    forgetHubNode((uint8_t)n);
     bool verified = acked && (ackStatus == 0);
     mqttPublishCmdResult(cmdId, "unbind_node", n, true, verified,
                          verified ? "unbound" : (hadBound ? "unbound_local_unacked" : "not_bound"));

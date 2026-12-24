@@ -10,10 +10,13 @@ import {
   Wifi,
   Zap,
   BatteryCharging,
+  Link2,
+  Unlink2,
 } from 'lucide-react';
 import {
   esp32WifiService,
   formatLastSeen,
+  formatShortMac,
   getNodeWebUrl,
   isAppOnLocalNetwork,
   NetworkDeviceInfo,
@@ -32,6 +35,9 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
   const [confirmForgetMac, setConfirmForgetMac] = useState<string | null>(null);
   const [forgetBusyMac, setForgetBusyMac] = useState<string | null>(null);
   const [forgetError, setForgetError] = useState<string | null>(null);
+  const [confirmUnbindNodeId, setConfirmUnbindNodeId] = useState<number | null>(null);
+  const [bindBusyNodeId, setBindBusyNodeId] = useState<number | null>(null);
+  const [bindFeedback, setBindFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     const u1 = esp32WifiService.subscribe(() => setTick((v) => v + 1));
@@ -54,6 +60,8 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
   const uk = langManager.lang === 'uk';
   const isWifi = esp32WifiService.isConnected() && !esp32WifiService.isDemoMode;
   const isMqtt = mqttCloudService.connectionState === 'connected' && !esp32WifiService.isDemoMode;
+  const isMqttControlMode = isMqtt && !isWifi;
+  const mqttTargetBlock = isMqttControlMode ? mqttCloudService.getCommandTargetBlockError(uk) : null;
   const isRemoteMqtt = isMqtt && !isWifi && !isAppOnLocalNetwork();
   const registry = esp32WifiService.devicesRegistry;
   const hubUrl = getNodeWebUrl(esp32WifiService.getHubWebIp());
@@ -84,6 +92,93 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
     setConfirmForgetMac(null);
     if (!res.ok && res.error) {
       setForgetError(res.error);
+    }
+  };
+
+  const formatBindError = (err?: string) => {
+    if (err === 'node_bound_to_other_hub') {
+      return uk ? 'Вузол уже прив’язаний до іншого хаба' : 'Node is already bound to another Hub';
+    }
+    if (err === 'control_not_connected') {
+      return uk ? 'Підключіть акаунт керування MQTT' : 'Connect MQTT control account';
+    }
+    if (err === 'legacy_mqtt_format' || err === 'no_hub_selected' || err === 'hub_version_unknown') {
+      return mqttCloudService.getCommandTargetBlockError(uk)?.message || err;
+    }
+    if (err === 'timeout') {
+      return uk ? 'Хаб не відповів на команду' : 'Hub did not respond to the command';
+    }
+    return err || (uk ? 'Помилка команди' : 'Command failed');
+  };
+
+  const handleBindNode = async (nodeId: number, mac: string) => {
+    if (!mac) return;
+    setBindBusyNodeId(nodeId);
+    setBindFeedback(null);
+    setForgetError(null);
+    try {
+      if (isMqttControlMode) {
+        const res = await mqttCloudService.sendBindNodeCommand(nodeId, mac);
+        if (res.ok) {
+          setBindFeedback({
+            ok: true,
+            text: res.verified
+              ? (uk ? `Вузол #${nodeId} прив’язано до вибраного хаба` : `Node #${nodeId} bound to selected Hub`)
+              : (uk ? `Збережено локально на хабі (очікує ACK від вузла #${nodeId})` : `Saved locally on Hub (awaiting node #${nodeId} ACK)`),
+          });
+        } else {
+          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+        }
+      } else {
+        const res = await esp32WifiService.bindNode(nodeId, mac);
+        if (res.ok) {
+          setBindFeedback({
+            ok: true,
+            text: res.verified
+              ? (uk ? `Вузол #${nodeId} прив’язано до вибраного хаба` : `Node #${nodeId} bound to selected Hub`)
+              : (uk ? `Збережено локально на хабі (очікує ACK від вузла #${nodeId})` : `Saved locally on Hub (awaiting node #${nodeId} ACK)`),
+          });
+          if (isWifi) await esp32WifiService.fetchDevices();
+        } else {
+          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+        }
+      }
+    } finally {
+      setBindBusyNodeId(null);
+    }
+  };
+
+  const handleConfirmUnbind = async (nodeId: number) => {
+    setBindBusyNodeId(nodeId);
+    setBindFeedback(null);
+    setForgetError(null);
+    try {
+      if (isMqttControlMode) {
+        const res = await mqttCloudService.sendUnbindNodeCommand(nodeId);
+        setConfirmUnbindNodeId(null);
+        if (res.ok) {
+          setBindFeedback({
+            ok: true,
+            text: uk ? `Вузол #${nodeId} відв’язано від вибраного хаба` : `Node #${nodeId} unbound from selected Hub`,
+          });
+        } else {
+          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+        }
+      } else {
+        const res = await esp32WifiService.unbindNode(nodeId);
+        setConfirmUnbindNodeId(null);
+        if (res.ok) {
+          setBindFeedback({
+            ok: true,
+            text: uk ? `Вузол #${nodeId} відв’язано від вибраного хаба` : `Node #${nodeId} unbound from selected Hub`,
+          });
+          if (isWifi) await esp32WifiService.fetchDevices();
+        } else {
+          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+        }
+      }
+    } finally {
+      setBindBusyNodeId(null);
     }
   };
 
@@ -217,6 +312,22 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
         </div>
       )}
 
+      {bindFeedback && (
+        <div
+          role={bindFeedback.ok ? 'status' : 'alert'}
+          className={`rounded-xl border px-4 py-2.5 text-xs flex items-center justify-between gap-2 ${
+            bindFeedback.ok
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200'
+              : 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-200'
+          }`}
+        >
+          <span>{bindFeedback.text}</span>
+          <button type="button" onClick={() => setBindFeedback(null)} className="font-bold cursor-pointer">
+            ×
+          </button>
+        </div>
+      )}
+
       {/* Devices list or empty state */}
       {sortedDevices.length === 0 ? (
         <div className="jbd-card rounded-2xl p-8 text-center space-y-2.5">
@@ -237,6 +348,22 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
             const RoleIcon = meta.Icon;
             const webUrl = getNodeWebUrl(dev.ip);
             const canForget = isWifi && !dev.online && !dev.self && Boolean(dev.mac);
+            const devMacNorm = (dev.mac || '').trim().toUpperCase();
+            const shortMac = formatShortMac(devMacNorm);
+            const isRemoteNodeDev = dev.role === 1 && !dev.self && Boolean(devMacNorm);
+            const matchedNode = isRemoteNodeDev
+              ? esp32WifiService.nodesList.find((n) => {
+                  if (n.local || n.id < 2) return false;
+                  const nMac = (n.boundMac || n.mac || '').trim().toUpperCase();
+                  return Boolean(nMac) && nMac === devMacNorm;
+                })
+              : undefined;
+            const nodeId = matchedNode?.id;
+            const isBound = Boolean(matchedNode?.bound);
+            const canBind = Boolean(isRemoteNodeDev && nodeId && !isBound);
+            const canUnbind = Boolean(isRemoteNodeDev && nodeId && (isBound || dev.online));
+            const isBindBusy = Boolean(nodeId && bindBusyNodeId === nodeId);
+            const remoteCmdBlocked = isMqttControlMode && Boolean(mqttTargetBlock);
             const bmsSummary =
               dev.role === 2
                 ? uk
@@ -287,6 +414,19 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
                           ? `Офлайн · ${formatLastSeen(dev.lastSeenSec, true)}`
                           : `Offline · ${formatLastSeen(dev.lastSeenSec, false)}`}
                       </span>
+                      {isRemoteNodeDev && matchedNode && (
+                        <span
+                          className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold ${
+                            isBound
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                          }`}
+                        >
+                          {isBound
+                            ? (uk ? 'Прив’язаний' : 'Bound')
+                            : (uk ? 'Не прив’язаний' : 'Unbound')}
+                        </span>
+                      )}
                     </div>
 
                     <div className="text-xs flex flex-wrap items-center gap-x-2.5 gap-y-0.5 tabular-nums" style={{ color: 'var(--text-muted)' }}>
@@ -294,7 +434,9 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
                       <span>·</span>
                       <span>{bmsSummary}</span>
                       <span>·</span>
-                      <span className="font-mono text-[11px]">{dev.mac || '—'}</span>
+                      <span className="font-mono text-[11px]" title={devMacNorm || undefined}>
+                        {shortMac || '—'}
+                      </span>
                       {webUrl && (
                         <>
                           <span>·</span>
@@ -338,6 +480,53 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
                       <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                       <span>{uk ? 'Відкрити веб-інтерфейс' : 'Open web UI'}</span>
                     </a>
+                  )}
+
+                  {canBind && nodeId && (
+                    <button
+                      type="button"
+                      disabled={isBindBusy || remoteCmdBlocked}
+                      title={remoteCmdBlocked ? mqttTargetBlock?.message : devMacNorm}
+                      onClick={() => handleBindNode(nodeId, devMacNorm)}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{uk ? 'Прив’язати сюди' : 'Bind here'}</span>
+                    </button>
+                  )}
+
+                  {canUnbind && nodeId && (
+                    confirmUnbindNodeId === nodeId ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isBindBusy || remoteCmdBlocked}
+                          onClick={() => handleConfirmUnbind(nodeId)}
+                          className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {uk ? 'Підтвердити' : 'Confirm'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmUnbindNodeId(null)}
+                          className="min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
+                          style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
+                        >
+                          {uk ? 'Ні' : 'No'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBindBusy || remoteCmdBlocked}
+                        title={remoteCmdBlocked ? mqttTargetBlock?.message : undefined}
+                        onClick={() => setConfirmUnbindNodeId(nodeId)}
+                        className="min-h-[40px] px-3 py-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
+                        <Unlink2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{uk ? 'Відв’язати' : 'Unbind'}</span>
+                      </button>
+                    )
                   )}
 
                   {canForget && (

@@ -100,6 +100,14 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 .bat-st{font-size:9px;font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bat-forget{margin-top:5px;padding:2px 7px;font-size:9px;border-radius:6px;border:1px solid rgba(248,113,113,.45);background:rgba(248,113,113,.12);color:var(--err);cursor:pointer;font-family:inherit;font-weight:600}
 .bat-forget:hover{background:rgba(248,113,113,.22)}
+.bat-bind{margin-top:4px;padding:2px 7px;font-size:9px;border-radius:6px;border:1px solid rgba(34,211,238,.45);background:rgba(34,211,238,.12);color:var(--ac);cursor:pointer;font-family:inherit;font-weight:600}
+.bat-bind:hover{background:rgba(34,211,238,.22)}
+.bat-unbind{margin-top:4px;padding:2px 7px;font-size:9px;border-radius:6px;border:1px solid rgba(251,191,36,.45);background:rgba(251,191,36,.12);color:var(--warn);cursor:pointer;font-family:inherit;font-weight:600}
+.bat-unbind:hover{background:rgba(251,191,36,.22)}
+.bat-actions{display:flex;flex-wrap:wrap;gap:4px;justify-content:center;width:100%}
+.bat-mac{font-size:9px;color:var(--mut);font-family:ui-monospace,monospace;margin-top:2px}
+.bat-bnd-ok{font-size:8px;padding:1px 5px;border-radius:4px;border:1px solid rgba(52,211,153,.4);background:rgba(52,211,153,.12);color:var(--ac2);font-weight:700;margin-left:3px}
+.bat-bnd-no{font-size:8px;padding:1px 5px;border-radius:4px;border:1px solid rgba(251,191,36,.4);background:rgba(251,191,36,.12);color:var(--warn);font-weight:700;margin-left:3px}
 .bat-empty{grid-column:1/-1;width:100%;padding:18px 12px;text-align:center;color:var(--mut);font-size:12px;border:1px dashed var(--brd);border-radius:12px;background:var(--sur2)}
 
 @keyframes waveSlide{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}
@@ -2789,6 +2797,58 @@ function forgetHubNode(id) {
     .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
 
+function shortMacStr(mac) {
+  const s = String(mac || '').trim();
+  if (!s) return '';
+  const p = s.split(':');
+  return p.length >= 3 ? p.slice(-3).join(':') : s;
+}
+
+function bindHubNode(id, mac) {
+  const nid = Number(id);
+  const m = String(mac || '').trim();
+  if (!nid || nid < 2 || nid > 10 || !m) return;
+  fetch('/api/nodes/bind', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: nid, mac: m })
+  })
+    .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+    .then(({ ok, d }) => {
+      if (!ok) {
+        const msg = d.error === 'node_bound_to_other_hub'
+          ? '{{Вузол уже прив’язаний до іншого хаба||Node is already bound to another Hub}}'
+          : (d.error || '{{Помилка прив’язки||Bind failed}}');
+        toast(msg, 'er');
+        return;
+      }
+      toast(d.verified
+        ? ('✓ {{Вузол #||Node #}}' + nid + ' {{прив’язано||bound}}')
+        : ('✓ {{Збережено локально (очікує ACK від вузла)||Saved locally (awaiting node ACK)}}'), 'ok');
+      loadNodes();
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+
+function unbindHubNode(id) {
+  const nid = Number(id);
+  if (!nid || nid < 2 || nid > 10) return;
+  if (!confirm('{{Відв’язати вузол #||Unbind node #}}' + nid + '? {{Він зникне зі списку цього хаба й зможе підключитися до іншого.||It will be removed from this Hub and can connect to another.}}')) return;
+  fetch('/api/nodes/unbind', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: nid })
+  })
+    .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+    .then(({ ok, d }) => {
+      if (!ok) { toast(d.error || '{{Помилка відв’язки||Unbind failed}}', 'er'); return; }
+      toast('✓ {{Вузол #||Node #}}' + nid + ' {{відв’язано||unbound}}', 'ok');
+      if (Number(selectedNode) === nid) selectedNode = 1;
+      loadNodes();
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+
 function renderBatterySourceSwitcher(nodes) {
   const bar = document.getElementById('batSourceBar');
   const sel = document.getElementById('eepromNodeSel');
@@ -4017,9 +4077,29 @@ function loadNodes() {
             const svg = `<svg class="bat-svg" viewBox="0 0 40 66" aria-hidden="true"><rect x="14" y="4" width="12" height="5" rx="2" fill="${col}" opacity="${on?.85:.45}"/><rect x="5" y="9" width="30" height="54" rx="6" fill="rgba(15,23,42,.35)" stroke="${active?'#22d3ee':col}" stroke-width="${active?2.2:1.5}"/>${inner}</svg>`;
             const meta = (on && !noBms) ? `<div class="bat-meta num">${Number(n.voltage || 0).toFixed(1)} {{В||V}} · ${Number(n.current || 0) >= 0 ? '+' : '−'}${nAbsC.toFixed(1)} {{А||A}}</div>` : '';
             const loadHtml = (on && !noBms && nLim > 0) ? `<div class="load-wrap"><div class="load-bar"><div class="load-fill ${nCls}" style="width:${nPct.toFixed(1)}%"></div></div><div class="load-txt num">${fmtLoadTxt(nAbsC, nLim)}</div></div>` : '';
-            const info = `<div class="bat-info"><div class="bat-pct num" style="color:${!on?'var(--mut)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--txt)'}">${on&&!noBms?soc+'%':'—'}</div><div class="bat-id num">#${n.id}${hubBadge} · ${escHtml(dispName)}</div>${subBms?`<div class="bat-bms-sub">${escHtml(subBms)}</div>`:''}${meta}${loadHtml}<div class="bat-st" style="color:${!on?'var(--mut)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--ac2)'}">${stTxt}</div></div>`;
-            if (!on && !isLoc && Number(n.id) >= 2) {
-              return `<div class="bat-card${active?' on':''}${isLg?' bg-lg':''}" data-node="${n.id}"><button type="button" class="bat-card-main" onclick="selectNode(${n.id})" aria-label="${escHtml(dispName)}">${svg}${info}</button><button type="button" class="bat-forget" onclick="forgetHubNode(${n.id})">{{Забути||Forget}}</button></div>`;
+            const macFull = String(n.boundMac || n.mac || '').trim();
+            const macShort = shortMacStr(macFull);
+            const isBound = !!n.bound;
+            const bndBadge = (!isLoc && Number(n.id) >= 2)
+              ? (isBound
+                  ? '<span class="bat-bnd-ok">{{Прив’язаний||Bound}}</span>'
+                  : '<span class="bat-bnd-no">{{Не прив’язаний||Unbound}}</span>')
+              : '';
+            const macHtml = (!isLoc && Number(n.id) >= 2 && macShort)
+              ? `<div class="bat-mac" title="${escHtml(macFull)}">${escHtml(macShort)}${bndBadge}</div>`
+              : bndBadge ? `<div class="bat-mac">${bndBadge}</div>` : '';
+            const info = `<div class="bat-info"><div class="bat-pct num" style="color:${!on?'var(--mut)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--txt)'}">${on&&!noBms?soc+'%':'—'}</div><div class="bat-id num">#${n.id}${hubBadge} · ${escHtml(dispName)}</div>${macHtml}${subBms?`<div class="bat-bms-sub">${escHtml(subBms)}</div>`:''}${meta}${loadHtml}<div class="bat-st" style="color:${!on?'var(--mut)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--ac2)'}">${stTxt}</div></div>`;
+            if (!isLoc && Number(n.id) >= 2) {
+              const bindBtn = (!isBound && macFull)
+                ? `<button type="button" class="bat-bind" onclick="bindHubNode(${n.id},'${escHtml(macFull)}')">{{Прив’язати||Bind}}</button>`
+                : '';
+              const unbindBtn = (isBound || on)
+                ? `<button type="button" class="bat-unbind" onclick="unbindHubNode(${n.id})">{{Відв’язати||Unbind}}</button>`
+                : '';
+              const forgetBtn = !on
+                ? `<button type="button" class="bat-forget" onclick="forgetHubNode(${n.id})">{{Забути||Forget}}</button>`
+                : '';
+              return `<div class="bat-card${active?' on':''}${isLg?' bg-lg':''}" data-node="${n.id}"><button type="button" class="bat-card-main" onclick="selectNode(${n.id})" aria-label="${escHtml(dispName)}">${svg}${info}</button><div class="bat-actions">${bindBtn}${unbindBtn}${forgetBtn}</div></div>`;
             }
             return `<button type="button" class="bat-btn${active?' on':''}${on?'':' off'}${isLg?' bg-lg':''}" data-node="${n.id}" onclick="selectNode(${n.id})" aria-label="${escHtml(dispName)}">${svg}${info}</button>`;
           }).join('');

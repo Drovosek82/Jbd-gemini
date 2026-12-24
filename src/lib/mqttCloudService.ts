@@ -1710,6 +1710,11 @@ class MqttCloudService {
         version: n.version,
         chip: n.chip,
         ip: typeof n.ip === 'string' ? n.ip.trim() : '',
+        mac: (typeof n.boundMac === 'string' && n.boundMac.trim())
+          ? n.boundMac.trim().toUpperCase()
+          : (typeof n.mac === 'string' ? n.mac.trim().toUpperCase() : ''),
+        bound: Boolean(n.bound),
+        boundMac: typeof n.boundMac === 'string' ? n.boundMac.trim().toUpperCase() : '',
         local: Boolean(n.local) || id === 1,
       };
     });
@@ -2949,6 +2954,23 @@ class MqttCloudService {
     return this.sendCommandAndWait({
       id: this.nextCmdId('rbt'),
       cmd: 'reboot_node',
+      node,
+    }, 12000);
+  }
+
+  public sendBindNodeCommand(node: number, mac: string): Promise<MqttCommandResult> {
+    return this.sendCommandAndWait({
+      id: this.nextCmdId('bnd'),
+      cmd: 'bind_node',
+      node,
+      mac: mac.trim().toUpperCase(),
+    }, 12000);
+  }
+
+  public sendUnbindNodeCommand(node: number): Promise<MqttCommandResult> {
+    return this.sendCommandAndWait({
+      id: this.nextCmdId('ubnd'),
+      cmd: 'unbind_node',
       node,
     }, 12000);
   }

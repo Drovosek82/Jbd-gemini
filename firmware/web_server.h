@@ -465,6 +465,19 @@ inline void handleApiNodes() {
       o["version"] = st.fwVersion[0] ? String(st.fwVersion) : "";
       o["chip"] = st.chipCode[0] ? String(st.chipCode) : "";
       o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
+      o["bound"] = st.hasBoundMac;
+      if (st.hasBoundMac) {
+        char bMac[18];
+        formatMacAddress(st.boundMac, bMac, sizeof(bMac));
+        o["boundMac"] = String(bMac);
+        o["mac"] = String(bMac);
+      } else if (st.hasMac) {
+        char sMac[18];
+        formatMacAddress(st.mac, sMac, sizeof(sMac));
+        o["mac"] = String(sMac);
+      } else {
+        o["mac"] = "";
+      }
     }
   }
 
@@ -698,6 +711,131 @@ inline void handleApiNodesForget() {
   resp["status"] = "ok";
   resp["id"] = id;
   resp["knownCount"] = getHubKnownCount();
+  String res;
+  serializeJson(resp, res);
+  server.send(200, "application/json", res);
+#endif
+}
+
+// ─── handleApiNodesBind — POST /api/nodes/bind {id, mac} ──
+inline void handleApiNodesBind() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+#if !defined(FW_ROLE_HUB)
+  server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"Hub only\"}");
+  return;
+#else
+  int id = -1;
+  String macStr = "";
+  if (server.hasArg("plain") && server.arg("plain").length() > 0) {
+    StaticJsonDocument<192> doc;
+    if (deserializeJson(doc, server.arg("plain"))) {
+      server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+      return;
+    }
+    if (doc.containsKey("id")) id = doc["id"].as<int>();
+    if (doc.containsKey("mac")) macStr = doc["mac"].as<String>();
+  } else {
+    if (server.hasArg("id")) id = server.arg("id").toInt();
+    if (server.hasArg("mac")) macStr = server.arg("mac");
+  }
+  macStr.trim();
+  if (id < 2 || id > MESH_MAX_NODES) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"invalid_node\"}");
+    return;
+  }
+  uint8_t targetMac[6];
+  if (!_parseMacStr(macStr, targetMac)) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"invalid_mac\"}");
+    return;
+  }
+  uint8_t prevBoundMac[6] = {0};
+  bool hadPrevBound = (hubNodes && hubNodes[id - 1].hasBoundMac);
+  if (hadPrevBound) memcpy(prevBoundMac, hubNodes[id - 1].boundMac, 6);
+
+  bindHubNodeMac((uint8_t)id, targetMac);
+
+  MeshHeartbeatPayload hb;
+  memset(&hb, 0, sizeof(hb));
+  hb.wifiChannel = hubChannel;
+  hb.hubTimestamp = (uint32_t)(millis() / 1000UL);
+  if (wifiConnected) {
+    hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
+  }
+  sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+  delay(40);
+
+  bool acked = false;
+  uint8_t ackStatus = 255;
+  bool txOk = sendMeshHubBind((uint8_t)id, targetMac, true, acked, ackStatus);
+  if (acked && ackStatus == 2) {
+    if (hadPrevBound) bindHubNodeMac((uint8_t)id, prevBoundMac);
+    else unbindHubNodeMac((uint8_t)id);
+    server.send(409, "application/json", "{\"status\":\"error\",\"error\":\"node_bound_to_other_hub\"}");
+    return;
+  }
+  bool verified = acked && (ackStatus == 0);
+  char normMac[18];
+  formatMacAddress(targetMac, normMac, sizeof(normMac));
+  StaticJsonDocument<256> resp;
+  resp["status"] = txOk ? "ok" : "error";
+  resp["id"] = id;
+  resp["mac"] = normMac;
+  resp["bound"] = true;
+  resp["acked"] = acked;
+  resp["verified"] = verified;
+  resp["message"] = verified ? "bound" : (txOk ? "bound_local_unacked" : "espnow_tx_failed");
+  String res;
+  serializeJson(resp, res);
+  server.send(txOk ? 200 : 500, "application/json", res);
+#endif
+}
+
+// ─── handleApiNodesUnbind — POST /api/nodes/unbind {id} ───
+inline void handleApiNodesUnbind() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+#if !defined(FW_ROLE_HUB)
+  server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"Hub only\"}");
+  return;
+#else
+  int id = -1;
+  if (server.hasArg("plain") && server.arg("plain").length() > 0) {
+    StaticJsonDocument<128> doc;
+    if (deserializeJson(doc, server.arg("plain"))) {
+      server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+      return;
+    }
+    if (doc.containsKey("id")) id = doc["id"].as<int>();
+  } else if (server.hasArg("id")) {
+    id = server.arg("id").toInt();
+  }
+  if (id < 2 || id > MESH_MAX_NODES) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"invalid_node\"}");
+    return;
+  }
+  bool hadBound = (hubNodes && hubNodes[id - 1].hasBoundMac);
+  uint8_t oldMac[6] = {0};
+  if (hadBound) memcpy(oldMac, hubNodes[id - 1].boundMac, 6);
+
+  bool acked = false;
+  uint8_t ackStatus = 255;
+  if (hadBound) {
+    sendMeshHubBind((uint8_t)id, oldMac, false, acked, ackStatus);
+  }
+  unbindHubNodeMac((uint8_t)id);
+  forgetHubNode((uint8_t)id);
+  bool verified = acked && (ackStatus == 0);
+  StaticJsonDocument<256> resp;
+  resp["status"] = "ok";
+  resp["id"] = id;
+  resp["bound"] = false;
+  resp["acked"] = acked;
+  resp["verified"] = verified;
+  resp["knownCount"] = getHubKnownCount();
+  resp["message"] = verified ? "unbound" : (hadBound ? "unbound_local_unacked" : "not_bound");
   String res;
   serializeJson(resp, res);
   server.send(200, "application/json", res);
@@ -2697,6 +2835,10 @@ inline void initWebServer() {
   server.on("/api/nodes",       HTTP_OPTIONS, handleOptions);
   server.on("/api/nodes/forget", HTTP_POST,   handleApiNodesForget);
   server.on("/api/nodes/forget", HTTP_OPTIONS, handleOptions);
+  server.on("/api/nodes/bind",   HTTP_POST,   handleApiNodesBind);
+  server.on("/api/nodes/bind",   HTTP_OPTIONS, handleOptions);
+  server.on("/api/nodes/unbind", HTTP_POST,   handleApiNodesUnbind);
+  server.on("/api/nodes/unbind", HTTP_OPTIONS, handleOptions);
 #if defined(FW_ROLE_NODE)
   server.on("/api/node/unbind", HTTP_POST, []() {
     markWebActivity();

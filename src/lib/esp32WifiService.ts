@@ -23,11 +23,21 @@ export interface MeshNodeInfo {
   version?: string;
   chip?: string;
   ip?: string;
+  mac?: string;
+  bound?: boolean;
+  boundMac?: string;
   local?: boolean;
   known?: boolean;
   bmsName?: string;
   limitA?: number;
   loadState?: number;
+}
+
+export function formatShortMac(mac?: string): string {
+  const s = (mac || '').trim().toUpperCase();
+  if (!s) return '';
+  const parts = s.split(':').filter(Boolean);
+  return parts.length >= 3 ? parts.slice(-3).join(':') : s;
 }
 
 export function isDefaultBatteryName(name?: string): boolean {
@@ -758,6 +768,128 @@ class Esp32WifiService {
     }
   }
 
+  public async bindNode(
+    nodeId: number,
+    mac: string
+  ): Promise<{ ok: boolean; verified?: boolean; acked?: boolean; error?: string }> {
+    const uk = langManager.lang === 'uk';
+    const nid = Math.trunc(nodeId);
+    const cleanMac = mac.trim().toUpperCase();
+    if (nid < 2 || nid > 10) {
+      return { ok: false, error: uk ? 'Дозволено лише вузли 2–10' : 'Only nodes 2–10 are allowed' };
+    }
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(cleanMac)) {
+      return { ok: false, error: uk ? 'Некоректна адреса плати (MAC)' : 'Invalid board MAC address' };
+    }
+    if (this.isDemoMode) {
+      const idx = nid - 1;
+      if (this.nodesList[idx]) {
+        this.nodesList[idx] = { ...this.nodesList[idx], bound: true, boundMac: cleanMac, mac: cleanMac, known: true };
+        this.notify();
+      }
+      return { ok: true, verified: true, acked: true };
+    }
+    if (!this.isConnected()) {
+      return {
+        ok: false,
+        error: uk
+          ? 'Прив’язка доступна при прямому Wi-Fi підключенні до хаба або через MQTT'
+          : 'Binding requires a direct Wi-Fi connection to the Hub or MQTT',
+      };
+    }
+    try {
+      const baseUrl = this.getBaseUrl();
+      const res = await fetch(`${baseUrl}/api/nodes/bind`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ id: nid, mac: cleanMac }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: data.error || (uk ? 'Не вдалося прив’язати вузол' : 'Failed to bind node') };
+      }
+      const idx = nid - 1;
+      if (this.nodesList[idx]) {
+        this.nodesList[idx] = { ...this.nodesList[idx], bound: true, boundMac: cleanMac, mac: cleanMac, known: true };
+      }
+      this.notify();
+      await this.fetchNodes();
+      return { ok: true, verified: Boolean(data.verified), acked: Boolean(data.acked) };
+    } catch {
+      return { ok: false, error: uk ? 'Хаб не відповідає' : 'Hub not responding' };
+    }
+  }
+
+  public async unbindNode(
+    nodeId: number
+  ): Promise<{ ok: boolean; verified?: boolean; acked?: boolean; error?: string }> {
+    const uk = langManager.lang === 'uk';
+    const nid = Math.trunc(nodeId);
+    if (nid < 2 || nid > 10) {
+      return { ok: false, error: uk ? 'Батарею #1 не можна відв’язати (дозволено 2–10)' : 'Battery #1 cannot be unbound (allowed 2–10)' };
+    }
+    if (this.isDemoMode) {
+      const idx = nid - 1;
+      if (this.nodesList[idx]) {
+        this.nodesList[idx] = {
+          ...this.nodesList[idx],
+          bound: false,
+          boundMac: '',
+          known: false,
+          online: false,
+          lastSeenSec: 999999,
+        };
+        this.knownCount = this.nodesList.filter((n) => n.known).length;
+        if (this.selectedNodeId === nid) this.selectedNodeId = 1;
+        this.notify();
+      }
+      return { ok: true, verified: true, acked: true };
+    }
+    if (!this.isConnected()) {
+      return {
+        ok: false,
+        error: uk
+          ? 'Відв’язка доступна при прямому Wi-Fi підключенні до хаба або через MQTT'
+          : 'Unbinding requires a direct Wi-Fi connection to the Hub or MQTT',
+      };
+    }
+    try {
+      const baseUrl = this.getBaseUrl();
+      const res = await fetch(`${baseUrl}/api/nodes/unbind`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ id: nid }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: data.error || (uk ? 'Не вдалося відв’язати вузол' : 'Failed to unbind node') };
+      }
+      const idx = nid - 1;
+      if (this.nodesList[idx]) {
+        this.nodesList[idx] = {
+          ...this.nodesList[idx],
+          bound: false,
+          boundMac: '',
+          mac: '',
+          known: false,
+          online: false,
+          lastSeenSec: 999999,
+          bmsName: '',
+        };
+      }
+      this.knownCount = this.nodesList.filter(isNodeKnown).length;
+      if (this.selectedNodeId === nid) {
+        const nextKnown = this.nodesList.find(isNodeKnown);
+        this.selectedNodeId = nextKnown ? nextKnown.id : 1;
+      }
+      this.notify();
+      await this.fetchNodes();
+      return { ok: true, verified: Boolean(data.verified), acked: Boolean(data.acked) };
+    } catch {
+      return { ok: false, error: uk ? 'Хаб не відповідає' : 'Hub not responding' };
+    }
+  }
+
   private startPolling() {
     this.stopPolling();
     this.pollTimer = setInterval(async () => {
@@ -1341,6 +1473,11 @@ class Esp32WifiService {
                   version: n.version,
                   chip: n.chip,
                   ip: typeof n.ip === 'string' ? n.ip.trim() : '',
+                  mac: (typeof n.boundMac === 'string' && n.boundMac.trim())
+                    ? n.boundMac.trim().toUpperCase()
+                    : (typeof n.mac === 'string' ? n.mac.trim().toUpperCase() : ''),
+                  bound: Boolean(n.bound),
+                  boundMac: typeof n.boundMac === 'string' ? n.boundMac.trim().toUpperCase() : '',
                   local: Boolean(n.local) || id === 1,
                 };
               }

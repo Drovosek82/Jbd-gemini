@@ -7,6 +7,7 @@ import {
   getBatteryDisplayName,
   formatBatteryCountLabel,
   formatLastSeen,
+  formatShortMac,
 } from '../lib/esp32WifiService';
 import { bleManager } from '../lib/bleManager';
 import { getMissingMqttFieldsMessage, mqttCloudService } from '../lib/mqttCloudService';
@@ -44,6 +45,8 @@ import {
   WifiOff,
   Trash2,
   Network,
+  Link2,
+  Unlink2,
 } from 'lucide-react';
 
 interface FleetDashboardProps {
@@ -79,6 +82,9 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [confirmForgetId, setConfirmForgetId] = useState<number | null>(null);
   const [forgetError, setForgetError] = useState<string | null>(null);
+  const [confirmUnbindId, setConfirmUnbindId] = useState<number | null>(null);
+  const [bindBusyId, setBindBusyId] = useState<number | null>(null);
+  const [bindFeedback, setBindFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [, setMetaTick] = useState(0);
   const lastKnownRef = useRef<LastKnownSnapshot | null>(null);
 
@@ -184,6 +190,98 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     setConfirmForgetId(null);
     if (!res.ok && res.error) {
       setForgetError(res.error);
+    }
+  };
+
+  const isDirectWifi = esp32WifiService.isConnected() && !esp32WifiService.isDemoMode;
+  const isMqttControlMode =
+    !esp32WifiService.isDemoMode &&
+    !isDirectWifi &&
+    mqttCloudService.connectionState === 'connected';
+  const mqttTargetBlock = isMqttControlMode ? mqttCloudService.getCommandTargetBlockError(uk) : null;
+
+  const formatBindError = (err?: string) => {
+    if (err === 'node_bound_to_other_hub') {
+      return uk ? 'Вузол уже прив’язаний до іншого хаба' : 'Node is already bound to another Hub';
+    }
+    if (err === 'control_not_connected') {
+      return uk ? 'Підключіть акаунт керування MQTT' : 'Connect MQTT control account';
+    }
+    if (err === 'legacy_mqtt_format' || err === 'no_hub_selected' || err === 'hub_version_unknown') {
+      return mqttCloudService.getCommandTargetBlockError(uk)?.message || err;
+    }
+    if (err === 'timeout') {
+      return uk ? 'Хаб не відповів на команду' : 'Hub did not respond to the command';
+    }
+    return err || (uk ? 'Помилка команди' : 'Command failed');
+  };
+
+  const handleBindNode = async (nodeId: number, mac: string) => {
+    if (!mac) return;
+    setBindBusyId(nodeId);
+    setBindFeedback(null);
+    setForgetError(null);
+    try {
+      if (isMqttControlMode) {
+        const res = await mqttCloudService.sendBindNodeCommand(nodeId, mac);
+        if (res.ok) {
+          setBindFeedback({
+            ok: true,
+            text: res.verified
+              ? (uk ? `Вузол #${nodeId} прив’язано до цього хаба` : `Node #${nodeId} bound to this Hub`)
+              : (uk ? `Збережено локально на хабі (очікує ACK від вузла #${nodeId})` : `Saved locally on Hub (awaiting node #${nodeId} ACK)`),
+          });
+        } else {
+          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+        }
+      } else {
+        const res = await esp32WifiService.bindNode(nodeId, mac);
+        if (res.ok) {
+          setBindFeedback({
+            ok: true,
+            text: res.verified
+              ? (uk ? `Вузол #${nodeId} прив’язано до цього хаба` : `Node #${nodeId} bound to this Hub`)
+              : (uk ? `Збережено локально на хабі (очікує ACK від вузла #${nodeId})` : `Saved locally on Hub (awaiting node #${nodeId} ACK)`),
+          });
+        } else {
+          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+        }
+      }
+    } finally {
+      setBindBusyId(null);
+    }
+  };
+
+  const handleConfirmUnbind = async (nodeId: number) => {
+    setBindBusyId(nodeId);
+    setBindFeedback(null);
+    setForgetError(null);
+    try {
+      if (isMqttControlMode) {
+        const res = await mqttCloudService.sendUnbindNodeCommand(nodeId);
+        setConfirmUnbindId(null);
+        if (res.ok) {
+          setBindFeedback({
+            ok: true,
+            text: uk ? `Вузол #${nodeId} відв’язано від цього хаба` : `Node #${nodeId} unbound from this Hub`,
+          });
+        } else {
+          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+        }
+      } else {
+        const res = await esp32WifiService.unbindNode(nodeId);
+        setConfirmUnbindId(null);
+        if (res.ok) {
+          setBindFeedback({
+            ok: true,
+            text: uk ? `Вузол #${nodeId} відв’язано від цього хаба` : `Node #${nodeId} unbound from this Hub`,
+          });
+        } else {
+          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+        }
+      }
+    } finally {
+      setBindBusyId(null);
     }
   };
 
@@ -942,6 +1040,26 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
               </div>
             )}
 
+            {bindFeedback && (
+              <div
+                role={bindFeedback.ok ? 'status' : 'alert'}
+                className={`mb-3 rounded-xl border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
+                  bindFeedback.ok
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-200'
+                }`}
+              >
+                <span>{bindFeedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setBindFeedback(null)}
+                  className="font-bold opacity-80 hover:opacity-100 cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
             {knownNodes.length === 0 ? (
               <div
                 className="rounded-xl border border-dashed p-6 text-center text-sm"
@@ -974,7 +1092,15 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 <div className={layoutClass}>
                   {sortedKnown.map((node) => {
                     const isHub = Boolean(node.local || node.id === 1);
-                    const canForget = !node.online && !isHub && node.id >= 2;
+                    const isRemoteNode = !isHub && node.id >= 2;
+                    const nodeMac = (node.boundMac || node.mac || '').trim().toUpperCase();
+                    const shortMac = formatShortMac(nodeMac);
+                    const isBound = Boolean(node.bound);
+                    const canBind = isRemoteNode && !isBound && Boolean(nodeMac);
+                    const canUnbind = isRemoteNode && (isBound || node.online);
+                    const canForget = !node.online && isRemoteNode;
+                    const isBusy = bindBusyId === node.id;
+                    const remoteCmdBlocked = isMqttControlMode && Boolean(mqttTargetBlock);
                     const isRow = cnt >= 2 && cnt <= 5;
                     const wrapCls = isRow ? 'sm:flex-1 sm:min-w-[110px]' : '';
                     return (
@@ -991,6 +1117,75 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                               : undefined
                           }
                         />
+                        {isRemoteNode && (
+                          <div className="flex flex-wrap items-center justify-center gap-1 px-0.5 text-[10px]">
+                            {shortMac && (
+                              <span
+                                title={nodeMac}
+                                className="font-mono opacity-80"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                {shortMac}
+                              </span>
+                            )}
+                            <span
+                              className={`px-1.5 py-0.5 rounded border font-semibold leading-tight ${
+                                isBound
+                                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {isBound
+                                ? (uk ? 'Прив’язаний' : 'Bound')
+                                : (uk ? 'Не прив’язаний' : 'Unbound')}
+                            </span>
+                          </div>
+                        )}
+                        {canBind && (
+                          <button
+                            type="button"
+                            disabled={isBusy || remoteCmdBlocked}
+                            title={remoteCmdBlocked ? mqttTargetBlock?.message : nodeMac}
+                            onClick={() => handleBindNode(node.id, nodeMac)}
+                            className="w-full min-h-[28px] px-2 py-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                          >
+                            <Link2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>{uk ? 'Прив’язати сюди' : 'Bind here'}</span>
+                          </button>
+                        )}
+                        {canUnbind && (
+                          confirmUnbindId === node.id ? (
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isBusy || remoteCmdBlocked}
+                                onClick={() => handleConfirmUnbind(node.id)}
+                                className="flex-1 min-h-[28px] px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {uk ? 'Підтвердити' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmUnbindId(null)}
+                                className="min-h-[28px] px-2 py-1 rounded-lg border text-[10px] font-semibold cursor-pointer"
+                                style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
+                              >
+                                {uk ? 'Ні' : 'No'}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy || remoteCmdBlocked}
+                              title={remoteCmdBlocked ? mqttTargetBlock?.message : undefined}
+                              onClick={() => setConfirmUnbindId(node.id)}
+                              className="w-full min-h-[28px] px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                            >
+                              <Unlink2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span>{uk ? 'Відв’язати' : 'Unbind'}</span>
+                            </button>
+                          )
+                        )}
                         {canForget && (
                           confirmForgetId === node.id ? (
                             <div className="flex items-center justify-center gap-1">
