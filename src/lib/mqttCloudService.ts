@@ -152,6 +152,7 @@ export function buildMqttWssUrl(host: string, wsPort?: number): string {
 
 export function sanitizeMqttPrefix(raw: string): string {
   let s = raw.trim().replace(/\s+/g, '');
+  while (s.startsWith('/')) s = s.slice(1);
   while (s.endsWith('/')) s = s.slice(0, -1);
   if (s.endsWith('/#')) s = s.slice(0, -2);
   while (s.endsWith('/')) s = s.slice(0, -1);
@@ -1596,12 +1597,13 @@ class MqttCloudService {
     const subTopic = rest.slice(slashIdx + 1);
 
     const nowMs = Date.now();
+    const prevSelectedExists = Boolean(this.selectedHubId && this.hubs.has(this.selectedHubId));
     this.upsertHub(hubId, { lastSeenMs: nowMs });
     if (!this.selectedHubId) {
       this.selectedHubId = hubId;
       safeSetItem(LS_SELECTED_HUB, hubId);
     }
-    const isSelected = hubId === this.selectedHubId;
+    let isSelected = hubId === this.selectedHubId;
     const cache = this.getOrCreateHubCache(hubId);
 
     if (subTopic === 'presence') {
@@ -1617,7 +1619,19 @@ class MqttCloudService {
           parsed = null;
         }
       }
-      isOnline = statusRaw === 'online';
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.online === 'boolean') {
+          isOnline = parsed.online;
+          if (!statusRaw) statusRaw = isOnline ? 'online' : 'offline';
+        } else if (typeof parsed.status === 'string' && parsed.status.trim()) {
+          isOnline = statusRaw !== 'offline' && statusRaw !== 'false';
+        } else {
+          isOnline = true;
+          statusRaw = 'online';
+        }
+      } else {
+        isOnline = statusRaw === 'online';
+      }
       this.upsertHub(hubId, {
         online: isOnline,
         lastSeenMs: nowMs,
@@ -1627,6 +1641,11 @@ class MqttCloudService {
         uptimeSec: typeof parsed?.uptimeSec === 'number' ? parsed.uptimeSec : undefined,
         onlineCount: typeof parsed?.onlineCount === 'number' ? parsed.onlineCount : undefined,
       });
+      if (!isSelected && !prevSelectedExists && isOnline) {
+        this.selectedHubId = hubId;
+        safeSetItem(LS_SELECTED_HUB, hubId);
+        isSelected = true;
+      }
       cache.hubStatus = isOnline ? 'online' : 'offline';
       cache.lastStatusRaw = statusRaw || trimmed;
       if (isOnline) {
@@ -2085,12 +2104,13 @@ class MqttCloudService {
           pktUptime !== cache.lastStateUptimeSec;
         const isPayloadChangedCache =
           cache.lastStateRaw !== '' && text !== cache.lastStateRaw;
-        const isTsFreshCache = pktTs !== null && Math.abs(nowSec - pktTs) <= 60;
+        const isTsFreshCache = pktTs !== null && Math.abs(nowSec - pktTs) <= 120;
         const isFreshCache =
           !isRetained ||
           isUptimeAdvancingCache ||
           isPayloadChangedCache ||
-          (cache.hubStatus !== 'offline' && isTsFreshCache);
+          isTsFreshCache ||
+          cache.hubStatus !== 'offline';
 
         const hubIpFromList =
           d.devices && Array.isArray(d.devices.list)
@@ -2121,6 +2141,11 @@ class MqttCloudService {
         if (typeof d.allowOta === 'boolean') cache.allowOta = d.allowOta;
         if (typeof d.allowEeprom === 'boolean') cache.allowEeprom = d.allowEeprom;
 
+        if (!isSelected && !prevSelectedExists && isFreshCache) {
+          this.selectedHubId = hubId;
+          safeSetItem(LS_SELECTED_HUB, hubId);
+          isSelected = true;
+        }
         if (!isSelected) {
           this.notify();
           return;
@@ -2135,24 +2160,23 @@ class MqttCloudService {
           pktUptime !== this.lastStateUptimeSec;
         const isPayloadChanged =
           this.lastStateRaw !== '' && text !== this.lastStateRaw;
-        const isTsFresh = pktTs !== null && Math.abs(nowSec - pktTs) <= 60;
+        const isTsFresh = pktTs !== null && Math.abs(nowSec - pktTs) <= 120;
 
         this.lastState = d;
         this.lastStateUptimeSec = pktUptime;
         this.lastStateRaw = text;
 
-        // Non-retained packets are always live.
-        // Brokers that forward retained=true on live updates (e.g. retain-as-published)
-        // are also treated as live if uptime/payload advances or if status is not 'offline' and ts is fresh.
-        // A stale retained state delivered on subscribe still NEVER overrides status='offline'.
+        // Non-retained packets are always live; retained live updates (retain-as-published)
+        // are also treated as online when uptime/payload changes or ts is fresh.
         const isFreshLiveState =
           !isRetained ||
           isUptimeAdvancing ||
           isPayloadChanged ||
-          (this.hubStatus !== 'offline' && isTsFresh);
+          isTsFresh ||
+          this.hubStatus !== 'offline';
 
         if (isFreshLiveState) {
-          this.lastUpdateMs = Date.now();
+          this.lastUpdateMs = nowMs;
           this.hubStatus = 'online';
         }
         const hubIsOnline = isFreshLiveState || this.hubStatus === 'online';
@@ -2828,7 +2852,12 @@ class MqttCloudService {
           let val = raw.toLowerCase();
           if (raw.startsWith('{')) {
             try {
-              val = String(JSON.parse(raw).status || '').trim().toLowerCase();
+              const p = JSON.parse(raw);
+              if (typeof p.online === 'boolean') {
+                val = p.online ? 'online' : 'offline';
+              } else {
+                val = String(p.status || '').trim().toLowerCase();
+              }
             } catch {
               // ignore malformed json
             }

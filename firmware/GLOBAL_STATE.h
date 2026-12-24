@@ -194,6 +194,21 @@ inline const NimBLEUUID CHAR_RX_UUID("0000ff02-0000-1000-8000-00805f9b34fb");
 // WiFi Configuration (inline definitions)
 inline const char* DEFAULT_AP_PREFIX = "JBD-BMS";
 inline const char* DEFAULT_AP_PASSWORD = "12345678";
+
+// Hardware suffix derived strictly from the last 3 bytes of the factory eFuse MAC
+// (never WiFi.macAddress() and never any NVS / cfg_bak value).
+inline String getHardwareHubSuffix() {
+  uint64_t efuse = ESP.getEfuseMac();
+  const uint8_t* b = (const uint8_t*)&efuse;
+  char buf[7];
+  snprintf(buf, sizeof(buf), "%02x%02x%02x", b[3], b[4], b[5]);
+  return String(buf);
+}
+
+inline String getHardwareHubId() {
+  return String("jbd-hub-") + getHardwareHubSuffix();
+}
+
 inline String wifiSSID = "";
 inline String wifiPassword = "";
 inline bool wifiConfigured = false;

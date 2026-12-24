@@ -66,6 +66,7 @@ inline void loadMqttConfig() {
   mqttUser.trim();
   mqttPrefix.trim();
   mqttAppUrl.trim();
+  while (mqttPrefix.startsWith("/")) mqttPrefix.remove(0, 1);
   while (mqttPrefix.endsWith("/")) mqttPrefix.remove(mqttPrefix.length() - 1);
   while (mqttAppUrl.endsWith("/")) mqttAppUrl.remove(mqttAppUrl.length() - 1);
   if (mqttHost.length() == 0) mqttHost = DEFAULT_MQTT_HOST;
@@ -93,6 +94,7 @@ inline bool saveMqttConfig(
   cleanHost.trim();
   String cleanPrefix = prefix;
   cleanPrefix.trim();
+  while (cleanPrefix.startsWith("/")) cleanPrefix.remove(0, 1);
   while (cleanPrefix.endsWith("/")) cleanPrefix.remove(cleanPrefix.length() - 1);
   if (port == 0 && (enabled || cleanHost.length() > 0)) port = 8883;
   String cleanAppUrl = appUrl;
@@ -229,20 +231,6 @@ inline unsigned long lastMqttReconnectAttempt = 0;
 inline unsigned long lastMqttPublishMs = 0;
 inline unsigned long lastMqttHeartbeatMs = 0;
 
-// Hardware Hub identity derived strictly from the last 3 bytes of the factory eFuse MAC
-// (never WiFi.macAddress() and never any NVS / cfg_bak value).
-inline String getHardwareHubSuffix() {
-  uint64_t efuse = ESP.getEfuseMac();
-  const uint8_t* b = (const uint8_t*)&efuse;
-  char buf[7];
-  snprintf(buf, sizeof(buf), "%02x%02x%02x", b[3], b[4], b[5]);
-  return String(buf);
-}
-
-inline String getHardwareHubId() {
-  return String("jbd-hub-") + getHardwareHubSuffix();
-}
-
 inline String mqttTopic(const char* suffix) {
   return mqttPrefix + "/hubs/" + getHardwareHubId() + "/" + suffix;
 }
@@ -261,11 +249,12 @@ inline bool mqttPublishPresence(bool online) {
   snprintf(
     buf,
     sizeof(buf),
-    "{\"status\":\"%s\",\"hubId\":\"%s\",\"fw\":\"%s\",\"ip\":\"%s\",\"ch\":%d,\"uptimeSec\":%lu,\"onlineCount\":%u}",
-    online ? "online" : "offline",
+    "{\"hubId\":\"%s\",\"online\":%s,\"status\":\"%s\",\"ip\":\"%s\",\"fw\":\"%s\",\"ch\":%d,\"uptimeSec\":%lu,\"onlineCount\":%u}",
     hubId.c_str(),
-    FW_VERSION,
+    online ? "true" : "false",
+    online ? "online" : "offline",
     ipStr.c_str(),
+    FW_VERSION,
     (int)hubChannel,
     (unsigned long)(millis() / 1000UL),
     (unsigned int)onlineCnt
@@ -1962,7 +1951,7 @@ inline void mqttReconnectNonBlocking() {
 
   String clientId = getHardwareHubId();
   String willTopic = mqttTopic("presence");
-  String willPayload = "{\"status\":\"offline\",\"hubId\":\"" + clientId + "\"}";
+  String willPayload = "{\"hubId\":\"" + clientId + "\",\"online\":false,\"status\":\"offline\"}";
   Serial.printf("[MQTT] Connecting to %s:%d as %s...\n", mqttHost.c_str(), mqttPort > 0 ? mqttPort : 8883, clientId.c_str());
 
   bool ok = mqttClient.connect(

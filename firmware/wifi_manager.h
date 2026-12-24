@@ -347,7 +347,7 @@ inline String getRoleAPName() {
 #if defined(FW_ROLE_REPEATER)
   return "JBD-Repeater-Setup";
 #elif defined(FW_ROLE_HUB)
-  return "JBD-Hub";
+  return String("JBD-Hub-") + getHardwareHubSuffix();
 #else
   return "JBD-Node-" + String(nodeId);
 #endif
