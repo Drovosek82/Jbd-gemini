@@ -14,11 +14,12 @@ export interface FriendlyErrorInput {
   rawError?: string | null;
   errorCode?: string | null;
   errorText?: string | null;
+  cmdTopic?: string | null;
   lang: 'uk' | 'en';
 }
 
 export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
-  const { domain, rawError, errorCode, errorText, lang } = input;
+  const { domain, rawError, errorCode, errorText, cmdTopic, lang } = input;
   const uk = lang === 'uk';
   const combined = [errorCode, errorText, rawError].filter(Boolean).join(' ').trim();
   const low = combined.toLowerCase();
@@ -246,14 +247,15 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
     };
   }
   if (low.includes('hub_no_response')) {
+    const targetCmdTopic = cmdTopic?.trim() || '<prefix>/hubs/<hubId>/cmd';
     return {
       title: uk ? 'Хаб не відповів на команду оновлення' : 'The Hub did not respond to the update command',
       whatHappened: uk
         ? 'За 15 секунд не надійшов ні реальний статус оновлення, ні відповідь на команду від хаба.'
         : 'No real update status or command reply was received from the Hub within 15 seconds.',
       whatToDo: uk
-        ? 'Перевірте: дозвіл віддаленого оновлення на сторінці хаба, права акаунта керування (публікація в <prefix>/cmd), що хаб онлайн.'
-        : 'Check: remote update permission on the Hub page, control account permissions (publish to <prefix>/cmd), and that the Hub is online.',
+        ? `Перевірте: дозвіл віддаленого оновлення на сторінці хаба, права акаунта керування (публікація в ${targetCmdTopic}), що хаб онлайн.`
+        : `Check: remote update permission on the Hub page, control account permissions (publish to ${targetCmdTopic}), and that the Hub is online.`,
       techDetail,
     };
   }

@@ -1651,9 +1651,10 @@ class MqttCloudService {
     return false;
   }
 
-  private getSelectedCmdTopic(prefix: string): string | null {
-    if (!this.selectedHubId) return null;
-    return `${prefix}/hubs/${this.selectedHubId}/cmd`;
+  public getSelectedCmdTopic(prefix?: string): string | null {
+    const cleanPrefix = sanitizeMqttPrefix(prefix ?? this.config.prefix);
+    if (!cleanPrefix || !this.selectedHubId) return null;
+    return `${cleanPrefix}/hubs/${this.selectedHubId}/cmd`;
   }
 
   private markAllNodesOffline() {

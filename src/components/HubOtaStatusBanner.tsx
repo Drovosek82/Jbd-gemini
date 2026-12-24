@@ -32,13 +32,18 @@ export function formatOtaBytes(bytes: number): string {
   return `${(kb / 1024).toFixed(2)} MB`;
 }
 
-export function formatOtaError(err: string | undefined, lang: 'uk' | 'en'): string {
+export function formatOtaError(
+  err: string | undefined,
+  lang: 'uk' | 'en',
+  cmdTopic?: string | null
+): string {
   const code = (err || '').trim();
   if (!code) return lang === 'uk' ? 'Невідома помилка' : 'Unknown error';
   const info = getFriendlyError({
     domain: 'ota',
     errorCode: code,
     rawError: code,
+    cmdTopic,
     lang,
   });
   return `${info.title} (${code})`;
@@ -543,10 +548,15 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
 
       {/* Prominent Error Box with Exact Code & Hint */}
       {isErr && (() => {
+        const mqttPrefixLabel = sanitizeMqttPrefix(mqttCloudService.config.prefix) || '<prefix>';
+        const selectedCmdTopic = mqttCloudService.getSelectedCmdTopic(mqttPrefixLabel);
+        const cmdTopicLabel =
+          selectedCmdTopic || `${mqttPrefixLabel}/hubs/${mqttCloudService.selectedHubId || '<hubId>'}/cmd`;
         const hint = getFriendlyError({
           domain: 'ota',
           errorCode: status.error,
           rawError: status.error,
+          cmdTopic: cmdTopicLabel,
           lang,
         });
         const traceLines =
@@ -615,10 +625,9 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
         };
 
         const isNoResponseErr = status.error === 'hub_no_response';
-        const mqttPrefixLabel = sanitizeMqttPrefix(mqttCloudService.config.prefix) || '<prefix>';
         const noResponseText = uk
-          ? `Хаб не відповів на команду оновлення. Перевірте: дозвіл віддаленого оновлення на сторінці хаба, права акаунта керування (публікація в ${mqttPrefixLabel}/cmd), що хаб онлайн.`
-          : `The Hub did not respond to the update command. Check: remote update permission on the Hub page, control account permissions (publish to ${mqttPrefixLabel}/cmd), and that the Hub is online.`;
+          ? `Хаб не відповів на команду оновлення. Перевірте: дозвіл віддаленого оновлення на сторінці хаба, права акаунта керування (публікація в ${cmdTopicLabel}), що хаб онлайн.`
+          : `The Hub did not respond to the update command. Check: remote update permission on the Hub page, control account permissions (publish to ${cmdTopicLabel}), and that the Hub is online.`;
 
         const handleRetryOta = () => {
           const expectedVer = status.expectedVersion || status.version;

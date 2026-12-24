@@ -1978,7 +1978,9 @@ inline void mqttReconnectNonBlocking() {
     }
     diagLogEvent(DIAG_EVT_MQTT, DIAG_LVL_INFO, "MQTT connected");
     Serial.println("[MQTT] Connected (TLS verified)");
-    if (mqttPublishPresence(true)) diagMqttPubOk++; else diagMqttPubFail++;
+    bool presenceOk = mqttPublishPresence(true);
+    if (presenceOk) diagMqttPubOk++; else diagMqttPubFail++;
+    Serial.printf("[MQTT] Topics prefix=%s/hubs/%s (presence_ok=%d)\n", mqttPrefix.c_str(), clientId.c_str(), presenceOk ? 1 : 0);
     mqttClient.subscribe(mqttTopic("cmd").c_str());
     mqttPublishOtaStatus(mqttOtaState.c_str(), mqttOtaMessage.length() > 0 ? mqttOtaMessage : "Ready");
     mqttPublishState();
