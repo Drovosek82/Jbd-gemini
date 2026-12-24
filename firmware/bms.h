@@ -2,9 +2,13 @@
 #pragma once
 
 #include "GLOBAL_STATE.h"
+#pragma push_macro("Serial")
+#undef Serial
 #include <Preferences.h>
+#pragma pop_macro("Serial")
 
 #if !defined(FW_ROLE_REPEATER)
+inline bool diagBleEverConnected[MAX_LOCAL_BMS] = {false};
 
 // Full 52-Register EEPROM Map & 11 Error Counters (JBD BMS / Overkill Solar Specification)
 #define REG_DESIGN_CAP      0x10
@@ -211,14 +215,28 @@ class MyClientCallback : public NimBLEClientCallbacks {
   void onConnect(NimBLEClient* pclient) override {
     int slotIdx = findSlotByClient(pclient);
     Serial.printf("[BLE] Connected to GATT server (slot %d)\n", slotIdx);
+    if (slotIdx >= 0 && slotIdx < MAX_LOCAL_BMS) {
+      bmsSlots[slotIdx].connectedSinceMs = millis();
+      if (pclient && pclient->isConnected()) {
+        bmsSlots[slotIdx].lastRssi = pclient->getRssi();
+      }
+    }
   }
 
   void onDisconnect(NimBLEClient* pclient) override {
     int slotIdx = findSlotByClient(pclient);
-    Serial.printf("[BLE] Disconnected from GATT server (slot %d)\n", slotIdx);
+    int lastErr = pclient ? pclient->getLastError() : 0;
+    Serial.printf("[BLE] Disconnected from GATT server (slot %d, err=%d)\n", slotIdx, lastErr);
     if (slotIdx >= 0 && slotIdx < MAX_LOCAL_BMS) {
       BmsSlot& sl = bmsSlots[slotIdx];
       sl.connected = false;
+      sl.connectedSinceMs = 0;
+      sl.lastDisconnectCode = lastErr;
+      if (sl.lastDisconnectReason[0] == '\0') {
+        snprintf(sl.lastDisconnectReason, sizeof(sl.lastDisconnectReason), "link_lost");
+      }
+      diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_WARN, "BLE S%d disc:%s (%d)",
+                    slotIdx, sl.lastDisconnectReason, lastErr);
       sl.bleRxLen = 0;
       sl.newDataReceived = false;
       sl.pTxCharacteristic = nullptr;
@@ -269,6 +287,7 @@ inline void notifyCallback(NimBLERemoteCharacteristic* pChar,
 
   if (sl.bleRxLen + length > sizeof(sl.bleRxBuffer)) {
     Serial.printf("[BLE][S%d] Buffer overflow - reset\n", slotIdx);
+    sl.parseErrorCount++;
     sl.bleRxLen = 0;
     memset(sl.bleRxBuffer, 0, sizeof(sl.bleRxBuffer));
     return;
@@ -282,6 +301,7 @@ inline void notifyCallback(NimBLERemoteCharacteristic* pChar,
     uint16_t expectedLen = (uint16_t)payloadLen + 7;
     if (expectedLen > sizeof(sl.bleRxBuffer)) {
       Serial.printf("[BLE][S%d] Invalid expected length %u - reset\n", slotIdx, (unsigned)expectedLen);
+      sl.parseErrorCount++;
       sl.bleRxLen = 0;
       memset(sl.bleRxBuffer, 0, sizeof(sl.bleRxBuffer));
       return;
@@ -303,6 +323,7 @@ inline void notifyCallback(NimBLERemoteCharacteristic* pChar,
         sl.bmsResponseLength = expectedLen;
         sl.newDataReceived = true;
       } else {
+        sl.parseErrorCount++;
         Serial.printf("[BLE][S%d] Packet error (hdr=%d stop=%d crc=%d exp=0x%04X got=0x%04X)\n",
                       slotIdx, headerOk ? 1 : 0, stopOk ? 1 : 0, crcOk ? 1 : 0, expectedSum, packetSum);
       }
@@ -404,6 +425,7 @@ inline bool sendBMSCommand(const uint8_t* cmd, size_t cmdLen, uint32_t timeout, 
   }
 
   Serial.printf("[BMS][S%d] Failed to get response after retries\n", slotIdx);
+  sl.parseErrorCount++;
   return false;
 }
 
@@ -419,6 +441,7 @@ inline bool readBasicInfo(int slotIdx) {
   }
 
   if (sl.bmsResponseLength < 0x1D || sl.bmsResponse[1] != 0x03 || sl.bmsResponse[2] != 0x00) {
+    sl.parseErrorCount++;
     Serial.printf("[BMS][S%d] 0xDD 0x03: invalid response len=%u reg=0x%02X status=0x%02X\n",
                   slotIdx, (unsigned)sl.bmsResponseLength, sl.bmsResponse[1], sl.bmsResponse[2]);
     return false;
@@ -482,6 +505,7 @@ inline bool readCellVoltages(int slotIdx) {
   }
 
   if (sl.bmsResponseLength < 7 || sl.bmsResponse[1] != 0x04 || sl.bmsResponse[2] != 0x00) {
+    sl.parseErrorCount++;
     Serial.printf("[BMS][S%d] 0xDD 0x04: response error reg=0x%02X status=0x%02X\n",
                   slotIdx, sl.bmsResponse[1], sl.bmsResponse[2]);
     return false;
@@ -491,6 +515,7 @@ inline bool readCellVoltages(int slotIdx) {
   size_t expectedLength = 4 + (cellsInPacket * 2) + 3;
 
   if (sl.bmsResponseLength < expectedLength) {
+    sl.parseErrorCount++;
     Serial.printf("[BMS][S%d] 0xDD 0x04: short packet len=%u expected=%u\n",
                   slotIdx, (unsigned)sl.bmsResponseLength, (unsigned)expectedLength);
     return false;
@@ -717,6 +742,13 @@ inline void initBMS() {
     bmsSlots[i].isBusy = false;
     bmsSlots[i].lastPollMs = 0;
     bmsSlots[i].lastReconnectMs = 0;
+    bmsSlots[i].connectedSinceMs = 0;
+    bmsSlots[i].reconnectCount = 0;
+    bmsSlots[i].parseErrorCount = 0;
+    bmsSlots[i].lastRssi = 0;
+    bmsSlots[i].lastDisconnectCode = 0;
+    bmsSlots[i].lastDisconnectReason[0] = '\0';
+    diagBleEverConnected[i] = false;
   }
 
   if (!NimBLEDevice::getInitialized()) {
@@ -806,13 +838,16 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
   }
 
   if (!ok) {
-    Serial.printf("[BLE][S%d] Connect failed for %s\n", slotIdx, mac.c_str());
+    sl.lastDisconnectCode = sl.pClient ? sl.pClient->getLastError() : -1;
+    snprintf(sl.lastDisconnectReason, sizeof(sl.lastDisconnectReason), "connect_failed");
+    Serial.printf("[BLE][S%d] Connect failed for %s (err=%d)\n", slotIdx, mac.c_str(), sl.lastDisconnectCode);
     return false;
   }
 
   NimBLERemoteService* pRemoteService = sl.pClient->getService(SERVICE_UUID);
   if (!pRemoteService) {
     Serial.printf("[BLE][S%d] JBD service 0xFF00 not found\n", slotIdx);
+    snprintf(sl.lastDisconnectReason, sizeof(sl.lastDisconnectReason), "service_missing");
     sl.pClient->disconnect();
     return false;
   }
@@ -822,6 +857,7 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
 
   if (!sl.pTxCharacteristic || !sl.pRxCharacteristic) {
     Serial.printf("[BLE][S%d] Characteristics 0xFF01/0xFF02 not found\n", slotIdx);
+    snprintf(sl.lastDisconnectReason, sizeof(sl.lastDisconnectReason), "char_missing");
     sl.pClient->disconnect();
     return false;
   }
@@ -849,6 +885,15 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
   sl.mac = mac;
   sl.name = name.length() > 0 ? name : String("JBD-BMS");
   sl.addrType = usedType;
+  sl.connectedSinceMs = millis();
+  sl.lastDisconnectReason[0] = '\0';
+  sl.lastRssi = (sl.pClient && sl.pClient->isConnected()) ? sl.pClient->getRssi() : 0;
+  if (diagBleEverConnected[slotIdx]) {
+    sl.reconnectCount++;
+  } else {
+    diagBleEverConnected[slotIdx] = true;
+  }
+  diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "BLE S%d conn (%d dBm)", slotIdx, sl.lastRssi);
 
   // Read BMS hardware/device name once after each successful BLE connection
   delay(100);
@@ -874,6 +919,8 @@ inline bool connectToBMS(const String& mac, const String& name) {
 inline void disconnectBMS(int slotIdx = 0) {
   if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
   BmsSlot& sl = bmsSlots[slotIdx];
+  snprintf(sl.lastDisconnectReason, sizeof(sl.lastDisconnectReason),
+           "%s", nodeOtaInProgress ? "ble_ota_deinit" : "user_disconnect");
   if (sl.pClient) {
     if (sl.pTxCharacteristic != nullptr && sl.lastNotifiedTxChar == sl.pTxCharacteristic && sl.pClient->isConnected()) {
       sl.pTxCharacteristic->unsubscribe();
@@ -884,6 +931,7 @@ inline void disconnectBMS(int slotIdx = 0) {
     }
   }
   sl.connected = false;
+  sl.connectedSinceMs = 0;
   sl.bleRxLen = 0;
   sl.newDataReceived = false;
 }

@@ -241,6 +241,38 @@ nav::-webkit-scrollbar{display:none}
 .src-add-btn{background:transparent;border:1px dashed var(--ac);color:var(--ac);padding:7px 11px;border-radius:10px;font-size:11px;font-weight:600;cursor:pointer}
 .src-add-btn:hover{background:rgba(34,211,238,.10)}
 /*/ROLE:hub,node*/
+.ebanner.brownout{background:rgba(239,68,68,.20);border:2px solid var(--err);box-shadow:0 0 0 1px rgba(248,113,113,.25)}
+.ebanner.brownout .ebanner-t{font-size:13px}
+.diag-hdr{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;background:var(--sur);border:1px solid var(--brd);border-radius:14px;padding:12px 14px;margin-bottom:12px}
+.diag-acts{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.diag-warn-box{display:none;background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.45);border-radius:14px;padding:11px 13px;margin-bottom:12px}
+.diag-warn-box.show{display:block}
+.diag-warn-item{font-size:11px;line-height:1.45;padding:4px 0;border-bottom:1px solid rgba(251,191,36,.22)}
+.diag-warn-item:last-child{border-bottom:none;padding-bottom:0}
+.diag-warn-item.er{color:var(--err);font-weight:600}
+.diag-warn-item.wn{color:var(--txt)}
+details.diag-sec{background:var(--sur);border:1px solid var(--brd);border-radius:14px;margin-bottom:10px;overflow:hidden}
+details.diag-sec>summary{list-style:none;cursor:pointer;padding:11px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:700;user-select:none;background:var(--sur)}
+details.diag-sec>summary::-webkit-details-marker{display:none}
+details.diag-sec>summary:hover{background:var(--sur2)}
+.diag-sum-l{display:flex;align-items:center;gap:7px;min-width:0}
+.diag-sum-arr{display:inline-block;font-size:10px;color:var(--mut);transition:transform .15s}
+details.diag-sec[open]>summary .diag-sum-arr{transform:rotate(90deg)}
+.diag-body{padding:10px 14px 12px;border-top:1px solid var(--brd)}
+.diag-kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:4px 16px}
+.diag-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:11px;padding:5px 0;border-bottom:1px solid var(--brd)}
+.diag-k{color:var(--mut)}
+.diag-v{font-weight:700;text-align:right;word-break:break-word;color:var(--txt)}
+.diag-v.ok{color:var(--ac2)}
+.diag-v.wn{color:var(--warn)}
+.diag-v.er{color:var(--err)}
+.diag-evt-list{display:flex;flex-direction:column;gap:6px;max-height:280px;overflow-y:auto}
+.diag-evt-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;border-radius:9px;border:1px solid var(--brd);background:var(--sur2);font-size:11px}
+.diag-evt-row.pre{border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.08)}
+.diag-evt-row.bo{border-color:rgba(248,113,113,.65);background:rgba(248,113,113,.10)}
+.diag-evt-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.diag-log-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.diag-term{margin:0;padding:10px;max-height:280px;overflow:auto;background:var(--sur2);border:1px solid var(--brd);border-radius:10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.45;white-space:pre-wrap;word-break:break-word;color:var(--txt)}
 </style>
 </head>
 <body>
@@ -254,6 +286,7 @@ nav::-webkit-scrollbar{display:none}
   <button type="button" class="tab"    id="tab-disp"   onclick="gNav('disp',this)">🖥 {{Дисплей||Display}}</button>
   <button type="button" class="tab"    id="tab-ota"    onclick="gNav('ota',this)">⬆ {{Оновлення||Updates}}</button>
   <button type="button" class="tab"    id="tab-eeprom" onclick="gNav('eeprom',this)">⚙ EEPROM</button>
+  <button type="button" class="tab"    id="tab-diag"   onclick="gNav('diag',this)">🩺 {{Діагностика||Diagnostics}}</button>
 <!--/ROLE:hub-->
 <!--ROLE:node-->
   <button type="button" class="tab on" id="tab-bat"    onclick="gNav('bat',this)">🔋 {{Батарея||Battery}}</button>
@@ -262,11 +295,13 @@ nav::-webkit-scrollbar{display:none}
   <button type="button" class="tab"    id="tab-disp"   onclick="gNav('disp',this)">🖥 {{Дисплей||Display}}</button>
   <button type="button" class="tab"    id="tab-ota"    onclick="gNav('ota',this)">⬆ {{Оновлення||Updates}}</button>
   <button type="button" class="tab"    id="tab-eeprom" onclick="gNav('eeprom',this)">⚙ EEPROM</button>
+  <button type="button" class="tab"    id="tab-diag"   onclick="gNav('diag',this)">🩺 {{Діагностика||Diagnostics}}</button>
 <!--/ROLE:node-->
 <!--ROLE:repeater-->
   <button type="button" class="tab on" id="tab-espnow" onclick="gNav('espnow',this)">🔗 ESP-NOW</button>
   <button type="button" class="tab"    id="tab-net"    onclick="gNav('net',this)">📡 {{Мережа||Network}}</button>
   <button type="button" class="tab"    id="tab-ota"    onclick="gNav('ota',this)">⬆ {{Оновлення||Updates}}</button>
+  <button type="button" class="tab"    id="tab-diag"   onclick="gNav('diag',this)">🩺 {{Діагностика||Diagnostics}}</button>
 <!--/ROLE:repeater-->
 </nav>
 <script>
@@ -279,6 +314,7 @@ function gNav(id, el) {
   var pg = document.getElementById('pg-' + id);
   if (pg) pg.classList.add('on');
   if (el && el.classList) el.classList.add('on');
+  if (typeof setDiagTabActive === 'function') setDiagTabActive(id === 'diag');
   /*ROLE:hub,node*/
   if (id === 'bms' || id === 'net') {
     if (typeof loadBleNetState === 'function') loadBleNetState();
@@ -294,9 +330,9 @@ function gNav(id, el) {
     if (typeof pollData === 'function') pollData();
   }
   /*/ROLE:hub,node*/
-  /*ROLE:hub*/
+  /*ROLE:hub,repeater*/
   if (id === 'net' && typeof loadCloudConfig === 'function') loadCloudConfig();
-  /*/ROLE:hub*/
+  /*/ROLE:hub,repeater*/
   /*ROLE:repeater*/
   if (id === 'espnow' && typeof loadEspnowDiscovery === 'function') loadEspnowDiscovery();
   /*/ROLE:repeater*/
@@ -339,6 +375,15 @@ function gNav(id, el) {
       <div class="ebanner-t">{{Конфлікт Node ID 1||Node ID 1 Conflict}}</div>
       <div class="ebanner-d" id="idConflictText"></div>
     </div>
+  </div>
+
+  <div class="ebanner brownout" id="brownoutBannerHome" role="alert">
+    <span style="font-size:18px;line-height:1">⚡</span>
+    <div style="flex:1">
+      <div class="ebanner-t">{{Живлення нестабільне: перевірте кабель, блок живлення та підключене обладнання||Unstable power supply: check cable, power adapter, and connected hardware}}</div>
+      <div class="ebanner-d" id="brownoutHomeSub"></div>
+    </div>
+    <button type="button" class="ber" style="padding:5px 10px" onclick="gNav('diag',document.getElementById('tab-diag'))">🩺 {{Діагностика||Diagnostics}}</button>
   </div>
 
   <div class="wbanner" id="warnBanner" role="alert">
@@ -523,6 +568,14 @@ function gNav(id, el) {
     </div>
     <button type="button" class="ber" style="padding:5px 10px" onclick="gNav('espnow',document.getElementById('tab-espnow'))">ESP-NOW</button>
   </div>
+  <div class="ebanner brownout" id="brownoutBannerHome" role="alert">
+    <span style="font-size:18px;line-height:1">⚡</span>
+    <div style="flex:1">
+      <div class="ebanner-t">{{Живлення нестабільне: перевірте кабель, блок живлення та підключене обладнання||Unstable power supply: check cable, power adapter, and connected hardware}}</div>
+      <div class="ebanner-d" id="brownoutHomeSub"></div>
+    </div>
+    <button type="button" class="ber" style="padding:5px 10px" onclick="gNav('diag',document.getElementById('tab-diag'))">🩺 {{Діагностика||Diagnostics}}</button>
+  </div>
   <div class="src-sw show" id="nodeSlotBarBat" role="tablist" aria-label="{{Слот батареї||Battery slot}}" style="margin-bottom:10px"></div>
 <!--/ROLE:node-->
 
@@ -706,6 +759,15 @@ function gNav(id, el) {
       <input id="wPass" type="password" placeholder="{{Пароль Wi-Fi||Wi-Fi password}}" autocomplete="new-password">
       <div class="hint" id="wPassHint" style="display:none;color:var(--ac2)"></div>
     </div>
+    <div class="field" id="wTxPowerWrap">
+      <label>{{Потужність передавача Wi-Fi||Wi-Fi TX Power}}</label>
+      <select id="wTxPower" onchange="saveWifiTxPower(this.value)">
+        <option value="0">{{Максимальна||Maximum}}</option>
+        <option value="1">{{Середня (15 dBm)||Medium (15 dBm)}}</option>
+        <option value="2">{{Низька (11 dBm)||Low (11 dBm)}}</option>
+      </select>
+      <div class="hint">{{Зменште потужність, якщо плата перезавантажується при підключенні до точки доступу (слабке живлення)||Reduce power if the board reboots when connecting to the access point (weak power supply)}}</div>
+    </div>
     <hr class="hr">
     <div class="btns">
       <button class="bac2" onclick="wifiSave()">💾 {{Зберегти і підключити||Save &amp; Connect}}</button>
@@ -785,6 +847,14 @@ function gNav(id, el) {
       </button>
       <button type="button" class="icon-btn" id="themeBtn" onclick="toggleHubTheme()" title="{{Змінити тему||Toggle theme}}" aria-label="{{Змінити тему||Toggle theme}}">☀</button>
     </div>
+  </div>
+  <div class="ebanner brownout" id="brownoutBannerHome" role="alert">
+    <span style="font-size:18px;line-height:1">⚡</span>
+    <div style="flex:1">
+      <div class="ebanner-t">{{Живлення нестабільне: перевірте кабель, блок живлення та підключене обладнання||Unstable power supply: check cable, power adapter, and connected hardware}}</div>
+      <div class="ebanner-d" id="brownoutHomeSub"></div>
+    </div>
+    <button type="button" class="ber" style="padding:5px 10px" onclick="gNav('diag',document.getElementById('tab-diag'))">🩺 {{Діагностика||Diagnostics}}</button>
   </div>
   <div class="box" style="margin-bottom:14px">
     <div class="stitle">
@@ -898,6 +968,16 @@ function gNav(id, el) {
       <span class="chip" id="repInfoClients">{{Клієнтів||Clients}}: 0</span>
     </div>
     <div class="hint">{{Сервісна AP активна перші 60 с після подачі живлення або натискання кнопки BOOT. Репітер працює без підключення до роутера та без BMS.||Service AP stays active for 60 s after boot or BOOT button press. Repeater operates without router Wi-Fi or BMS.}}</div>
+    <hr class="hr">
+    <div class="field" id="wTxPowerWrap" style="margin-bottom:0">
+      <label>{{Потужність передавача Wi-Fi||Wi-Fi TX Power}}</label>
+      <select id="wTxPower" onchange="saveWifiTxPower(this.value)">
+        <option value="0">{{Максимальна||Maximum}}</option>
+        <option value="1">{{Середня (15 dBm)||Medium (15 dBm)}}</option>
+        <option value="2">{{Низька (11 dBm)||Low (11 dBm)}}</option>
+      </select>
+      <div class="hint">{{Зменште потужність, якщо плата перезавантажується при підключенні до точки доступу (слабке живлення)||Reduce power if the board reboots when connecting to the access point (weak power supply)}}</div>
+    </div>
   </div>
 <!--/ROLE:repeater-->
 <!--ROLE:hub-->
@@ -939,6 +1019,15 @@ function gNav(id, el) {
       <label>{{Пароль||Password}}</label>
       <input id="wPass" type="password" placeholder="{{Пароль Wi-Fi||Wi-Fi password}}" autocomplete="new-password">
       <div class="hint" id="wPassHint" style="display:none;color:var(--ac2)"></div>
+    </div>
+    <div class="field" id="wTxPowerWrap">
+      <label>{{Потужність передавача Wi-Fi||Wi-Fi TX Power}}</label>
+      <select id="wTxPower" onchange="saveWifiTxPower(this.value)">
+        <option value="0">{{Максимальна||Maximum}}</option>
+        <option value="1">{{Середня (15 dBm)||Medium (15 dBm)}}</option>
+        <option value="2">{{Низька (11 dBm)||Low (11 dBm)}}</option>
+      </select>
+      <div class="hint">{{Зменште потужність, якщо плата перезавантажується при підключенні до точки доступу (слабке живлення)||Reduce power if the board reboots when connecting to the access point (weak power supply)}}</div>
     </div>
     <hr class="hr">
     <div class="btns">
@@ -1405,6 +1494,142 @@ function gNav(id, el) {
 </div>
 <!--/ROLE:hub,node-->
 
+<!-- ═══════════════════════════════════════════ -->
+<!--  DIAGNOSTICS TAB (ALL ROLES)                -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="pg" id="pg-diag">
+  <div class="diag-hdr">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <span style="font-size:15px;font-weight:800">🩺 {{Діагностика ESP32||ESP32 Diagnostics}}</span>
+      <span class="chip" id="diagHealthChip"><span class="dot wn" id="diagHealthDot"></span><span id="diagHealthTxt">{{Завантаження...||Loading...}}</span></span>
+      <span class="num" style="font-size:11px;color:var(--mut)" id="diagUpdLbl">--</span>
+    </div>
+    <div class="diag-acts">
+      <button type="button" class="bac" onclick="refreshDiagNow()">⟳ {{Оновити||Refresh}}</button>
+      <button type="button" class="bac2" id="diagCopyReportBtn" onclick="copyDiagReport()">📋 {{Скопіювати звіт||Copy Report}}</button>
+    </div>
+  </div>
+
+  <div class="ebanner brownout" id="brownoutBannerDiag" role="alert">
+    <span style="font-size:18px;line-height:1">⚡</span>
+    <div style="flex:1">
+      <div class="ebanner-t">{{Живлення нестабільне: перевірте кабель, блок живлення та підключене обладнання||Unstable power supply: check cable, power adapter, and connected hardware}}</div>
+      <div class="ebanner-d" id="brownoutDiagSub"></div>
+    </div>
+  </div>
+
+  <div class="diag-warn-box" id="diagExplainBox"></div>
+
+  <details class="diag-sec" open>
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>🔲 {{Чіп і прошивка||Chip &amp; Firmware}}</span></span>
+      <span class="chip num" id="diagSumChip">--</span>
+    </summary>
+    <div class="diag-body"><div class="diag-kv" id="diagSecChip"></div></div>
+  </details>
+
+  <details class="diag-sec" open>
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>🔄 {{Перезавантаження і стабільність||Reboots &amp; Stability}}</span></span>
+      <span class="chip num" id="diagSumReboots">--</span>
+    </summary>
+    <div class="diag-body"><div class="diag-kv" id="diagSecReboots"></div></div>
+  </details>
+
+  <details class="diag-sec">
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>🧠 {{Пам'ять і NVS||Memory &amp; NVS}}</span></span>
+      <span class="chip num" id="diagSumMem">--</span>
+    </summary>
+    <div class="diag-body"><div class="diag-kv" id="diagSecMem"></div></div>
+  </details>
+
+  <details class="diag-sec">
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>⏱ {{Продуктивність циклу та стеку||Loop &amp; Stack Performance}}</span></span>
+      <span class="chip num" id="diagSumPerf">--</span>
+    </summary>
+    <div class="diag-body"><div class="diag-kv" id="diagSecPerf"></div></div>
+  </details>
+
+  <details class="diag-sec">
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>📶 Wi-Fi</span></span>
+      <span class="chip num" id="diagSumWifi">--</span>
+    </summary>
+    <div class="diag-body"><div class="diag-kv" id="diagSecWifi"></div></div>
+  </details>
+
+  <details class="diag-sec">
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>🔗 ESP-NOW Mesh</span></span>
+      <span class="chip num" id="diagSumEspnow">--</span>
+    </summary>
+    <div class="diag-body"><div class="diag-kv" id="diagSecEspnow"></div></div>
+  </details>
+
+<!--ROLE:hub,node-->
+  <details class="diag-sec">
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>🔵 Bluetooth (BLE)</span></span>
+      <span class="chip num" id="diagSumBle">--</span>
+    </summary>
+    <div class="diag-body"><div class="diag-kv" id="diagSecBle"></div></div>
+  </details>
+<!--/ROLE:hub,node-->
+
+<!--ROLE:hub-->
+  <details class="diag-sec">
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>☁ MQTT &amp; NTP</span></span>
+      <span class="chip num" id="diagSumMqtt">--</span>
+    </summary>
+    <div class="diag-body"><div class="diag-kv" id="diagSecMqtt"></div></div>
+  </details>
+<!--/ROLE:hub-->
+
+  <details class="diag-sec">
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>🖥 {{Дисплей||Display}}</span></span>
+      <span class="chip num" id="diagSumDisp">--</span>
+    </summary>
+    <div class="diag-body"><div class="diag-kv" id="diagSecDisp"></div></div>
+  </details>
+
+  <details class="diag-sec" open>
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>📜 {{Журнал подій RTC (переживає перезавантаження)||RTC Event Log (survives reboots)}}</span></span>
+      <span class="chip num" id="diagSumEvents">0</span>
+    </summary>
+    <div class="diag-body">
+      <div class="diag-evt-list" id="diagEventsBody">
+        <div style="font-size:11px;color:var(--mut)">{{Завантаження подій...||Loading events...}}</div>
+      </div>
+    </div>
+  </details>
+
+  <details class="diag-sec" open>
+    <summary>
+      <span class="diag-sum-l"><span class="diag-sum-arr">▶</span><span>💻 {{Живий Serial-лог||Live Serial Log}}</span></span>
+      <span class="chip num" id="diagSumLog">--</span>
+    </summary>
+    <div class="diag-body">
+      <div class="diag-log-bar">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="bwn" id="diagLogPauseBtn" onclick="toggleDiagLogPause()">⏸ {{Пауза||Pause}}</button>
+          <button type="button" onclick="clearDiagLogView()">🧹 {{Очистити||Clear}}</button>
+          <button type="button" class="bac" onclick="copyDiagLog()">📋 {{Копіювати лог||Copy log}}</button>
+        </div>
+        <label style="font-size:11px;display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--mut)">
+          <input type="checkbox" id="diagLogAuto" checked style="width:15px;height:15px;accent-color:var(--ac)">
+          {{Автопрокрутка||Auto-scroll}}
+        </label>
+      </div>
+      <pre class="diag-term" id="diagLogPre">{{Відкрийте вкладку для отримання Serial-логу...||Open tab to stream Serial log...}}</pre>
+    </div>
+  </details>
+</div>
+
 <!--ROLE:hub,repeater-->
 <div class="modal-back" id="espnowModal" onclick="if(event.target===this)closeEspnowModal()">
   <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="espnowModalTitle">
@@ -1451,6 +1676,10 @@ const EP_INFO = '/api/info';
 const EP_ESPNOW = '/api/espnow';
 const EP_DATA = '/data';
 const EP_UPDATE = '/update';
+const EP_DIAG = '/api/diag';
+const EP_DIAG_EVENTS = '/api/diag/events';
+const EP_DIAG_LOG = '/api/diag/log';
+const EP_WIFI_TXPOWER = '/api/wifi/txpower';
 /*ROLE:hub,node*/
 const EP_DISPLAY_CFG = '/api/display';
 const EP_SCAN = '/scan';
@@ -1511,7 +1740,48 @@ function syncWifiFormFields(d) {
   if (ssidEl && d.wifiSsid !== undefined && document.activeElement !== ssidEl && ssidEl.dataset.userEdited !== '1') {
     if (ssidEl.value !== curWifiSsid) ssidEl.value = curWifiSsid;
   }
+  const txEl = document.getElementById('wTxPower');
+  if (txEl && d.wifiTxPower !== undefined && document.activeElement !== txEl && txEl.dataset.userEdited !== '1') {
+    const v = String(Math.max(0, Math.min(2, Number(d.wifiTxPower) || 0)));
+    if (txEl.value !== v) txEl.value = v;
+  }
   updateWifiPassUi();
+}
+function saveWifiTxPower(val) {
+  const mode = Math.max(0, Math.min(2, parseInt(val, 10) || 0));
+  const txEl = document.getElementById('wTxPower');
+  if (txEl) txEl.value = String(mode);
+  fetch(EP_WIFI_TXPOWER, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ wifiTxPower: mode })
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (d.status === 'ok') {
+        clearUserEdited('wTxPower');
+        const lbl = mode === 2 ? '11 dBm' : (mode === 1 ? '15 dBm' : '{{Максимальна||Maximum}}');
+        toast('✓ {{Потужність Wi-Fi||Wi-Fi TX Power}}: ' + lbl, 'ok');
+      } else {
+        toast('{{Помилка збереження||Save failed}}', 'er');
+      }
+    })
+    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+function updateBrownoutBanners(cnt, alertFlag) {
+  const n = Number(cnt || 0);
+  const show = !!alertFlag || n >= 2;
+  const sub = show
+    ? ('{{Зафіксовано падінь живлення (brownout) за останню годину||Brownout resets in the last hour}}: ' + n + '.')
+    : '';
+  ['brownoutBannerHome', 'brownoutBannerDiag'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.className = 'ebanner brownout' + (show ? ' show' : '');
+  });
+  ['brownoutHomeSub', 'brownoutDiagSub'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = sub;
+  });
 }
 
 let _tt;
@@ -1617,6 +1887,7 @@ function loadBoardInfo() {
       currentRole = Number(boardInfo.role || 1);
       applyRoleLabels();
       syncWifiFormFields(boardInfo);
+      updateBrownoutBanners(boardInfo.brownoutLastHour, boardInfo.brownoutAlert);
       const apSsid = boardInfo.apSsid || boardInfo.apName;
       const apBadge = document.getElementById('apSsidBadge');
       if (apBadge && apSsid) apBadge.textContent = apSsid;
@@ -1918,6 +2189,7 @@ function loadCloudConfig() {
       /*/ROLE:node*/
       if (document.getElementById('tNodeName')) document.getElementById('tNodeName').value = d.nodeName || '';
       if (document.getElementById('tChannel')) document.getElementById('tChannel').value = d.channel || 6;
+      if (d.wifiTxPower !== undefined) syncWifiFormFields(d);
       /*ROLE:hub*/
       if (document.getElementById('mEnabled')) document.getElementById('mEnabled').checked = !!d.mqttEnabled;
       if (document.getElementById('mHost')) document.getElementById('mHost').value = d.mqttHost || '';
@@ -2775,6 +3047,8 @@ function wifiSave() {
   } else if (!(curWifiHasPass && ssid === curWifiSsid)) {
     payload.password = '';
   }
+  const txEl = document.getElementById('wTxPower');
+  if (txEl) payload.wifiTxPower = parseInt(txEl.value || '0', 10) || 0;
   toast('{{Збереження Wi-Fi...||Saving Wi-Fi...}}', 'wn');
   fetch(EP_WIFICONNECT, {
     method: 'POST',
@@ -3418,6 +3692,9 @@ function render(d) {
   lastPollAtMs = Date.now();
   renderWifiStatus(d);
   renderBmsStatus(d);
+  if (d.brownoutLastHour !== undefined || d.brownoutAlert !== undefined) {
+    updateBrownoutBanners(d.brownoutLastHour, d.brownoutAlert);
+  }
   const bmsOk = !!d.bmsConnected;
   const soc = bmsOk ? Math.max(0, Math.min(100, Number(d.soc ?? 0))) : 0;
   const circ = 314.16;
@@ -3574,6 +3851,9 @@ function loadNodes() {
       currentRole = Number(d.role || currentRole || 1);
       updateEspnowHeaderUI(d);
       updateHeaderMeta();
+      if (d.brownoutLastHour !== undefined || d.brownoutAlert !== undefined) {
+        updateBrownoutBanners(d.brownoutLastHour, d.brownoutAlert);
+      }
       /*ROLE:repeater*/
       const rcv = document.getElementById('repChanVal');
       if (rcv) rcv.textContent = 'ch' + (d.channel ?? 6);
@@ -3667,6 +3947,476 @@ function loadNodes() {
       /*/ROLE:node*/
     })
     .catch(() => {});
+}
+
+let diagTabActive = false;
+let diagTimer = null;
+let diagBusy = false;
+let diagLastData = null;
+let diagLastEvents = null;
+let diagLogCursor = 0;
+let diagLogPaused = false;
+let diagLogAllText = '';
+let diagLogViewClearedAt = 0;
+let diagLogBoot = 0;
+
+function fmtBytes(b) {
+  const n = Number(b || 0);
+  if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return Math.round(n) + ' B';
+}
+function fmtDurSec(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (d > 0) return d + '{{д||d}} ' + h + '{{г||h}} ' + m + '{{хв||m}}';
+  if (h > 0) return h + '{{г||h}} ' + m + '{{хв||m}} ' + rem + '{{с||s}}';
+  return m + '{{хв||m}} ' + rem + '{{с||s}}';
+}
+function fmtResetReason(key) {
+  const m = {
+    power_on: '{{Подача живлення (Power-on)||Power-on}}',
+    software: '{{Програмне (Software)||Software reset}}',
+    panic: '{{Аварія ядра (Panic)||Kernel Panic}}',
+    int_wdt: '{{Переривання Watchdog (Int WDT)||Interrupt WDT}}',
+    task_wdt: '{{Зависання задачі (Task WDT)||Task WDT}}',
+    wdt: '{{Інший Watchdog (WDT)||Other WDT}}',
+    deep_sleep: '{{Вихід з глибокого сну||Deep sleep wakeup}}',
+    brownout: '{{Падіння напруги (Brownout)||Brownout}}',
+    sdio: 'SDIO',
+    ext: '{{Зовнішній скид (RST)||External reset}}'
+  };
+  return m[key] || String(key || 'unknown');
+}
+function diagRowHtml(k, v, cls) {
+  const c = cls ? (' ' + cls) : '';
+  return `<div class="diag-row"><span class="diag-k">${escHtml(k)}</span><span class="diag-v num${c}">${escHtml(v)}</span></div>`;
+}
+function computeDiagHealth(d) {
+  const warns = [];
+  let level = 'ok';
+  const addW = (lv, msg) => {
+    warns.push({ lv, msg });
+    if (lv === 'er') level = 'er';
+    else if (lv === 'wn' && level === 'ok') level = 'wn';
+  };
+  const reb = d.reboots || {};
+  const mem = d.memory || {};
+  const perf = d.perf || {};
+  const wf = d.wifi || {};
+  const en = d.espnow || {};
+  if (Number(reb.brownoutLastHour || 0) >= 2 || reb.brownoutAlert) {
+    addW('er', '{{Часті падіння напруги (brownout): перевірте USB-кабель, блок живлення 5 В та споживання дисплея/периферії.||Frequent brownout resets: check USB cable, 5V power supply, and connected peripherals.}}');
+  } else if (reb.brownout) {
+    addW('wn', '{{Останній перезапуск стався через падіння напруги (brownout). Перевірте якість кабелю та блока живлення.||Last reboot was caused by brownout. Check power cable and supply quality.}}');
+  }
+  if (Number(reb.crashStreak || 0) > 0) {
+    addW('er', '{{Зафіксовано серію аварійних перезапусків (crash/WDT/panic): перевірте журнал подій RTC нижче.||Crash/WDT/panic streak detected: check the RTC Event Log below.}}');
+  }
+  if (reb.nvsPowerStable === false) {
+    addW('wn', '{{Запис у NVS тимчасово відкладено на 5 с після brownout для захисту флеш-пам\'яті.||NVS writes deferred for 5 s after brownout to protect flash memory.}}');
+  }
+  if (Number(mem.largestBlockInternal || 0) > 0 && Number(mem.largestBlockInternal) < 30720) {
+    addW('er', '{{Найбільший вільний блок внутрішньої RAM менший за 30 KB: можливі збої TLS/HTTPS/MQTTS та OTA.||Largest free internal RAM block is below 30 KB: TLS/HTTPS/MQTTS and OTA may fail.}}');
+  }
+  if (mem.nvsOk && Number(mem.nvsFree || 0) < 20) {
+    addW('er', '{{Критично мало вільних записів NVS (< 20): нові налаштування можуть не зберегтися.||Critically low free NVS entries (< 20): new settings may fail to save.}}');
+  }
+  if (Number(perf.stackFreeBytes || 0) > 0 && Number(perf.stackFreeBytes) < 2048) {
+    addW('wn', '{{Залишок стеку loopTask менший за 2 KB: високий ризик переповнення стеку.||loopTask stack high-water mark below 2 KB: high stack overflow risk.}}');
+  }
+  if (Number(perf.longLoopsOver500ms || 0) > 0 || Number(perf.loopMaxMs || 0) > 500) {
+    addW('wn', '{{Виявлено довгі ітерації loop() (> 500 мс): можливі затримки веб-інтерфейсу або ESP-NOW.||Long loop() iterations (> 500 ms) detected: may cause web UI or ESP-NOW stalls.}}');
+  }
+  if (wf.staConnected && Number(wf.rssi || 0) < -80) {
+    addW('wn', '{{Слабкий сигнал Wi-Fi (RSSI < -80 dBm): перемістіть плату ближче до роутера або зменште перешкоди.||Weak Wi-Fi signal (RSSI < -80 dBm): move board closer to router or reduce interference.}}');
+  }
+  const txAtt = Number(en.txAttempt || 0);
+  const txFail = Number(en.txFail || 0) + Number(en.txSubmitFail || 0);
+  if (txAtt >= 10 && (txFail / txAtt) > 0.20) {
+    addW('wn', '{{Висока втрата пакетів ESP-NOW (> 20%): перевірте канал (1–13) та додайте репітер.||High ESP-NOW packet loss (> 20%): verify channel (1–13) and check repeater coverage.}}');
+  }
+  return { level, warns };
+}
+function renderDiag(d) {
+  if (!d) return;
+  diagLastData = d;
+  const chip = d.chip || {};
+  const fw = d.firmware || {};
+  const reb = d.reboots || {};
+  const mem = d.memory || {};
+  const perf = d.perf || {};
+  const wf = d.wifi || {};
+  const en = d.espnow || {};
+  const bl = d.ble || null;
+  const mq = d.mqtt || null;
+  const dsp = d.display || {};
+
+  updateBrownoutBanners(reb.brownoutLastHour, reb.brownoutAlert);
+
+  const health = computeDiagHealth(d);
+  const hc = document.getElementById('diagHealthChip');
+  const hd = document.getElementById('diagHealthDot');
+  const ht = document.getElementById('diagHealthTxt');
+  if (hc) hc.className = 'chip ' + health.level;
+  if (hd) hd.className = 'dot ' + health.level;
+  if (ht) ht.textContent = health.level === 'er'
+    ? '{{Критичні попередження||Critical warnings}}'
+    : (health.level === 'wn' ? '{{Потребує уваги||Needs attention}}' : '{{Стан: норма||Healthy}}');
+  const upd = document.getElementById('diagUpdLbl');
+  if (upd) upd.textContent = new Date().toLocaleTimeString('{{uk-UA||en-US}}');
+
+  const eb = document.getElementById('diagExplainBox');
+  if (eb) {
+    if (health.warns.length) {
+      eb.className = 'diag-warn-box show';
+      eb.innerHTML = health.warns.map(w => `<div class="diag-warn-item ${w.lv}">${w.lv === 'er' ? '⛔' : '⚠'} ${escHtml(w.msg)}</div>`).join('');
+    } else {
+      eb.className = 'diag-warn-box';
+      eb.innerHTML = '';
+    }
+  }
+
+  const sc = document.getElementById('diagSumChip');
+  if (sc) sc.textContent = (chip.model || 'ESP32') + ' · v' + (fw.version || '--');
+  const chipEl = document.getElementById('diagSecChip');
+  if (chipEl) {
+    chipEl.innerHTML =
+      diagRowHtml('{{Модель / ревізія||Chip / Revision}}', (chip.model || '—') + ' rev ' + (chip.revision ?? 0) + ' (' + (chip.cores ?? 1) + ' cores @ ' + (chip.cpuFreqMhz ?? 0) + ' MHz)') +
+      diagRowHtml('Flash', fmtBytes(chip.flashSize) + ' @ ' + (chip.flashSpeedMhz ?? 0) + ' MHz') +
+      diagRowHtml('PSRAM', chip.psramSize > 0 ? (fmtBytes(chip.psramFree) + ' / ' + fmtBytes(chip.psramSize) + ' (min ' + fmtBytes(chip.psramMinFree) + ')') : '{{Немає||None}}') +
+      diagRowHtml('{{Температура ядра||Core Temp}}', chip.tempAvail ? (Number(chip.tempC).toFixed(1) + ' °C') : '{{Недоступно||Unavailable}}', chip.tempAvail && chip.tempC > 75 ? 'wn' : '') +
+      diagRowHtml('STA MAC / AP MAC', (chip.staMac || '—') + ' / ' + (chip.apMac || '—')) +
+      diagRowHtml('{{Образ / версія||Image / Version}}', (fw.imageKey || '—') + ' · v' + (fw.version || '—')) +
+      diagRowHtml('{{Збірка||Build}}', (fw.buildDate || '') + ' ' + (fw.buildTime || '')) +
+      diagRowHtml('{{OTA-слот||OTA Slot}}', (fw.otaSlot || '—') + ' (' + fmtBytes(fw.otaSlotSize) + ')') +
+      diagRowHtml('{{Розмір app / вільно||App Size / Free OTA}}', fmtBytes(fw.appSize) + ' / ' + fmtBytes(fw.freeOtaSpace));
+  }
+
+  const sr = document.getElementById('diagSumReboots');
+  if (sr) sr.textContent = '#' + (reb.bootCount ?? 1) + ' · ' + fmtDurSec(reb.uptimeSec);
+  const rebEl = document.getElementById('diagSecReboots');
+  if (rebEl) {
+    const boCls = Number(reb.brownoutLastHour || 0) >= 2 ? 'er' : (reb.brownout ? 'wn' : 'ok');
+    rebEl.innerHTML =
+      diagRowHtml('{{Причина останнього скиду||Last Reset Reason}}', fmtResetReason(reb.reason) + ' (#' + (reb.reasonCode ?? 0) + ')', (reb.crashStreak > 0 || reb.brownout) ? 'er' : 'ok') +
+      diagRowHtml('{{Час роботи (Uptime)||Uptime}}', fmtDurSec(reb.uptimeSec)) +
+      diagRowHtml('{{Лічильник завантажень (RTC)||Boot Count (RTC)}}', (reb.bootCount ?? 1) + (reb.rtcValid ? '' : ' ({{RTC скинуто||RTC cleared}})')) +
+      diagRowHtml('{{Скидів за 1 год / всього||Resets 1h / Total}}', (reb.lastHour ?? 0) + ' / ' + (reb.totalResets ?? 0), Number(reb.lastHour || 0) > 3 ? 'wn' : '') +
+      diagRowHtml('{{Серія аварій (Crash streak)||Crash Streak}}', String(reb.crashStreak ?? 0), Number(reb.crashStreak || 0) > 0 ? 'er' : 'ok') +
+      diagRowHtml('Brownout ({{1 год / зараз||1h / now}})', (reb.brownoutLastHour ?? 0) + ' / ' + (reb.brownout ? '{{ТАК||YES}}' : '{{Ні||No}}'), boCls) +
+      diagRowHtml('{{Запис NVS безпечний||NVS Power Stable}}', reb.nvsPowerStable !== false ? '{{Так||Yes}}' : '{{Затримка (brownout)||Deferred (brownout)}}', reb.nvsPowerStable === false ? 'wn' : 'ok');
+  }
+
+  const sm = document.getElementById('diagSumMem');
+  if (sm) sm.textContent = fmtBytes(mem.heapFreeInternal) + ' · max ' + fmtBytes(mem.largestBlockInternal);
+  const memEl = document.getElementById('diagSecMem');
+  if (memEl) {
+    const lbCls = Number(mem.largestBlockInternal || 0) < 30720 ? 'er' : 'ok';
+    const nvsCls = (!mem.nvsOk || Number(mem.nvsFree || 0) < 20) ? 'er' : 'ok';
+    memEl.innerHTML =
+      diagRowHtml('{{Вільний Internal Heap||Free Internal Heap}}', fmtBytes(mem.heapFreeInternal) + ' / ' + fmtBytes(mem.heapTotalInternal)) +
+      diagRowHtml('{{Мін. Internal Heap||Min Internal Heap}}', fmtBytes(mem.heapMinFreeInternal)) +
+      diagRowHtml('{{Найбільший блок Internal||Largest Block Internal}}', fmtBytes(mem.largestBlockInternal), lbCls) +
+      diagRowHtml('{{Мін. загальний Heap||Min Free All Heap}}', fmtBytes(mem.heapMinFreeAll)) +
+      diagRowHtml('{{Найбільший блок PSRAM||Largest Block PSRAM}}', mem.largestBlockPsram > 0 ? fmtBytes(mem.largestBlockPsram) : '—') +
+      diagRowHtml('{{Буфер логів||Log Ring Buffer}}', fmtBytes(mem.logBufBytes) + (mem.logBufPsram ? ' (PSRAM)' : ' (DRAM)')) +
+      diagRowHtml('NVS ({{використано / вільно / всього||used / free / total}})', mem.nvsOk ? ((mem.nvsUsed ?? 0) + ' / ' + (mem.nvsFree ?? 0) + ' / ' + (mem.nvsTotal ?? 0)) : '{{Помилка NVS||NVS error}}', nvsCls);
+  }
+
+  const sp = document.getElementById('diagSumPerf');
+  if (sp) sp.textContent = (perf.loopAvgMs ?? 0) + ' ms avg / ' + (perf.loopMaxMs ?? 0) + ' ms max';
+  const perfEl = document.getElementById('diagSecPerf');
+  if (perfEl) {
+    perfEl.innerHTML =
+      diagRowHtml('loop() Avg / Last (60 s)', (perf.loopAvgMs ?? 0) + ' ms / ' + (perf.loopLastMs ?? 0) + ' ms') +
+      diagRowHtml('loop() Max (60 s)', (perf.loopMaxMs ?? 0) + ' ms', Number(perf.loopMaxMs || 0) > 500 ? 'wn' : 'ok') +
+      diagRowHtml('{{Довгих циклів > 500 мс||Long loops > 500 ms}}', String(perf.longLoopsOver500ms ?? 0), Number(perf.longLoopsOver500ms || 0) > 0 ? 'wn' : 'ok') +
+      diagRowHtml('{{Вільний стек (loopTask HWM)||Free Stack (loopTask HWM)}}', fmtBytes(perf.stackFreeBytes), Number(perf.stackFreeBytes || 0) < 2048 ? 'wn' : 'ok');
+  }
+
+  const sw = document.getElementById('diagSumWifi');
+  if (sw) sw.textContent = (wf.mode || 'OFF') + (wf.staConnected ? (' · ' + wf.rssi + ' dBm') : '');
+  const wfEl = document.getElementById('diagSecWifi');
+  if (wfEl) {
+    const txLbl = wf.txPowerMode === 2 ? '11 dBm ({{Низька||Low}})' : (wf.txPowerMode === 1 ? '15 dBm ({{Середня||Medium}})' : '{{Максимальна||Maximum}}');
+    wfEl.innerHTML =
+      diagRowHtml('{{Режим / канал||Mode / Channel}}', (wf.mode || '—') + ' · ch' + (wf.channel ?? 6)) +
+      diagRowHtml('STA ({{Статус / SSID||Status / SSID}})', (wf.staConnected ? '{{Підключено||Connected}}' : '{{Не підключено||Disconnected}}') + (wf.ssid ? (' · ' + wf.ssid) : ''), wf.staConnected ? 'ok' : '') +
+      diagRowHtml('RSSI', wf.staConnected ? (wf.rssi + ' dBm') : '—', (wf.staConnected && Number(wf.rssi) < -80) ? 'wn' : '') +
+      diagRowHtml('IP / Gateway / DNS', wf.staConnected ? ((wf.ip || '—') + ' / ' + (wf.gateway || '—') + ' / ' + (wf.dns || '—')) : '—') +
+      diagRowHtml('SoftAP', (wf.apActive ? (wf.apSsid + ' (' + (wf.apIp || '192.168.4.1') + ')') : '{{Вимкнено||Off}}') + ' · {{клієнтів||clients}}: ' + (wf.apClients ?? 0)) +
+      diagRowHtml('{{Потужність TX||TX Power}}', txLbl + (wf.txPowerDbm != null ? (' [' + wf.txPowerDbm + ' dBm]') : '')) +
+      diagRowHtml('{{Перепідключень / останній розрив||Reconnects / Last disc.}}', (wf.reconnectCount ?? 0) + ' / ' + (wf.lastDiscReason || '—') + ' (' + (wf.lastDiscCode ?? 0) + ')');
+  }
+
+  const se = document.getElementById('diagSumEspnow');
+  const enLossPct = Number(en.txAttempt || 0) > 0 ? Math.round(((Number(en.txFail || 0) + Number(en.txSubmitFail || 0)) * 100) / Number(en.txAttempt)) : 0;
+  if (se) se.textContent = 'ch' + (en.channel ?? 6) + ' · peers ' + (en.peerCount ?? 0) + (Number(en.txAttempt || 0) > 0 ? (' · loss ' + enLossPct + '%') : '');
+  const enEl = document.getElementById('diagSecEspnow');
+  if (enEl) {
+    let h =
+      diagRowHtml('{{Ініціалізовано / Канал||Initialized / Channel}}', (en.initialized ? '{{Так||Yes}}' : '{{Ні||No}}') + ' · ch' + (en.channel ?? 6), en.initialized ? 'ok' : 'er') +
+      diagRowHtml('{{Піри / виявлені в ефірі||Peers / Discovered}}', (en.peerCount ?? 0) + ' / ' + (en.discoveredCount ?? 0)) +
+      diagRowHtml('TX (Attempt / OK / Fail / SubmitFail)', (en.txAttempt ?? 0) + ' / ' + (en.txOk ?? 0) + ' / ' + (en.txFail ?? 0) + ' / ' + (en.txSubmitFail ?? 0), enLossPct > 20 ? 'wn' : '') +
+      diagRowHtml('RX (OK / Dup / Invalid)', (en.rxOk ?? 0) + ' / ' + (en.rxDup ?? 0) + ' / ' + (en.rxInvalid ?? 0)) +
+      diagRowHtml('{{Останній прийом RX||Last RX}}', en.lastRxAgeMs >= 0 ? fmtAgo(en.lastRxAgeMs / 1000) : '—');
+    if (en.lastHubAckAgeMs !== undefined) {
+      h += diagRowHtml('{{Останній ACK від Хаба||Last Hub ACK}}', en.lastHubAckAgeMs >= 0 ? fmtAgo(en.lastHubAckAgeMs / 1000) : '—');
+    }
+    enEl.innerHTML = h;
+  }
+
+  /*ROLE:hub,node*/
+  const sb = document.getElementById('diagSumBle');
+  if (bl && sb) sb.textContent = (bl.connectedCount ?? 0) + ' {{підкл.||conn.}}';
+  const blEl = document.getElementById('diagSecBle');
+  if (bl && blEl) {
+    let bh =
+      diagRowHtml('NimBLE ({{Ініц. / Скан / Prov||Init / Scan / Prov}})', (bl.initialized ? 'ON' : 'OFF') + ' / ' + (bl.scanning ? 'SCAN' : 'idle') + ' / ' + (bl.provAdvertising ? 'ADV' : 'off')) +
+      diagRowHtml('{{Підключених слотів||Connected slots}}', String(bl.connectedCount ?? 0));
+    (bl.slots || []).forEach(sl => {
+      const st = sl.connected
+        ? ('ON · ' + (sl.rssi ?? 0) + ' dBm · ' + fmtDurSec(sl.connAgeSec))
+        : ('OFF (' + (sl.lastDiscReason || '—') + ')');
+      bh += diagRowHtml('Slot #' + (Number(sl.slot || 0) + 1) + (sl.name ? (' (' + sl.name + ')') : ''), (sl.mac || '—') + ' · ' + st + ' · reconn ' + (sl.reconnectCount ?? 0) + ' · err ' + (sl.parseErrors ?? 0), sl.connected ? 'ok' : (sl.mac ? 'wn' : ''));
+    });
+    blEl.innerHTML = bh;
+  }
+  /*/ROLE:hub,node*/
+
+  /*ROLE:hub*/
+  const smq = document.getElementById('diagSumMqtt');
+  if (mq && smq) smq.textContent = mq.enabled ? (mq.connected ? 'ON' : ('ERR rc=' + (mq.rc ?? 0))) : 'OFF';
+  const mqEl = document.getElementById('diagSecMqtt');
+  if (mq && mqEl) {
+    mqEl.innerHTML =
+      diagRowHtml('{{Увімкнено / Підключено||Enabled / Connected}}', (mq.enabled ? '{{Так||Yes}}' : '{{Ні||No}}') + ' / ' + (mq.connected ? '{{Так||Yes}}' : '{{Ні||No}}'), mq.connected ? 'ok' : (mq.enabled ? 'wn' : '')) +
+      diagRowHtml('{{Брокер||Broker}}', (mq.host || '—') + ':' + (mq.port ?? 8883)) +
+      diagRowHtml('rc / TLS err', (mq.rc ?? 0) + ' / ' + (mq.tlsErr ?? 0), (mq.enabled && !mq.connected) ? 'er' : '') +
+      diagRowHtml('{{Остання помилка||Last error}}', mq.lastError || '—') +
+      diagRowHtml('Pub OK / Fail / Reconn', (mq.pubOk ?? 0) + ' / ' + (mq.pubFail ?? 0) + ' / ' + (mq.reconnectCount ?? 0)) +
+      diagRowHtml('{{Наступна спроба||Next retry}}', mq.nextRetryMs > 0 ? ((mq.nextRetryMs / 1000).toFixed(1) + ' {{с||s}}') : '—') +
+      diagRowHtml('NTP ({{Синхронізація / UTC||Synced / UTC}})', (mq.ntpSynced ? '{{Так||Yes}}' : '{{Ні||No}}') + (mq.utcIso ? (' · ' + mq.utcIso) : ''), mq.ntpSynced ? 'ok' : (mq.enabled ? 'wn' : ''));
+  }
+  /*/ROLE:hub*/
+
+  const sd = document.getElementById('diagSumDisp');
+  if (sd) sd.textContent = dsp.supported ? (dsp.active ? 'ACTIVE' : (dsp.safeDisabled ? 'SAFE OFF' : 'OFF')) : '{{Немає||N/A}}';
+  const dspEl = document.getElementById('diagSecDisp');
+  if (dspEl) {
+    dspEl.innerHTML =
+      diagRowHtml('{{Підтримується платою||Hardware supported}}', dsp.supported ? '{{Так||Yes}}' : '{{Ні||No}}') +
+      diagRowHtml('{{Увімкнено / Активний / Виявлено||Enabled / Active / Detected}}', (dsp.enabled ? 'ON' : 'OFF') + ' / ' + (dsp.active ? 'ON' : 'OFF') + ' / ' + (dsp.detected ? 'YES' : 'NO')) +
+      diagRowHtml('Safe Disabled / BootFail', (dsp.safeDisabled ? '{{ТАК||YES}}' : '{{Ні||No}}') + ' / ' + (dsp.bootFail ? '{{ТАК||YES}}' : '{{Ні||No}}'), dsp.safeDisabled ? 'er' : 'ok') +
+      diagRowHtml('{{Причина / стан||Reason}}', dsp.reason || '—');
+  }
+}
+function renderDiagEvents(d) {
+  if (!d) return;
+  diagLastEvents = d;
+  const se = document.getElementById('diagSumEvents');
+  const arr = Array.isArray(d.events) ? d.events : [];
+  if (se) se.textContent = String(arr.length);
+  const body = document.getElementById('diagEventsBody');
+  if (!body) return;
+  if (!arr.length) {
+    body.innerHTML = '<div style="font-size:11px;color:var(--mut)">{{Подій у журналі RTC ще немає||No RTC events recorded yet}}</div>';
+    return;
+  }
+  body.innerHTML = arr.map(e => {
+    const pre = !!e.beforeLastReboot;
+    const isBo = String(e.type || '').toUpperCase() === 'BROWNOUT' || Number(e.level || 0) >= 2;
+    const cls = isBo ? 'bo' : (pre ? 'pre' : '');
+    const bootBadge = pre
+      ? `<span class="chip wn" style="font-size:9px;padding:1px 6px">{{До перезавантаження||Before reboot}} · #${e.bootNum}</span>`
+      : `<span class="chip ok" style="font-size:9px;padding:1px 6px">{{Поточне завантаження||Current boot}} · #${e.bootNum}</span>`;
+    const typeCls = Number(e.level || 0) >= 2 ? 'er' : (Number(e.level || 0) === 1 ? 'wn' : '');
+    const tStr = (e.epoch && Number(e.epoch) > 1700000000)
+      ? new Date(Number(e.epoch) * 1000).toLocaleTimeString('{{uk-UA||en-US}}')
+      : ('+' + (Number(e.uptimeMs || 0) / 1000).toFixed(1) + 's');
+    return `<div class="diag-evt-row ${cls}">
+      <div class="diag-evt-meta">
+        ${bootBadge}
+        <span class="chip ${typeCls}" style="font-size:9px;padding:1px 6px">${escHtml(e.type || 'SYS')}</span>
+        <span>${escHtml(e.msg || '')}</span>
+      </div>
+      <span class="num" style="font-size:10px;color:var(--mut)">#${e.seq ?? 0} · ${escHtml(tStr)}</span>
+    </div>`;
+  }).join('');
+}
+function applyDiagLogChunk(d) {
+  if (!d) return;
+  const sl = document.getElementById('diagSumLog');
+  if (sl) sl.textContent = fmtBytes(d.capacity) + (d.psram ? ' PSRAM' : ' DRAM');
+  const bc = Number(d.bootCount || 0);
+  if (diagLogBoot && bc && diagLogBoot !== bc) {
+    diagLogAllText = '';
+    diagLogViewClearedAt = 0;
+    diagLogCursor = 0;
+  }
+  if (bc) diagLogBoot = bc;
+  if (d.dropped && diagLogCursor > 0) {
+    const marker = '\n... [buffer wrapped] ...\n';
+    diagLogAllText += marker;
+  }
+  const chunk = String(d.text || '');
+  if (chunk.length > 0) {
+    diagLogAllText += chunk;
+    if (diagLogAllText.length > 48000) {
+      const cut = diagLogAllText.length - 48000;
+      diagLogAllText = diagLogAllText.slice(cut);
+      diagLogViewClearedAt = Math.max(0, diagLogViewClearedAt - cut);
+    }
+  }
+  if (d.nextSince !== undefined) diagLogCursor = Number(d.nextSince) || diagLogCursor;
+  const pre = document.getElementById('diagLogPre');
+  if (pre) {
+    const visible = diagLogAllText.slice(diagLogViewClearedAt);
+    pre.textContent = visible || '{{(Очікування виводу Serial...)||(Waiting for Serial output...)}}';
+    const auto = document.getElementById('diagLogAuto');
+    if (auto && auto.checked) pre.scrollTop = pre.scrollHeight;
+  }
+}
+function pollDiagTick() {
+  if (!diagTabActive || diagBusy) return;
+  diagBusy = true;
+  const tasks = [
+    fetch(EP_DIAG).then(r => r.json()).then(renderDiag).catch(() => {}),
+    fetch(EP_DIAG_EVENTS).then(r => r.json()).then(renderDiagEvents).catch(() => {})
+  ];
+  if (!diagLogPaused) {
+    tasks.push(fetch(EP_DIAG_LOG + '?since=' + diagLogCursor).then(r => r.json()).then(applyDiagLogChunk).catch(() => {}));
+  }
+  Promise.all(tasks).finally(() => { diagBusy = false; });
+}
+function refreshDiagNow() {
+  diagBusy = false;
+  pollDiagTick();
+}
+function setDiagTabActive(on) {
+  diagTabActive = !!on;
+  if (diagTabActive) {
+    pollDiagTick();
+    if (!diagTimer) diagTimer = setInterval(pollDiagTick, 3000);
+  } else if (diagTimer) {
+    clearInterval(diagTimer);
+    diagTimer = null;
+  }
+}
+function toggleDiagLogPause() {
+  diagLogPaused = !diagLogPaused;
+  const btn = document.getElementById('diagLogPauseBtn');
+  if (btn) {
+    btn.className = diagLogPaused ? 'bac2' : 'bwn';
+    btn.textContent = diagLogPaused ? '▶ {{Продовжити||Resume}}' : '⏸ {{Пауза||Pause}}';
+  }
+  if (!diagLogPaused && diagTabActive) pollDiagTick();
+}
+function clearDiagLogView() {
+  diagLogViewClearedAt = diagLogAllText.length;
+  const pre = document.getElementById('diagLogPre');
+  if (pre) pre.textContent = '';
+}
+function copyTextWithFallback(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(text).catch(() => fallbackCopyExec(text));
+  }
+  return fallbackCopyExec(text);
+}
+function fallbackCopyExec(text) {
+  return new Promise((resolve, reject) => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (ok) resolve();
+      else reject(new Error('copy failed'));
+    } catch (e) { reject(e); }
+  });
+}
+function copyDiagLog() {
+  const txt = diagLogAllText.slice(diagLogViewClearedAt) || '';
+  if (!txt) { toast('{{Лог порожній||Log is empty}}', 'wn'); return; }
+  copyTextWithFallback(txt)
+    .then(() => toast('✓ {{Serial-лог скопійовано||Serial log copied}}', 'ok'))
+    .catch(() => toast('{{Не вдалося скопіювати||Copy failed}}', 'er'));
+}
+function buildDiagReportText() {
+  const d = diagLastData || {};
+  const lines = [];
+  lines.push('=== JBD BMS ESP32 DIAGNOSTICS REPORT ===');
+  lines.push('Generated: ' + new Date().toISOString());
+  const chip = d.chip || {}, fw = d.firmware || {}, reb = d.reboots || {}, mem = d.memory || {}, perf = d.perf || {}, wf = d.wifi || {}, en = d.espnow || {}, dsp = d.display || {};
+  const health = computeDiagHealth(d);
+  lines.push('Health: ' + health.level.toUpperCase());
+  if (health.warns.length) {
+    lines.push('\n[Warnings]');
+    health.warns.forEach(w => lines.push('- [' + w.lv.toUpperCase() + '] ' + w.msg));
+  }
+  lines.push('\n[Chip & Firmware]');
+  lines.push('Chip: ' + (chip.model || '--') + ' rev ' + (chip.revision ?? 0) + ', ' + (chip.cores ?? 1) + ' cores @ ' + (chip.cpuFreqMhz ?? 0) + ' MHz');
+  lines.push('Flash: ' + fmtBytes(chip.flashSize) + ' @ ' + (chip.flashSpeedMhz ?? 0) + ' MHz | PSRAM: ' + (chip.psramSize > 0 ? (fmtBytes(chip.psramFree) + '/' + fmtBytes(chip.psramSize)) : 'none'));
+  lines.push('Temp: ' + (chip.tempAvail ? (chip.tempC + ' C') : 'N/A') + ' | STA MAC: ' + (chip.staMac || '--') + ' | AP MAC: ' + (chip.apMac || '--'));
+  lines.push('Image: ' + (fw.imageKey || '--') + ' v' + (fw.version || '--') + ' (' + (fw.buildDate || '') + ' ' + (fw.buildTime || '') + ')');
+  lines.push('OTA Slot: ' + (fw.otaSlot || '--') + ' (' + fmtBytes(fw.otaSlotSize) + '), App: ' + fmtBytes(fw.appSize) + ', Free OTA: ' + fmtBytes(fw.freeOtaSpace));
+
+  lines.push('\n[Reboots & Stability]');
+  lines.push('Last Reset: ' + (reb.reason || '--') + ' (code ' + (reb.reasonCode ?? 0) + '), BrownoutNow=' + !!reb.brownout + ', Brownouts1h=' + (reb.brownoutLastHour ?? 0));
+  lines.push('BootCount=' + (reb.bootCount ?? 0) + ', RtcValid=' + !!reb.rtcValid + ', Resets1h=' + (reb.lastHour ?? 0) + ', Total=' + (reb.totalResets ?? 0) + ', CrashStreak=' + (reb.crashStreak ?? 0) + ', Uptime=' + (reb.uptimeSec ?? 0) + 's');
+
+  lines.push('\n[Memory & NVS]');
+  lines.push('Internal Heap: free=' + mem.heapFreeInternal + ' / total=' + mem.heapTotalInternal + ', min=' + mem.heapMinFreeInternal + ', largestBlock=' + mem.largestBlockInternal);
+  lines.push('MinAllHeap=' + mem.heapMinFreeAll + ', LargestPSRAM=' + mem.largestBlockPsram + ', LogBuf=' + mem.logBufBytes + (mem.logBufPsram ? ' PSRAM' : ' DRAM'));
+  lines.push('NVS: ok=' + !!mem.nvsOk + ', used=' + mem.nvsUsed + ', free=' + mem.nvsFree + ', total=' + mem.nvsTotal);
+
+  lines.push('\n[Performance]');
+  lines.push('loop() ms: avg=' + perf.loopAvgMs + ', last=' + perf.loopLastMs + ', max=' + perf.loopMaxMs + ', >500ms=' + perf.longLoopsOver500ms + ', stackHWM=' + perf.stackFreeBytes);
+
+  lines.push('\n[Wi-Fi]');
+  lines.push('Mode=' + wf.mode + ', Ch=' + wf.channel + ', STA=' + !!wf.staConnected + ' (' + (wf.ssid || '') + '), RSSI=' + wf.rssi + ', IP=' + (wf.ip || '') + ', GW=' + (wf.gateway || '') + ', DNS=' + (wf.dns || ''));
+  lines.push('AP=' + !!wf.apActive + ' (' + (wf.apSsid || '') + '), Clients=' + wf.apClients + ', TxPowerMode=' + wf.txPowerMode + ' (' + wf.txPowerDbm + ' dBm), Reconnects=' + wf.reconnectCount + ', LastDisc=' + wf.lastDiscReason + ' (' + wf.lastDiscCode + ')');
+
+  lines.push('\n[ESP-NOW]');
+  lines.push('Init=' + !!en.initialized + ', Ch=' + en.channel + ', Peers=' + en.peerCount + ', Disc=' + en.discoveredCount + ', TX=' + en.txAttempt + '/' + en.txOk + '/fail=' + en.txFail + '/subFail=' + en.txSubmitFail + ', RX=' + en.rxOk + '/dup=' + en.rxDup + '/inv=' + en.rxInvalid + ', LastRxMs=' + en.lastRxAgeMs);
+
+  if (d.ble) {
+    lines.push('\n[BLE]');
+    lines.push('Init=' + !!d.ble.initialized + ', Scanning=' + !!d.ble.scanning + ', ProvAdv=' + !!d.ble.provAdvertising + ', Connected=' + d.ble.connectedCount);
+    (d.ble.slots || []).forEach(s => lines.push('  Slot ' + (s.slot + 1) + ': mac=' + s.mac + ', name=' + s.name + ', conn=' + s.connected + ', rssi=' + s.rssi + ', age=' + s.connAgeSec + 's, reconn=' + s.reconnectCount + ', disc=' + s.lastDiscReason + ', parseErr=' + s.parseErrors));
+  }
+  if (d.mqtt) {
+    lines.push('\n[MQTT & NTP]');
+    lines.push('Enabled=' + !!d.mqtt.enabled + ', Connected=' + !!d.mqtt.connected + ', Host=' + d.mqtt.host + ':' + d.mqtt.port + ', rc=' + d.mqtt.rc + ', tlsErr=' + d.mqtt.tlsErr + ', Err=' + d.mqtt.lastError + ', Pub=' + d.mqtt.pubOk + '/' + d.mqtt.pubFail + ', Reconn=' + d.mqtt.reconnectCount + ', NTP=' + !!d.mqtt.ntpSynced + ' ' + (d.mqtt.utcIso || ''));
+  }
+  lines.push('\n[Display]');
+  lines.push('Supported=' + !!dsp.supported + ', Enabled=' + !!dsp.enabled + ', Active=' + !!dsp.active + ', Detected=' + !!dsp.detected + ', SafeDisabled=' + !!dsp.safeDisabled + ', BootFail=' + !!dsp.bootFail + ', Reason=' + (dsp.reason || ''));
+
+  const evs = (diagLastEvents && Array.isArray(diagLastEvents.events)) ? diagLastEvents.events : [];
+  lines.push('\n[RTC Events (' + evs.length + ')]');
+  evs.forEach(e => lines.push('- #' + e.seq + ' [boot ' + e.bootNum + (e.beforeLastReboot ? ' BEFORE_REBOOT' : ' CURRENT') + '] [' + e.type + '] ' + e.msg + ' (up ' + e.uptimeMs + 'ms)'));
+
+  const logLines = (diagLogAllText || '').split(/\r?\n/).filter(Boolean).slice(-100);
+  lines.push('\n[Serial Log (last ' + logLines.length + ' lines)]');
+  logLines.forEach(l => lines.push(l));
+  return lines.join('\n');
+}
+function copyDiagReport() {
+  const txt = buildDiagReportText();
+  copyTextWithFallback(txt)
+    .then(() => toast('✓ {{Діагностичний звіт скопійовано||Diagnostic report copied}}', 'ok'))
+    .catch(() => toast('{{Не вдалося скопіювати звіт||Failed to copy report}}', 'er'));
 }
 
 document.addEventListener('DOMContentLoaded', () => {

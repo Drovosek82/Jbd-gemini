@@ -206,6 +206,7 @@
   #define STR_ERR_DEV_NOT_FOUND        "Device not found in registry"
   #define STR_ERR_DEV_SELF             "Hub itself cannot be forgotten"
   #define STR_ERR_DEV_ONLINE           "Cannot forget an online device"
+  #define STR_EVT_CFG_RESTORED         "Settings restored from backup"
 
 #else
   #define STR_LANG_CODE                "uk"
@@ -407,4 +408,5 @@
   #define STR_ERR_DEV_NOT_FOUND        "Пристрій не знайдено у реєстрі"
   #define STR_ERR_DEV_SELF             "Сам хаб не можна забути"
   #define STR_ERR_DEV_ONLINE           "Не можна забути пристрій, який зараз онлайн"
+  #define STR_EVT_CFG_RESTORED         "Налаштування відновлено з резервної копії"
 #endif

@@ -4,6 +4,8 @@
 #include "GLOBAL_STATE.h"
 #include "bms.h"
 #include "wifi_manager.h"
+#pragma push_macro("Serial")
+#undef Serial
 #include <stddef.h>
 #include <Update.h>
 #if defined(FW_ROLE_NODE)
@@ -13,6 +15,7 @@
 #if __has_include(<esp_idf_version.h>)
 #include <esp_idf_version.h>
 #endif
+#pragma pop_macro("Serial")
 
 // ─── ESP-NOW Message Types ────────────────────────────────
 #define MSG_BASIC_INFO    0x01  // Basic telemetry (0x03)
@@ -871,7 +874,14 @@ inline bool sendMeshPacket(uint8_t msgType, uint8_t targetOrSrcNode, uint8_t ttl
     memcpy(buf + sizeof(MeshHeader), payload, payloadLen);
   }
   hdr->crc = meshCrc16(buf, totalLen);
-  return esp_now_send(MESH_BCAST_MAC, buf, totalLen) == ESP_OK;
+  diagEspnowTxAttempt++;
+  if (esp_now_send(MESH_BCAST_MAC, buf, totalLen) != ESP_OK) {
+    diagEspnowTxSubmitFail++;
+    diagEspnowErrKind = 1;
+    diagEspnowErrPending = true;
+    return false;
+  }
+  return true;
 }
 
 // ─── Preferences Load/Save (Role is compile-time fixed) ───
@@ -931,6 +941,7 @@ inline bool saveMeshConfig(uint8_t id, const String& name, uint8_t channel) {
   nodeId = id;
   nodeName = cleanName;
   hubChannel = channel;
+  saveBackupSettingsToNvs();
   return true;
 }
 
@@ -1060,6 +1071,23 @@ inline bool isPacketSeenAndRecord(uint8_t nId, uint16_t pktId) {
 }
 #endif
 
+// ─── ESP-NOW Send Callback ────────────────────────────────
+#if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR >= 5
+inline void _onEspNowSend(const wifi_tx_info_t* tx_info, esp_now_send_status_t status) {
+  (void)tx_info;
+#else
+inline void _onEspNowSend(const uint8_t* mac_addr, esp_now_send_status_t status) {
+  (void)mac_addr;
+#endif
+  if (status == ESP_NOW_SEND_SUCCESS) {
+    diagEspnowTxCbOk++;
+  } else {
+    diagEspnowTxCbFail++;
+    diagEspnowErrKind = 2;
+    diagEspnowErrPending = true;
+  }
+}
+
 // ─── ESP-NOW Receive Callback ─────────────────────────────
 #if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR >= 5
 inline void _onEspNowRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
@@ -1068,8 +1096,15 @@ inline void _onEspNowRecv(const esp_now_recv_info_t* info, const uint8_t* data, 
 inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   const uint8_t* srcMac = mac;
 #endif
-  if (len < (int)sizeof(MeshHeader) || len > 250) return;
-  if (!verifyMeshPacket(data, (size_t)len)) return;
+  if (len < (int)sizeof(MeshHeader) || len > 250) {
+    diagEspnowRxInvalid++;
+    return;
+  }
+  if (!verifyMeshPacket(data, (size_t)len)) {
+    diagEspnowRxInvalid++;
+    return;
+  }
+  diagEspnowRxOk++;
 
   MeshHeader hdr;
   memcpy(&hdr, data, sizeof(MeshHeader));
@@ -1098,6 +1133,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
 #if defined(FW_ROLE_REPEATER)
   if (isPacketSeenAndRecord(hdr.nodeId, hdr.packetId)) {
     repeaterDedupCount++;
+    diagEspnowRxDup++;
     return;
   }
   if (hdr.msgType == MSG_HEARTBEAT && payloadLen >= 5) {
@@ -1132,6 +1168,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     memset(&hb, 0, sizeof(hb));
     memcpy(&hb, payload, min(payloadLen, sizeof(hb)));
     lastHubHeartbeat = millis();
+    diagNodeLastHubAckMs = lastHubHeartbeat;
     if (payloadLen >= sizeof(MeshHeartbeatPayload)) {
       uint32_t hip = (uint32_t)IPAddress(hb.hubIp[0], hb.hubIp[1], hb.hubIp[2], hb.hubIp[3]);
       if (hip != 0) knownHubIp = hip;
@@ -1157,6 +1194,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       return;
     }
     lastHubHeartbeat = millis();
+    diagNodeLastHubAckMs = lastHubHeartbeat;
     if (strncmp(req.imageKey, FW_IMAGE_KEY, sizeof(req.imageKey)) != 0) {
       Serial.printf("[Node-OTA] Rejected: imageKey mismatch (got '%s', mine '%s')\n", req.imageKey, FW_IMAGE_KEY);
       MeshOtaStatusPayload st;
@@ -1186,6 +1224,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       findSlotByVirtualNodeId(hdr.nodeId) >= 0) {
     if (nodeOtaInProgress) return; // 3.2: Ignore commands during OTA
     lastHubHeartbeat = millis();
+    diagNodeLastHubAckMs = lastHubHeartbeat;
     if (!pendingNodeCmdReady) {
       memcpy(pendingNodeCmdBuf, data, (size_t)len);
       pendingNodeCmdLen = (size_t)len;
@@ -1365,6 +1404,7 @@ inline void initMesh() {
     return;
   }
 
+  esp_now_register_send_cb(_onEspNowSend);
   esp_now_register_recv_cb(_onEspNowRecv);
 
   esp_now_peer_info_t peerInfo;
@@ -1572,6 +1612,7 @@ inline void processNodeOta() {
                          ? pendingOtaTargetNodeId
                          : nodeId;
   bool bleDeinitialized = false;
+  diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "Node OTA start id=%lu", (unsigned long)req.otaId);
 
   auto sendStatus = [&](uint8_t state, uint8_t pct, uint8_t errCode, const char* msg) {
     MeshOtaStatusPayload st;
@@ -1590,6 +1631,7 @@ inline void processNodeOta() {
   auto failOta = [&](uint8_t errCode, const char* msg, uint8_t pct = 0) {
     Serial.printf("[Node-OTA] FAILED code=%u msg='%s' pct=%u\n",
                   (unsigned)errCode, msg ? msg : "", (unsigned)pct);
+    diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_ERR, "Node OTA err:%s", msg ? msg : "unknown");
     for (int i = 0; i < 3; i++) {
       sendStatus(OTA_NODE_ST_ERROR, pct, errCode, msg ? msg : "");
       delay(80);
@@ -1865,6 +1907,7 @@ inline void processNodeOta() {
   }
 
   Serial.println("[Node-OTA] Update SUCCESS! Notifying Hub and rebooting...");
+  diagLogEvent(DIAG_EVT_OTA, DIAG_LVL_INFO, "Node OTA success");
   for (int i = 0; i < 2; i++) {
     sendStatus(OTA_NODE_ST_REBOOTING, 100, 0, "");
     delay(150);
@@ -2237,7 +2280,12 @@ inline void handleMesh() {
   while (relayReadIdx != relayWriteIdx) {
     RelaySlot& slot = relayQueue[relayReadIdx];
     if (slot.ready) {
-      esp_now_send(MESH_BCAST_MAC, slot.buf, slot.len);
+      diagEspnowTxAttempt++;
+      if (esp_now_send(MESH_BCAST_MAC, slot.buf, slot.len) != ESP_OK) {
+        diagEspnowTxSubmitFail++;
+        diagEspnowErrKind = 1;
+        diagEspnowErrPending = true;
+      }
       slot.ready = false;
       repeaterRelayedCount++;
     }

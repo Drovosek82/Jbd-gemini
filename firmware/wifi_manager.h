@@ -2,7 +2,10 @@
 #pragma once
 
 #include "GLOBAL_STATE.h"
+#pragma push_macro("Serial")
+#undef Serial
 #include <Preferences.h>
+#pragma pop_macro("Serial")
 
 inline Preferences preferences;
 
@@ -217,27 +220,69 @@ inline void resetBMSConfig(int slotIdx) {
 }
 #endif
 
+// ─── WiFi TX Power Helpers ────────────────────────────────
+inline wifi_power_t getWifiTxPowerEnum(uint8_t mode) {
+  switch (mode) {
+    case 1:  return WIFI_POWER_15dBm;
+    case 2:  return WIFI_POWER_11dBm;
+    default: return WIFI_POWER_19_5dBm;
+  }
+}
+
+inline void applyWifiTxPower() {
+  if (wifiTxPowerMode > 2) wifiTxPowerMode = 0;
+  wifi_power_t pwr = getWifiTxPowerEnum(wifiTxPowerMode);
+  WiFi.setTxPower(pwr);
+  Serial.printf("[WiFi] Applied TX power mode=%u\n", (unsigned)wifiTxPowerMode);
+}
+
+inline bool saveWifiTxPower(uint8_t mode) {
+  if (mode > 2) mode = 0;
+  if (!preferences.begin("bms_app", false)) {
+    Serial.println("[Config] Failed to open NVS (bms_app) to save tx_pwr");
+    return false;
+  }
+  preferences.putUChar("tx_pwr", mode);
+  preferences.end();
+  wifiTxPowerMode = mode;
+  applyWifiTxPower();
+  saveBackupSettingsToNvs();
+  Serial.printf("[Config] Saved Wi-Fi TX power mode=%u\n", (unsigned)wifiTxPowerMode);
+  return true;
+}
+
 // ─── WiFi STA Config ─────────────────────────────────────
 inline void loadWiFiConfig() {
 #if defined(FW_ROLE_REPEATER)
   wifiSSID = "";
   wifiPassword = "";
   wifiConfigured = false;
+  if (preferences.begin("bms_app", true)) {
+    wifiTxPowerMode = preferences.getUChar("tx_pwr", 0);
+    if (wifiTxPowerMode > 2) wifiTxPowerMode = 0;
+    preferences.end();
+  } else {
+    wifiTxPowerMode = 0;
+  }
 #else
   if (!preferences.begin("bms_app", true)) {
     wifiSSID = "";
     wifiPassword = "";
     wifiConfigured = false;
+    wifiTxPowerMode = 0;
     return;
   }
   wifiSSID = preferences.getString("ssid", "");
   wifiPassword = preferences.getString("pass", "");
+  wifiTxPowerMode = preferences.getUChar("tx_pwr", 0);
+  if (wifiTxPowerMode > 2) wifiTxPowerMode = 0;
   wifiSSID.trim();
   wifiConfigured = wifiSSID.length() > 0;
   preferences.end();
 
   if (wifiConfigured) {
-    Serial.printf("[Config] Found saved Wi-Fi STA: %s\n", safeCStr(wifiSSID.c_str(), ""));
+    Serial.printf("[Config] Found saved Wi-Fi STA: %s (tx_pwr=%u)\n",
+                  safeCStr(wifiSSID.c_str(), ""), (unsigned)wifiTxPowerMode);
   }
 #endif
 }
@@ -274,6 +319,7 @@ inline bool saveWiFiConfig(const String& ssid, const String& password, bool clea
     wifiSSID = cleanSsid;
     wifiPassword = effectivePass;
     wifiConfigured = true;
+    saveBackupSettingsToNvs();
     Serial.printf("[Config] Saved Wi-Fi STA: %s (pass=%s)\n",
                   safeCStr(wifiSSID.c_str(), ""),
                   wifiPassword.length() > 0 ? (keepExistingPass ? "kept" : "updated") : "none");
@@ -293,6 +339,7 @@ inline void resetWiFiConfig() {
   wifiPassword = "";
   wifiConfigured = false;
   wifiConnected = false;
+  saveBackupSettingsToNvs();
 }
 
 // ─── Role-specific AP SSID helper ─────────────────────────
@@ -312,10 +359,12 @@ inline bool initAPMode() {
   if (WiFi.getMode() != WIFI_AP_STA) {
     WiFi.mode(WIFI_AP_STA);
   }
+  applyWifiTxPower();
   uint8_t ch = (hubChannel >= 1 && hubChannel <= 13) ? hubChannel : MESH_DEFAULT_CH;
   bool success = WiFi.softAP(apSSID.c_str(), DEFAULT_AP_PASSWORD, ch, 0, 4);
   if (success) {
     softApActive = true;
+    applyWifiTxPower();
     Serial.printf("[WiFi] AP '%s' started on ch%d (IP: %s)\n",
                   safeCStr(apSSID.c_str(), "JBD"), ch, WiFi.softAPIP().toString().c_str());
   } else {
@@ -350,6 +399,7 @@ inline bool startSTAConnection() {
     WiFi.mode(WIFI_AP_STA);
   }
 
+  applyWifiTxPower();
   Serial.printf("[WiFi] Connecting to STA: %s...\n", safeCStr(wifiSSID.c_str(), ""));
   WiFi.disconnect(false);
   delay(50);
@@ -435,6 +485,7 @@ inline void handleWiFiManager() {
 inline void initWiFiManager() {
   Serial.println("[WiFi] Initializing WiFi Manager...");
   WiFi.mode(WIFI_AP_STA);
+  applyWifiTxPower();
   initAPMode();
 
 #if !defined(FW_ROLE_REPEATER)

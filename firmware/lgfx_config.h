@@ -2,7 +2,10 @@
 // Included exclusively by display.h when NO_DISPLAY is not defined.
 #pragma once
 
+#pragma push_macro("Serial")
+#undef Serial
 #include <LovyanGFX.hpp>
+#pragma pop_macro("Serial")
 #include "GLOBAL_STATE.h"
 
 class LGFX : public lgfx::LGFX_Device {

@@ -13,9 +13,11 @@
 #include "ble_provision.h"
 #endif
 #include "display.h"
+#include "config_backup.h"
 #include "web_server.h"
 
 void setup() {
+  diagInitEarly();
   Serial.setRxBufferSize(2048);
   Serial.begin(115200);
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
@@ -34,6 +36,7 @@ void setup() {
 #endif
   loadWiFiConfig();
   loadDisplayConfig();
+  restoreSettingsFromBackupIfNeeded();
 
   // Initialize Mutex for BMS / Hub node data protection
   bmsDataMutex = xSemaphoreCreateMutex();
@@ -65,6 +68,7 @@ void setup() {
 #else
   Serial.println("[Main] ESP32-C3: no PSRAM, Hub role disabled");
 #endif
+  diagInitAfterPsram();
 
   // Step 3: ESP-NOW Mesh & Hub PSRAM buffers
   Serial.println("[Main] Step 3: Init ESP-NOW Mesh...");
@@ -180,6 +184,7 @@ static void syncLocalBmsToHubSlot0() {
 #endif
 
 void loop() {
+  diagLoopStart();
 #if !defined(FW_ROLE_REPEATER)
   // Hub & Node WiFi STA connection manager
   handleWiFiManager();
@@ -292,6 +297,8 @@ void loop() {
     ESP.restart();
   }
 
+  diagLoopEnd();
+  diagTick();
   yield();
   delay(5);
 }

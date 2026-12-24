@@ -122,9 +122,12 @@ inline bool saveMqttConfig(
   mqttAllowOta    = allowOta;
   mqttAllowEeprom = allowEeprom;
   if (updateAppUrl) mqttAppUrl = cleanAppUrl;
+  saveBackupSettingsToNvs();
   return true;
 }
 
+#pragma push_macro("Serial")
+#undef Serial
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <PubSubClient.h>
@@ -132,6 +135,7 @@ inline bool saveMqttConfig(
 #include <time.h>
 #include <mbedtls/error.h>
 #include <MD5Builder.h>
+#pragma pop_macro("Serial")
 
 // ─── Embedded Root CA Certificates (NO setInsecure!) ──────
 // ISRG Root X1 (Let's Encrypt) + DigiCert Global Root G2 + DigiCert Global Root CA G1
@@ -431,12 +435,22 @@ inline void mqttPublishState() {
     (void)devNow;
   }
 
+  doc["heapMin"] = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  doc["largestBlock"] = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  doc["resetReason"] = diagGetResetReasonKey();
+  doc["resetCount"] = diagGetTotalResets();
+  doc["rssi"] = wifiConnected ? WiFi.RSSI() : 0;
+  doc["uptime"] = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+
   if (doc.overflowed()) {
     Serial.println("[MQTT] Warning: state JSON document overflowed");
   }
   String out;
   serializeJson(doc, out);
-  if (!mqttClient.publish(mqttTopic("state").c_str(), out.c_str(), true)) {
+  if (mqttClient.publish(mqttTopic("state").c_str(), out.c_str(), true)) {
+    diagMqttPubOk++;
+  } else {
+    diagMqttPubFail++;
     Serial.printf("[MQTT] State publish failed: len=%u, buf=%u\n",
                   (unsigned)out.length(), (unsigned)mqttClient.getBufferSize());
   }
@@ -533,6 +547,7 @@ inline void performRemoteHubOta() {
   String verTag = "v" + targetVer;
   String otaBinUrl = otaAppendCacheBuster(otaUrl);
   Serial.printf("[OTA-HTTPS] Installing %s from %s\n", verTag.c_str(), otaBinUrl.c_str());
+  diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "Hub OTA start %s", verTag.c_str());
   otaSetUnifiedState("hub", 1, "downloading", 0, 0, expectedSize, "", targetVer.c_str());
   mqttOtaState = "downloading";
   mqttOtaMessage = "Downloading " + verTag + "...";
@@ -572,6 +587,7 @@ inline void performRemoteHubOta() {
       else if (lowErr.indexOf("write") >= 0 || lowErr.indexOf("flash") >= 0 || lowErr.indexOf("erase") >= 0) errCode = "flash_write_error";
       else if (lowErr.indexOf("http") >= 0 && errNum > 0) errCode = "http_status_" + String(errNum);
       else if (rawErr.length() > 0) errCode = rawErr;
+      diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_ERR, "Hub OTA err:%s", errCode.c_str());
       otaSetUnifiedState("hub", 1, "error", mqttOtaPercent, otaStatusBytesDone, otaStatusBytesTotal, errCode.c_str(), targetVer.c_str());
       mqttPublishOtaStatus("error", errCode);
       resumeBleProvisioning();
@@ -585,6 +601,7 @@ inline void performRemoteHubOta() {
       break;
     case HTTP_UPDATE_OK:
       Serial.println("[OTA-HTTPS] Update OK! Restarting...");
+      diagLogEvent(DIAG_EVT_OTA, DIAG_LVL_INFO, "Hub OTA success");
       mqttOtaPercent = 100;
       otaSetUnifiedState("hub", 1, "rebooting", 100, otaStatusBytesTotal, otaStatusBytesTotal, "", targetVer.c_str());
       mqttPublishOtaStatus("success", "Update installed, rebooting...");
@@ -788,11 +805,13 @@ inline void endHubNodeOta(bool success, const char* finalErr = "", const char* d
   hubNodeOtaBinMd5[0] = '\0';
   hubNodeOtaActive = false;
   if (!success && finalErr && strlen(finalErr) > 0) {
+    diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_ERR, "N%u OTA err:%s", (unsigned)hubNodeOtaTargetNode, finalErr);
     mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "error", hubNodeOtaPercent, hubNodeOtaVersion.c_str(), finalErr, "error", otaStatusBytesDone, otaStatusBytesTotal > 0 ? otaStatusBytesTotal : prevTotal, true, detailMsg);
     if (hubNodeOtaCmdId.length() > 0) {
       mqttPublishCmdResult(hubNodeOtaCmdId, "ota_node", hubNodeOtaTargetNode, false, false, finalErr);
     }
   } else if (success) {
+    diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "N%u OTA ok", (unsigned)hubNodeOtaTargetNode);
     if (hubNodeOtaCmdId.length() > 0) {
       mqttPublishCmdResult(hubNodeOtaCmdId, "ota_node", hubNodeOtaTargetNode, true, true, "");
     }
@@ -855,6 +874,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   hubNodeOtaStatusPending = false;
 
   mqttPublishNodeOtaStatus(targetNode, "downloading_hub", 0, "", "", "manifest", 0, 0, true);
+  diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "Hub->N%u OTA start", (unsigned)targetNode);
   mqttPublishCmdResult(cmdId, "ota_node", targetNode, true, false, "started");
   mqttClient.loop();
 
@@ -1462,6 +1482,7 @@ inline void mqttReconnectNonBlocking() {
   unsigned long now = millis();
   if (now - lastMqttReconnectAttempt < 7000) return;
   lastMqttReconnectAttempt = now;
+  diagMqttLastConnAttemptMs = now;
 
   if (!mqttClientConfigured) {
     uint16_t targetPort = mqttPort > 0 ? mqttPort : 8883;
@@ -1487,14 +1508,21 @@ inline void mqttReconnectNonBlocking() {
     "offline"
   );
 
+  static bool mqttEverConnected = false;
   if (ok) {
     mqttConnected = true;
     mqttLastState = 0;
     mqttLastTlsErr = 0;
     mqttLastTlsErrText = "";
     mqttLastError = "";
+    if (mqttEverConnected) {
+      diagMqttReconnectCount++;
+    } else {
+      mqttEverConnected = true;
+    }
+    diagLogEvent(DIAG_EVT_MQTT, DIAG_LVL_INFO, "MQTT connected");
     Serial.println("[MQTT] Connected (TLS verified)");
-    mqttClient.publish(willTopic.c_str(), "online", true);
+    if (mqttClient.publish(willTopic.c_str(), "online", true)) diagMqttPubOk++; else diagMqttPubFail++;
     mqttClient.subscribe(mqttTopic("cmd").c_str());
     mqttPublishOtaStatus(mqttOtaState.c_str(), mqttOtaMessage.length() > 0 ? mqttOtaMessage : "Ready");
     mqttPublishState();
@@ -1536,11 +1564,17 @@ inline void mqttReconnectNonBlocking() {
     if (tlsErr != 0 || mqttLastTlsErrText.length() > 0) {
       mqttLastError += ", TLS=" + String(tlsErr) + " (" + mqttLastTlsErrText + ")";
     }
+    if (st != diagLastMqttErrLoggedRc || diagLastMqttErrEvtMs == 0 || (now - diagLastMqttErrEvtMs >= 60000UL)) {
+      diagLastMqttErrEvtMs = now;
+      diagLastMqttErrLoggedRc = st;
+      diagLogEventf(DIAG_EVT_MQTT, DIAG_LVL_ERR, "MQTT fail rc=%d tls=%d", st, tlsErr);
+    }
     Serial.println("[MQTT] Connect failed: " + mqttLastError);
   }
 }
 
 inline void resetMqttConnection() {
+  bool wasConn = mqttConnected || mqttClient.connected();
   if (mqttClient.connected()) {
     mqttClient.publish(mqttTopic("status").c_str(), "offline", true);
     mqttClient.disconnect();
@@ -1548,6 +1582,9 @@ inline void resetMqttConnection() {
   mqttConnected = false;
   mqttClientConfigured = false;
   lastMqttReconnectAttempt = 0;
+  if (wasConn) {
+    diagLogEvent(DIAG_EVT_MQTT, DIAG_LVL_WARN, "MQTT reset/disconnected");
+  }
 }
 
 inline void handleMqttCloud() {
@@ -1574,6 +1611,9 @@ inline void handleMqttCloud() {
   }
 
   if (!mqttClient.connected()) {
+    if (mqttConnected) {
+      diagLogEventf(DIAG_EVT_MQTT, DIAG_LVL_WARN, "MQTT lost rc=%d", mqttClient.state());
+    }
     mqttConnected = false;
     mqttReconnectNonBlocking();
     return;
@@ -1598,7 +1638,10 @@ inline void handleMqttCloud() {
   unsigned long now = millis();
   if (now - lastMqttHeartbeatMs >= 10000UL) {
     lastMqttHeartbeatMs = now;
-    if (!mqttClient.publish(mqttTopic("status").c_str(), "online", true)) {
+    if (mqttClient.publish(mqttTopic("status").c_str(), "online", true)) {
+      diagMqttPubOk++;
+    } else {
+      diagMqttPubFail++;
       Serial.println("[MQTT] Heartbeat publish failed (/status)");
     }
   }

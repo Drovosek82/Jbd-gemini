@@ -3,8 +3,11 @@
 // ─────────────────────────────────────────────────────────────
 #pragma once
 
+#pragma push_macro("Serial")
+#undef Serial
 #include <WebServer.h>
 #include <Update.h>
+#pragma pop_macro("Serial")
 #include "GLOBAL_STATE.h"
 #include "display.h"
 #include "espnow_mesh.h"
@@ -96,7 +99,11 @@ inline void handleApiInfo() {
   doc["wifiSsid"] = sanitizeJsonString(wifiSSID);
   doc["wifiConfigured"] = wifiConfigured;
   doc["wifiHasPass"] = (wifiPassword.length() > 0);
+  doc["wifiTxPower"] = wifiTxPowerMode;
   doc["apSsid"] = getRoleAPName();
+  uint16_t boHour = diagGetBrownoutsLastHour();
+  doc["brownoutLastHour"] = boHour;
+  doc["brownoutAlert"] = (boHour >= 2);
 
   String res;
   serializeJson(doc, res);
@@ -362,6 +369,9 @@ inline void handleApiNodes() {
   doc["otaState"] = mqttOtaState;
   doc["otaMessage"] = mqttOtaMessage;
   doc["otaPercent"] = mqttOtaPercent;
+  uint16_t boHour = diagGetBrownoutsLastHour();
+  doc["brownoutLastHour"] = boHour;
+  doc["brownoutAlert"] = (boHour >= 2);
 
 #if defined(FW_ROLE_REPEATER)
   doc["relayedCount"] = repeaterRelayedCount;
@@ -760,6 +770,10 @@ inline void handleData() {
   doc["wifiSsid"] = sanitizeJsonString(wifiSSID);
   doc["wifiConfigured"] = wifiConfigured;
   doc["wifiHasPass"] = (wifiPassword.length() > 0);
+  doc["wifiTxPower"] = wifiTxPowerMode;
+  uint16_t boHourData = diagGetBrownoutsLastHour();
+  doc["brownoutLastHour"] = boHourData;
+  doc["brownoutAlert"] = (boHourData >= 2);
   doc["hwDisplaySupported"] = hwDisplaySupported();
   doc["displayEnabled"] = displayConfig.enabled;
   doc["displayActive"] = displayActive;
@@ -1062,6 +1076,7 @@ inline void handleApiCloud() {
     doc["nodeId"] = nodeId;
     doc["nodeName"] = nodeName;
     doc["channel"] = hubChannel;
+    doc["wifiTxPower"] = wifiTxPowerMode;
     doc["board"] = FW_BOARD_CODE;
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
     doc["hubAllowed"] = true;
@@ -1150,6 +1165,12 @@ inline void handleApiCloud() {
       resetMqttConnection();
     }
 #endif
+  }
+
+  if (doc.containsKey("wifiTxPower") || doc.containsKey("txPower")) {
+    int tp = doc.containsKey("wifiTxPower") ? doc["wifiTxPower"].as<int>() : doc["txPower"].as<int>();
+    if (tp < 0 || tp > 2) tp = 0;
+    saveWifiTxPower((uint8_t)tp);
   }
 
   if (restartRequired) shouldRestart = true;
@@ -1441,6 +1462,11 @@ inline void handleWiFiConnect() {
   }
 
   if (saveWiFiConfig(ssid, password, clearPass)) {
+    if (doc.containsKey("wifiTxPower") || doc.containsKey("txPower")) {
+      int tp = doc.containsKey("wifiTxPower") ? doc["wifiTxPower"].as<int>() : doc["txPower"].as<int>();
+      if (tp < 0 || tp > 2) tp = 0;
+      saveWifiTxPower((uint8_t)tp);
+    }
     shouldRestart = true;
     server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"WiFi saved, restarting...\",\"connected\":false}");
   } else {
@@ -1471,10 +1497,51 @@ inline void handleSaveWiFi() {
   }
 
   if (saveWiFiConfig(ssid, password, clearPass)) {
+    if (doc.containsKey("wifiTxPower") || doc.containsKey("txPower")) {
+      int tp = doc.containsKey("wifiTxPower") ? doc["wifiTxPower"].as<int>() : doc["txPower"].as<int>();
+      if (tp < 0 || tp > 2) tp = 0;
+      saveWifiTxPower((uint8_t)tp);
+    }
     server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"WiFi saved successfully\"}");
   } else {
     server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"Failed to save WiFi config\"}");
   }
+}
+
+inline void handleApiWifiTxPower() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+
+  int mode = -1;
+  if (server.hasArg("plain") && server.arg("plain").length() > 0) {
+    StaticJsonDocument<128> doc;
+    if (deserializeJson(doc, server.arg("plain"))) {
+      server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+      return;
+    }
+    if (doc.containsKey("wifiTxPower")) mode = doc["wifiTxPower"].as<int>();
+    else if (doc.containsKey("txPower")) mode = doc["txPower"].as<int>();
+  } else if (server.hasArg("txPower")) {
+    mode = server.arg("txPower").toInt();
+  }
+
+  if (mode < 0 || mode > 2) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+
+  if (!saveWifiTxPower((uint8_t)mode)) {
+    server.send(500, "application/json", "{\"error\":\"Failed to save TX power\"}");
+    return;
+  }
+
+  StaticJsonDocument<128> resp;
+  resp["status"] = "ok";
+  resp["wifiTxPower"] = wifiTxPowerMode;
+  String out;
+  serializeJson(resp, out);
+  server.send(200, "application/json", out);
 }
 
 inline void handleBalance() {
@@ -1611,6 +1678,7 @@ inline void handleUpdateUpload() {
       if (otaFullSize > 2000000UL) {
         otaErrorMsg = STR_OTA_FILE_TOO_LARGE;
         otaSetUnifiedState(selfTarget, selfNodeId, "error", 0, 0, (uint32_t)otaFullSize, "invalid_firmware_size");
+        diagLogEvent(DIAG_EVT_OTA, DIAG_LVL_ERR, "HTTP OTA too large");
         Serial.printf("[OTA] Rejected oversized image: %u bytes\n", (unsigned)otaFullSize);
         break;
       }
@@ -1622,6 +1690,7 @@ inline void handleUpdateUpload() {
         otaErrorMsg = Update.errorString();
         Update.abort();
         otaSetUnifiedState(selfTarget, selfNodeId, "error", 0, 0, (uint32_t)otaFullSize, "flash_write_error");
+        diagLogEvent(DIAG_EVT_OTA, DIAG_LVL_ERR, "HTTP OTA begin err");
         Serial.printf("[OTA] Begin failed: %s\n", safeCStr(otaErrorMsg.c_str(), "unknown"));
 #if !defined(FW_ROLE_REPEATER)
         resumeBleProvisioning();
@@ -1629,6 +1698,7 @@ inline void handleUpdateUpload() {
       } else {
         otaInProgress = true;
         otaSetUnifiedState(selfTarget, selfNodeId, "flashing", 0, 0, (uint32_t)otaFullSize, "");
+        diagLogEvent(DIAG_EVT_OTA, DIAG_LVL_INFO, "HTTP OTA start");
       }
       break;
 
@@ -1639,6 +1709,7 @@ inline void handleUpdateUpload() {
         Update.abort();
         otaInProgress = false;
         otaSetUnifiedState(selfTarget, selfNodeId, "error", otaStatusProgress, (uint32_t)upload.totalSize, (uint32_t)otaFullSize, "flash_write_error");
+        diagLogEvent(DIAG_EVT_OTA, DIAG_LVL_ERR, "HTTP OTA write err");
         Serial.printf("[OTA] Write failed: %s\n", safeCStr(otaErrorMsg.c_str(), "unknown"));
 #if !defined(FW_ROLE_REPEATER)
         resumeBleProvisioning();
@@ -1663,11 +1734,13 @@ inline void handleUpdateUpload() {
         otaUpdateComplete();
         uint32_t finTotal = (uint32_t)(otaFullSize > 0 ? otaFullSize : upload.totalSize);
         otaSetUnifiedState(selfTarget, selfNodeId, "rebooting", 100, (uint32_t)upload.totalSize, finTotal, "");
+        diagLogEvent(DIAG_EVT_OTA, DIAG_LVL_INFO, "HTTP OTA success");
         Serial.printf("[OTA] End OK (%u bytes)\n", (unsigned)upload.totalSize);
       } else {
         otaErrorMsg = Update.errorString();
         Update.abort();
         otaSetUnifiedState(selfTarget, selfNodeId, "error", otaStatusProgress, (uint32_t)upload.totalSize, (uint32_t)otaFullSize, "flash_write_error");
+        diagLogEvent(DIAG_EVT_OTA, DIAG_LVL_ERR, "HTTP OTA end err");
         Serial.printf("[OTA] End failed: %s\n", safeCStr(otaErrorMsg.c_str(), "unknown"));
 #if !defined(FW_ROLE_REPEATER)
         resumeBleProvisioning();
@@ -1684,6 +1757,7 @@ inline void handleUpdateUpload() {
       otaUploadOk = false;
       if (otaErrorMsg.length() == 0) otaErrorMsg = "Upload aborted";
       otaSetUnifiedState(selfTarget, selfNodeId, "error", otaStatusProgress, otaStatusBytesDone, otaStatusBytesTotal, "ota_aborted");
+      diagLogEvent(DIAG_EVT_OTA, DIAG_LVL_WARN, "HTTP OTA aborted");
       Serial.println("[OTA] Upload aborted");
 #if !defined(FW_ROLE_REPEATER)
       resumeBleProvisioning();
@@ -2211,6 +2285,320 @@ inline void handleMOSFETPost() {
 #endif
 }
 
+// ─── Diagnostics HTTP Endpoints (Collected only on demand) ─
+inline void handleApiDiag() {
+  markWebActivity();
+  sendCorsHeaders();
+
+  PSRAM_JSON_DOC(doc, 4096);
+  doc["role"] = FW_ROLE_CODE;
+  doc["board"] = FW_BOARD_CODE;
+  doc["lang"] = STR_LANG_CODE;
+
+  // 1. Chip & Firmware
+  JsonObject chip = doc.createNestedObject("chip");
+  chip["model"] = ESP.getChipModel();
+  chip["revision"] = ESP.getChipRevision();
+  chip["cores"] = ESP.getChipCores();
+  chip["cpuFreqMhz"] = ESP.getCpuFreqMHz();
+  chip["flashSize"] = ESP.getFlashChipSize();
+  chip["flashSpeedMhz"] = ESP.getFlashChipSpeed() / 1000000UL;
+#ifndef BOARD_C3
+  chip["psramSize"] = psramFound() ? ESP.getPsramSize() : 0;
+  chip["psramFree"] = psramFound() ? ESP.getFreePsram() : 0;
+  chip["psramMinFree"] = psramFound() ? ESP.getMinFreePsram() : 0;
+#else
+  chip["psramSize"] = 0;
+  chip["psramFree"] = 0;
+  chip["psramMinFree"] = 0;
+#endif
+  chip["staMac"] = WiFi.macAddress();
+  chip["apMac"] = WiFi.softAPmacAddress();
+  float coreT = temperatureRead();
+  if (isfinite(coreT) && coreT > -40.0f && coreT < 150.0f) {
+    chip["tempAvail"] = true;
+    chip["tempC"] = roundf(coreT * 10.0f) / 10.0f;
+  } else {
+    chip["tempAvail"] = false;
+    chip["tempC"] = nullptr;
+  }
+
+  JsonObject fw = doc.createNestedObject("firmware");
+  fw["version"] = FW_VERSION;
+  fw["imageKey"] = FW_IMAGE_KEY;
+  fw["buildDate"] = __DATE__;
+  fw["buildTime"] = __TIME__;
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  fw["otaSlot"] = (running && running->label[0]) ? running->label : "unknown";
+  fw["otaOffset"] = running ? (uint32_t)running->address : 0UL;
+  fw["otaSlotSize"] = running ? (uint32_t)running->size : 0UL;
+  fw["appSize"] = ESP.getSketchSize();
+  fw["freeOtaSpace"] = ESP.getFreeSketchSpace();
+
+  // 2. Reboots & Stability
+  JsonObject reb = doc.createNestedObject("reboots");
+  reb["reasonCode"] = (int)diagResetReason;
+  reb["reason"] = diagGetResetReasonKey();
+  reb["brownout"] = (diagBrownoutThisBoot != 0);
+  reb["bootCount"] = diagRtc.bootCount;
+  reb["rtcValid"] = diagRtcPrevValid;
+  reb["lastHour"] = diagGetResetsLastHour();
+  reb["totalResets"] = diagGetTotalResets();
+  reb["crashStreak"] = diagGetCrashStreak();
+  reb["uptimeSec"] = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+  uint16_t boHourDiag = diagGetBrownoutsLastHour();
+  reb["brownoutLastHour"] = boHourDiag;
+  reb["brownoutAlert"] = (boHourDiag >= 2);
+  reb["nvsPowerStable"] = diagIsPowerStableForNvs();
+
+  // 3. Memory & NVS
+  JsonObject mem = doc.createNestedObject("memory");
+  mem["heapFreeInternal"] = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  mem["heapTotalInternal"] = (uint32_t)heap_caps_get_total_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  mem["heapMinFreeInternal"] = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  mem["largestBlockInternal"] = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  mem["heapMinFreeAll"] = (uint32_t)esp_get_minimum_free_heap_size();
+#ifndef BOARD_C3
+  mem["largestBlockPsram"] = psramFound() ? (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) : 0UL;
+#else
+  mem["largestBlockPsram"] = 0UL;
+#endif
+  mem["logBufBytes"] = (uint32_t)diagLogCap;
+  mem["logBufPsram"] = diagLogIsPsram;
+
+  nvs_stats_t nvsSt;
+  memset(&nvsSt, 0, sizeof(nvsSt));
+  esp_err_t nvsErr = nvs_get_stats("nvs", &nvsSt);
+  mem["nvsOk"] = (nvsErr == ESP_OK);
+  mem["nvsUsed"] = (uint32_t)nvsSt.used_entries;
+  mem["nvsFree"] = (uint32_t)nvsSt.free_entries;
+  mem["nvsTotal"] = (uint32_t)nvsSt.total_entries;
+
+  // 4. Performance
+  float loopAvg = 0.0f, loopMax = 0.0f;
+  diagGetLoopStats60s(loopAvg, loopMax);
+  JsonObject perf = doc.createNestedObject("perf");
+  perf["loopAvgMs"] = roundf(loopAvg * 100.0f) / 100.0f;
+  perf["loopMaxMs"] = roundf(loopMax * 100.0f) / 100.0f;
+  perf["loopLastMs"] = roundf(((float)diagLastLoopUs / 1000.0f) * 100.0f) / 100.0f;
+  perf["longLoopsOver500ms"] = diagLongLoopCount;
+  perf["stackFreeBytes"] = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
+
+  // 5. Wi-Fi
+  JsonObject wf = doc.createNestedObject("wifi");
+  wifi_mode_t wMode = WiFi.getMode();
+  wf["mode"] = (wMode == WIFI_AP_STA) ? "AP+STA" : (wMode == WIFI_STA) ? "STA" : (wMode == WIFI_AP) ? "AP" : "OFF";
+  wf["staConnected"] = wifiConnected;
+  wf["ssid"] = wifiConnected ? sanitizeJsonString(WiFi.SSID()) : sanitizeJsonString(wifiSSID);
+  int curCh = wifiConnected ? WiFi.channel() : (int)hubChannel;
+  wf["channel"] = curCh > 0 ? curCh : (int)hubChannel;
+  wf["rssi"] = wifiConnected ? WiFi.RSSI() : 0;
+  wf["ip"] = wifiConnected ? WiFi.localIP().toString() : "";
+  wf["gateway"] = wifiConnected ? WiFi.gatewayIP().toString() : "";
+  wf["dns"] = wifiConnected ? WiFi.dnsIP().toString() : "";
+  wf["apActive"] = (wMode == WIFI_AP || wMode == WIFI_AP_STA);
+  wf["apSsid"] = getRoleAPName();
+  wf["apIp"] = WiFi.softAPIP().toString();
+  wf["apClients"] = WiFi.softAPgetStationNum();
+  wf["lastDiscCode"] = (uint8_t)diagWifiLastDiscReason;
+  wf["lastDiscReason"] = diagWifiReasonText((uint8_t)diagWifiLastDiscReason);
+  wf["reconnectCount"] = (uint32_t)diagWifiReconnectCount;
+  wf["txPowerMode"] = wifiTxPowerMode;
+  int8_t txPwr = 0;
+  if (esp_wifi_get_max_tx_power(&txPwr) == ESP_OK) {
+    wf["txPowerDbm"] = roundf(((float)txPwr * 0.25f) * 10.0f) / 10.0f;
+  } else {
+    wf["txPowerDbm"] = nullptr;
+  }
+
+  // 6. ESP-NOW
+  JsonObject en = doc.createNestedObject("espnow");
+  en["initialized"] = meshInitialized;
+  en["channel"] = hubChannel;
+  esp_now_peer_num_t pn;
+  memset(&pn, 0, sizeof(pn));
+  if (meshInitialized && esp_now_get_peer_num(&pn) == ESP_OK) {
+    en["peerCount"] = pn.total_num;
+  } else {
+    en["peerCount"] = 0;
+  }
+  int discCnt = 0;
+  for (int i = 0; i < MESH_DISCOVERY_MAX; i++) {
+    if (discoveredPeers[i].used) discCnt++;
+  }
+  en["discoveredCount"] = discCnt;
+  en["txAttempt"] = (uint32_t)diagEspnowTxAttempt;
+  en["txSubmitFail"] = (uint32_t)diagEspnowTxSubmitFail;
+  en["txOk"] = (uint32_t)diagEspnowTxCbOk;
+  en["txFail"] = (uint32_t)diagEspnowTxCbFail;
+  en["rxOk"] = (uint32_t)diagEspnowRxOk;
+  en["rxDup"] = (uint32_t)diagEspnowRxDup;
+  en["rxInvalid"] = (uint32_t)diagEspnowRxInvalid;
+  unsigned long nowMs = millis();
+  en["lastRxAgeMs"] = (espnowLastRxMs > 0) ? (long)(nowMs - espnowLastRxMs) : -1L;
+#if defined(FW_ROLE_NODE)
+  en["lastHubAckAgeMs"] = (diagNodeLastHubAckMs > 0) ? (long)(nowMs - diagNodeLastHubAckMs) : -1L;
+#endif
+
+  // 7. BLE (Node & Hub only)
+#if !defined(FW_ROLE_REPEATER)
+  JsonObject bl = doc.createNestedObject("ble");
+  bl["initialized"] = NimBLEDevice::getInitialized();
+  bl["scanning"] = isScanning;
+  bl["provAdvertising"] = (provBleActive && NimBLEDevice::getInitialized());
+  int connBleCnt = 0;
+  JsonArray slArr = bl.createNestedArray("slots");
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    BmsSlot& sl = bmsSlots[i];
+    if (sl.connected) connBleCnt++;
+    if (sl.connected && sl.pClient && sl.pClient->isConnected()) {
+      sl.lastRssi = sl.pClient->getRssi();
+    }
+    JsonObject so = slArr.createNestedObject();
+    so["slot"] = i;
+    so["mac"] = sl.mac;
+    so["name"] = sanitizeJsonString(sl.bmsName.length() > 0 ? sl.bmsName : sl.name);
+    so["connected"] = sl.connected;
+    so["rssi"] = sl.connected ? sl.lastRssi : 0;
+    so["connAgeSec"] = (sl.connected && sl.connectedSinceMs > 0) ? (uint32_t)((nowMs - sl.connectedSinceMs) / 1000UL) : 0UL;
+    so["reconnectCount"] = sl.reconnectCount;
+    so["lastDiscCode"] = sl.lastDisconnectCode;
+    so["lastDiscReason"] = sl.lastDisconnectReason;
+    so["parseErrors"] = sl.parseErrorCount;
+  }
+  bl["connectedCount"] = connBleCnt;
+#endif
+
+  // 8. MQTT (Hub on S3 only)
+#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
+  JsonObject mq = doc.createNestedObject("mqtt");
+  mq["enabled"] = mqttEnabled;
+  mq["connected"] = mqttConnected;
+  mq["host"] = sanitizeJsonString(mqttHost);
+  mq["port"] = mqttPort;
+  mq["rc"] = mqttLastState;
+  mq["tlsErr"] = mqttLastTlsErr;
+  mq["lastError"] = sanitizeJsonString(mqttLastError);
+  mq["pubOk"] = diagMqttPubOk;
+  mq["pubFail"] = diagMqttPubFail;
+  mq["reconnectCount"] = diagMqttReconnectCount;
+  unsigned long retryMs = 0;
+  if (mqttEnabled && wifiConnected && !mqttConnected && lastMqttReconnectAttempt > 0) {
+    unsigned long elapsed = nowMs - lastMqttReconnectAttempt;
+    retryMs = (elapsed < 7000UL) ? (7000UL - elapsed) : 0UL;
+  }
+  mq["nextRetryMs"] = (uint32_t)retryMs;
+  time_t nowEpoch = time(nullptr);
+  bool ntpOk = (nowEpoch > 1700000000L);
+  mq["ntpSynced"] = ntpOk;
+  if (ntpOk) {
+    struct tm tmUtc;
+    gmtime_r(&nowEpoch, &tmUtc);
+    char iso[28];
+    strftime(iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", &tmUtc);
+    mq["utcIso"] = iso;
+  } else {
+    mq["utcIso"] = "";
+  }
+#endif
+
+  // 9. Display State
+  JsonObject dsp = doc.createNestedObject("display");
+  dsp["supported"] = hwDisplaySupported();
+  dsp["enabled"] = displayConfig.enabled;
+  dsp["active"] = displayActive;
+  dsp["detected"] = displayDetected;
+  dsp["safeDisabled"] = displaySafeDisabled;
+  dsp["bootFail"] = displayConfig.bootFail;
+  dsp["reason"] = diagDisplayReason;
+
+  String res;
+  serializeJson(doc, res);
+  server.send(200, "application/json", res);
+}
+
+inline void handleApiDiagEvents() {
+  markWebActivity();
+  sendCorsHeaders();
+
+  DiagEventEntry* snap = (DiagEventEntry*)_jbdPsramAlloc(sizeof(DiagEventEntry) * DIAG_EVENT_CAP);
+  if (!snap) {
+    server.send(500, "application/json", jsonErr("out_of_memory"));
+    return;
+  }
+
+  uint32_t curBoot = 1;
+  uint16_t cnt = 0;
+  uint16_t head = 0;
+  bool prevValid = diagRtcPrevValid;
+
+  portENTER_CRITICAL(&diagMux);
+  curBoot = diagRtc.bootCount;
+  cnt = diagRtc.count;
+  if (cnt > DIAG_EVENT_CAP) cnt = DIAG_EVENT_CAP;
+  head = diagRtc.head % DIAG_EVENT_CAP;
+  for (uint16_t i = 0; i < cnt; i++) {
+    // Copy newest -> oldest
+    uint16_t idx = (uint16_t)((head + DIAG_EVENT_CAP - 1 - i) % DIAG_EVENT_CAP);
+    snap[i] = diagRtc.entries[idx];
+  }
+  portEXIT_CRITICAL(&diagMux);
+
+  PSRAM_JSON_DOC(doc, 8192);
+  doc["currentBoot"] = curBoot;
+  doc["rtcPrevValid"] = prevValid;
+  doc["resetReason"] = diagGetResetReasonKey();
+  doc["count"] = cnt;
+  JsonArray arr = doc.createNestedArray("events");
+  for (uint16_t i = 0; i < cnt; i++) {
+    const DiagEventEntry& e = snap[i];
+    JsonObject o = arr.createNestedObject();
+    o["seq"] = e.seq;
+    o["bootNum"] = e.bootNum;
+    o["beforeLastReboot"] = (e.bootNum < curBoot);
+    o["uptimeMs"] = e.uptimeMs;
+    o["epoch"] = e.epoch;
+    o["type"] = diagEventTypeName(e.type);
+    o["level"] = e.level;
+    o["msg"] = (strcmp(e.msg, "cfg_restored") == 0) ? STR_EVT_CFG_RESTORED : e.msg;
+  }
+  free(snap);
+
+  String res;
+  serializeJson(doc, res);
+  server.send(200, "application/json", res);
+}
+
+inline void handleApiDiagLog() {
+  markWebActivity();
+  sendCorsHeaders();
+
+  uint64_t since = 0ULL;
+  if (server.hasArg("since")) {
+    since = strtoull(server.arg("since").c_str(), nullptr, 10);
+  }
+
+  uint64_t nextSince = since;
+  uint64_t oldestAvail = 0;
+  bool dropped = false;
+  String text;
+  diagReadLogChunk(since, nextSince, oldestAvail, dropped, text, 3072);
+
+  PSRAM_JSON_DOC(doc, 6144);
+  doc["bootCount"] = diagRtc.bootCount;
+  doc["capacity"] = (uint32_t)diagLogCap;
+  doc["psram"] = diagLogIsPsram;
+  doc["totalBytes"] = (uint64_t)diagLogTotalBytes;
+  doc["oldestAvail"] = (uint64_t)oldestAvail;
+  doc["nextSince"] = (uint64_t)nextSince;
+  doc["dropped"] = dropped;
+  doc["text"] = text;
+
+  String res;
+  serializeJson(doc, res);
+  server.send(200, "application/json", res);
+}
+
 // ─── initWebServer ────────────────────────────────────────
 inline void initWebServer() {
   server.on("/",                HTTP_GET,     handleRoot);
@@ -2254,6 +2642,8 @@ inline void initWebServer() {
   server.on("/wificonnect",     HTTP_OPTIONS, handleOptions);
   server.on("/save_wifi",       HTTP_POST,    handleSaveWiFi);
   server.on("/save_wifi",       HTTP_OPTIONS, handleOptions);
+  server.on("/api/wifi/txpower", HTTP_POST,   handleApiWifiTxPower);
+  server.on("/api/wifi/txpower", HTTP_OPTIONS, handleOptions);
   server.on("/connect",         HTTP_POST,    handleConnect);
   server.on("/connect",         HTTP_OPTIONS, handleOptions);
   server.on("/api/bms/slot",    HTTP_POST,    handleApiBmsSlot);
@@ -2280,6 +2670,12 @@ inline void initWebServer() {
   server.on("/update",          HTTP_OPTIONS, handleOptions);
   server.on("/api/ota/status",  HTTP_GET,     handleApiOtaStatus);
   server.on("/api/ota/status",  HTTP_OPTIONS, handleOptions);
+  server.on("/api/diag",        HTTP_GET,     handleApiDiag);
+  server.on("/api/diag",        HTTP_OPTIONS, handleOptions);
+  server.on("/api/diag/events", HTTP_GET,     handleApiDiagEvents);
+  server.on("/api/diag/events", HTTP_OPTIONS, handleOptions);
+  server.on("/api/diag/log",    HTTP_GET,     handleApiDiagLog);
+  server.on("/api/diag/log",    HTTP_OPTIONS, handleOptions);
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
   server.on("/ota/node.bin",    HTTP_GET, []() {
     if (!hubNodeOtaActive || hubNodeOtaBinBuffer == nullptr || hubNodeOtaBinSize == 0) {

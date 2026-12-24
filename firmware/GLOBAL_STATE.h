@@ -16,6 +16,7 @@
 #if !defined(FW_ROLE_REPEATER)
 #include <NimBLEDevice.h>
 #endif
+#include "diagnostics.h"
 
 // ─── PSRAM Allocator for large ArduinoJson docs (v6 & v7) ─
 inline void* _jbdPsramAlloc(size_t size) {
@@ -197,6 +198,7 @@ inline String wifiPassword = "";
 inline bool wifiConfigured = false;
 inline bool wifiConnected = false;
 inline IPAddress localIP;
+inline uint8_t wifiTxPowerMode = 0; // 0=max (19.5dBm), 1=mid (15dBm), 2=low (11dBm)
 
 // Mesh & Role Configuration (role is compile-time fixed via DEFAULT_DEVICE_ROLE)
 inline uint8_t deviceRole = DEFAULT_DEVICE_ROLE;
@@ -250,6 +252,12 @@ struct BmsSlot {
   bool isBusy;
   unsigned long lastPollMs;
   unsigned long lastReconnectMs;
+  unsigned long connectedSinceMs;
+  uint32_t reconnectCount;
+  uint32_t parseErrorCount;
+  int lastRssi;
+  int lastDisconnectCode;
+  char lastDisconnectReason[24];
 #endif
 };
 
@@ -578,10 +586,16 @@ void handleWiFiManager();
 bool saveWiFiConfig(const String& ssid, const String& password, bool clearPass = false);
 void loadWiFiConfig();
 void resetWiFiConfig();
+void applyWifiTxPower();
+bool saveWifiTxPower(uint8_t mode);
 String getWiFiStatusString();
 bool isWiFiReady();
 IPAddress getAPIP();
 IPAddress getSTAIP();
+
+// config_backup.h
+bool saveBackupSettingsToNvs(bool markDirtyIfUnstable = true);
+void restoreSettingsFromBackupIfNeeded();
 #if !defined(FW_ROLE_REPEATER)
 bool saveBMSConfig(int slotIdx, const String& mac, const String& name, uint8_t virtualNodeId, uint8_t addrType = 0);
 bool saveBMSConfig(const String& mac);
@@ -671,6 +685,9 @@ void handleApiHubBreaker();
 void handleApiHistory();
 void handleApiCloud();
 void handleApiOtaStatus();
+void handleApiDiag();
+void handleApiDiagEvents();
+void handleApiDiagLog();
 #if !defined(FW_ROLE_REPEATER)
 bool validateEepromJson(const JsonDocument& doc, String& outError);
 void eepromRegsToJson(const uint16_t regs[MESH_EEPROM_REGS], const uint16_t errs[MESH_ERROR_CNTS], JsonDocument& doc);

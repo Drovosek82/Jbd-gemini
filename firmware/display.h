@@ -70,6 +70,7 @@ inline bool saveDisplayConfig(const DisplayConfig& cfg) {
   displayConfig.bootFail = 0;
   displayConfig.safeWarn = false;
   displaySafeDisabled = false;
+  saveBackupSettingsToNvs();
   return true;
 }
 
@@ -179,6 +180,7 @@ inline bool validateDisplayPins(const DisplayConfig& cfg, String& outError) {
 inline bool initDisplay() {
   displayDetected = false;
   displayActive = false;
+  diagDisplayReason = "no_display_build";
   return false;
 }
 
@@ -210,9 +212,12 @@ inline void otaUpdateComplete() {}
   #define UI_FONT_MD (&fonts::Font2)
   typedef const lgfx::IFont* UiFontPtr;
 #else
+  #pragma push_macro("Serial")
+  #undef Serial
   #include <utils.h>
   #include <fonts/segoeuiUkr8.h>
   #include <fonts/segoeuibUkr12.h>
+  #pragma pop_macro("Serial")
   #define UI_FONT_SM (&segoeuiUkr8)
   #define UI_FONT_MD (&segoeuibUkr12)
   typedef const GFXfont* UiFontPtr;
@@ -1843,6 +1848,7 @@ inline bool initDisplay() {
     displayDetected = false;
     displayActive = false;
     _inited = false;
+    diagDisplayReason = displayConfig.safeWarn ? "safe_mode_disabled" : "user_disabled";
     Serial.println("[Display] Disabled in NVS (display_enabled=false) - skipping LovyanGFX & sprite alloc");
     return false;
   }
@@ -1859,6 +1865,8 @@ inline bool initDisplay() {
   }
   if (nextFail >= 3) {
     Serial.println("[Display] Safe mode: boot_fail >= 3, disabling display and booting headless");
+    diagDisplayReason = "safe_mode_boot_fail";
+    diagLogEvent(DIAG_EVT_DISPLAY, DIAG_LVL_ERR, "Display safe-mode disabled");
     displayConfig.enabled = false;
     displayConfig.bootFail = 0;
     displayConfig.safeWarn = true;
@@ -1878,6 +1886,8 @@ inline bool initDisplay() {
   String pinErr;
   if (!validateDisplayPins(displayConfig, pinErr)) {
     Serial.printf("[Display] Invalid pin config (%s) - aborting init\n", pinErr.c_str());
+    diagDisplayReason = "invalid_pins";
+    diagLogEvent(DIAG_EVT_DISPLAY, DIAG_LVL_ERR, "Display invalid pins");
     displayDetected = false;
     displayActive = false;
     return false;
@@ -1886,6 +1896,7 @@ inline bool initDisplay() {
   Serial.println("[Display] Allocating LovyanGFX + ST7789 240x320");
   _tft = new LGFX(displayConfig);
   if (!_tft) {
+    diagDisplayReason = "alloc_failed";
     Serial.println("[Display] ERROR: LGFX allocation failed");
     return false;
   }
@@ -1922,6 +1933,7 @@ inline bool initDisplay() {
   _pgTimer  = millis();
   _drawTimer = 0;
   _inited   = true;
+  diagDisplayReason = "ok";
 
   Serial.println("[Display] initDisplay() OK");
   return true;
@@ -2018,6 +2030,12 @@ inline void setDisplayBrightness(uint8_t brt) {
 
 inline void setDisplayPower(bool on) {
   displayActive = on;
+  if (!on) {
+    diagDisplayReason = "power_off";
+    diagLogEvent(DIAG_EVT_DISPLAY, DIAG_LVL_INFO, "Display power off");
+  } else if (_inited && displayDetected) {
+    diagDisplayReason = "ok";
+  }
   if (!_inited || !displayDetected || !_tft) return;
   _tft->setBrightness(on ? _brt : 0);
   if (!on) _tft->fillScreen(COLOR_BG);
