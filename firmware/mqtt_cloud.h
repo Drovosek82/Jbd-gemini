@@ -1262,8 +1262,10 @@ inline void handleHubNodeOtaLoop() {
     uint8_t errCode = hubNodeOtaLastReportedError;
     const char* errMsg = hubNodeOtaLastReportedMsg;
 
+    unsigned long evNow = millis();
+    bool firstConfirm = !hubNodeOtaConfirmed;
     hubNodeOtaConfirmed = true;
-    hubNodeOtaLastProgressMs = now;
+    hubNodeOtaLastProgressMs = evNow;
     uint32_t sentNow = (uint32_t)hubNodeOtaBytesSent;
     uint32_t totBytes = (uint32_t)hubNodeOtaBinSize;
     if (sentNow == 0 && totBytes > 0 && pct > 0) {
@@ -1271,8 +1273,12 @@ inline void handleHubNodeOtaLoop() {
     }
 
     if (st == OTA_NODE_ST_ACCEPTED) {
+      if (firstConfirm) hubNodeOtaStartMs = evNow;
+      hubNodeOtaLastProgressMs = evNow;
       mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "accepted", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
     } else if (st == OTA_NODE_ST_CONNECTING) {
+      if (firstConfirm) hubNodeOtaStartMs = evNow;
+      hubNodeOtaLastProgressMs = evNow;
       mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "node_connecting", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
     } else if (st == OTA_NODE_ST_DOWNLOADING) {
       bool transferDone = (totBytes > 0 && sentNow >= totBytes);
@@ -1291,7 +1297,7 @@ inline void handleHubNodeOtaLoop() {
       mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "verifying", 100, hubNodeOtaVersion.c_str(), "", "node_flashing", totBytes, totBytes, true);
     } else if (st == OTA_NODE_ST_REBOOTING) {
       mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "rebooting", 100, hubNodeOtaVersion.c_str(), "", "rebooting", totBytes, totBytes, true);
-      hubNodeOtaRebootWaitStartMs = now;
+      hubNodeOtaRebootWaitStartMs = evNow;
     } else if (st == OTA_NODE_ST_OK) {
       mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "ok", 100, hubNodeOtaVersion.c_str(), "", "done", totBytes, totBytes, true);
       endHubNodeOta(true);
@@ -1341,6 +1347,7 @@ inline void handleHubNodeOtaLoop() {
         unsigned long fbNow = millis();
         hubNodeOtaStartMs = fbNow;
         hubNodeOtaLastProgressMs = fbNow;
+        hubNodeOtaRebootWaitStartMs = 0;
         hubNodeOtaFallbackSendAtMs = fbNow + 2500UL;
 
         otaTracePush("fb STA->SoftAP %lu->%lu ok=1 ip=%s ch=%u wait=2500ms",
@@ -1363,13 +1370,15 @@ inline void handleHubNodeOtaLoop() {
       return;
     }
     hubNodeOtaFallbackSendAtMs = 0;
-    hubNodeOtaStartMs = now;
-    hubNodeOtaLastProgressMs = now;
+    unsigned long fbSendNow = millis();
+    hubNodeOtaStartMs = fbSendNow;
+    hubNodeOtaLastProgressMs = fbSendNow;
+    hubNodeOtaRebootWaitStartMs = 0;
 
     MeshHeartbeatPayload hb;
     memset(&hb, 0, sizeof(hb));
     hb.wifiChannel = hubChannel;
-    hb.hubTimestamp = (uint32_t)(now / 1000UL);
+    hb.hubTimestamp = (uint32_t)(fbSendNow / 1000UL);
     if (wifiConnected) {
       hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
     }
@@ -1377,8 +1386,13 @@ inline void handleHubNodeOtaLoop() {
     delay(40);
 
     bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq);
+    unsigned long txDoneNow = millis();
     hubNodeOtaReqAttempts = 1;
-    hubNodeOtaLastReqTxMs = now;
+    hubNodeOtaLastReqTxMs = txDoneNow;
+    if (!hubNodeOtaConfirmed) {
+      hubNodeOtaStartMs = txDoneNow;
+      hubNodeOtaLastProgressMs = txDoneNow;
+    }
     otaTracePush("tx req %u/6 ok=%d id=%lu SoftAP",
                  (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0,
                  (unsigned long)hubNodeOtaLastReq.otaId);
@@ -1389,12 +1403,12 @@ inline void handleHubNodeOtaLoop() {
 
   // Retry broadcast OTA_REQUEST every 500 ms (up to 6 attempts) until Node confirms receipt
   if (!hubNodeOtaConfirmed && hubNodeOtaReqAttempts < 6 &&
-      (now - hubNodeOtaLastReqTxMs >= 500UL)) {
+      (now >= hubNodeOtaLastReqTxMs) && (now - hubNodeOtaLastReqTxMs >= 500UL)) {
     if (hubNodeOtaFallbackDone && hubNodeOtaReqAttempts == 3) {
       MeshHeartbeatPayload hb;
       memset(&hb, 0, sizeof(hb));
       hb.wifiChannel = hubChannel;
-      hb.hubTimestamp = (uint32_t)(now / 1000UL);
+      hb.hubTimestamp = (uint32_t)(millis() / 1000UL);
       if (wifiConnected) {
         hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
       }
@@ -1403,7 +1417,7 @@ inline void handleHubNodeOtaLoop() {
     }
     bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq);
     hubNodeOtaReqAttempts++;
-    hubNodeOtaLastReqTxMs = now;
+    hubNodeOtaLastReqTxMs = millis();
     otaTracePush("tx req %u/6 ok=%d id=%lu %s",
                  (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0,
                  (unsigned long)hubNodeOtaLastReq.otaId,
@@ -1412,9 +1426,16 @@ inline void handleHubNodeOtaLoop() {
                   (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0, (unsigned)hubNodeOtaTargetNode);
   }
 
+  // Re-sample millis() after any delay()/callback so unsigned subtraction never underflows
+  unsigned long curNow = millis();
+  unsigned long dtStart = (curNow >= hubNodeOtaStartMs) ? (curNow - hubNodeOtaStartMs) : 0UL;
+  unsigned long dtProg = (curNow >= hubNodeOtaLastProgressMs) ? (curNow - hubNodeOtaLastProgressMs) : 0UL;
+
   // 1. Total timeout: 10 min
-  if (now - hubNodeOtaStartMs > 600000UL) {
-    Serial.println("[Hub-Node-OTA] Total timeout (10 min)");
+  if ((curNow >= hubNodeOtaStartMs) && (curNow - hubNodeOtaStartMs > 600000UL)) {
+    otaTracePush("timeout total dtS=%lu dtP=%lu st=%s", dtStart, dtProg, hubNodeOtaStateStr.c_str());
+    Serial.printf("[Hub-Node-OTA] Total timeout (10 min, dtS=%lu, dtP=%lu, st=%s)\n",
+                  dtStart, dtProg, hubNodeOtaStateStr.c_str());
     endHubNodeOta(false, "node_ota_timeout");
     return;
   }
@@ -1433,8 +1454,12 @@ inline void handleHubNodeOtaLoop() {
         }
       }
     }
-    if (now - hubNodeOtaRebootWaitStartMs > 180000UL) {
-      Serial.println("[Hub-Node-OTA] Node reboot timeout (3 min)");
+    if ((curNow >= hubNodeOtaRebootWaitStartMs) && (curNow - hubNodeOtaRebootWaitStartMs > 180000UL)) {
+      unsigned long dtRbt = curNow - hubNodeOtaRebootWaitStartMs;
+      otaTracePush("timeout reboot dtR=%lu dtS=%lu dtP=%lu st=%s",
+                   dtRbt, dtStart, dtProg, hubNodeOtaStateStr.c_str());
+      Serial.printf("[Hub-Node-OTA] Node reboot timeout (3 min, dtR=%lu, dtS=%lu, dtP=%lu, st=%s)\n",
+                    dtRbt, dtStart, dtProg, hubNodeOtaStateStr.c_str());
       endHubNodeOta(false, "node_ota_timeout");
       return;
     }
@@ -1444,16 +1469,20 @@ inline void handleHubNodeOtaLoop() {
   // 3. Node did not answer in 20s (node_connecting / accepted clear this via hubNodeOtaConfirmed)
   if (!hubNodeOtaConfirmed && hubNodeOtaPercent == 0 &&
       (hubNodeOtaStateStr == "connecting" || hubNodeOtaStateStr == "downloading_hub")) {
-    if (now - hubNodeOtaStartMs > 20000UL) {
-      Serial.println("[Hub-Node-OTA] Node did not respond within 20s");
+    if ((curNow >= hubNodeOtaStartMs) && (curNow - hubNodeOtaStartMs > 20000UL)) {
+      otaTracePush("timeout unreach dtS=%lu dtP=%lu st=%s", dtStart, dtProg, hubNodeOtaStateStr.c_str());
+      Serial.printf("[Hub-Node-OTA] Node did not respond within 20s (dtS=%lu, dtP=%lu, st=%s)\n",
+                    dtStart, dtProg, hubNodeOtaStateStr.c_str());
       endHubNodeOta(false, "node_unreachable");
       return;
     }
   }
 
   // 4. No progress for 60s
-  if (now - hubNodeOtaLastProgressMs > 60000UL) {
-    Serial.println("[Hub-Node-OTA] No progress for 60s");
+  if ((curNow >= hubNodeOtaLastProgressMs) && (curNow - hubNodeOtaLastProgressMs > 60000UL)) {
+    otaTracePush("timeout noprog dtS=%lu dtP=%lu st=%s", dtStart, dtProg, hubNodeOtaStateStr.c_str());
+    Serial.printf("[Hub-Node-OTA] No progress for 60s (dtS=%lu, dtP=%lu, st=%s)\n",
+                  dtStart, dtProg, hubNodeOtaStateStr.c_str());
     endHubNodeOta(false, "node_ota_timeout");
     return;
   }
