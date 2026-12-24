@@ -11,6 +11,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <time.h>
+#include <stdarg.h>
 #include "strings.h"
 
 #if !defined(FW_ROLE_REPEATER)
@@ -348,6 +349,67 @@ inline unsigned long otaStatusLastPubMs = 0;
 inline int otaStatusLastPubPct = -1;
 inline String otaStatusLastPubPhase = "";
 inline volatile uint32_t hubNodeOtaBytesSent = 0;
+
+#if defined(FW_ROLE_HUB)
+// ─── Hub-Node-OTA Diagnostic Trace Ring Buffer (no String allocs) ──
+#define OTA_TRACE_CAP 16
+#define OTA_TRACE_LINE_LEN 96
+inline char otaTraceBuf[OTA_TRACE_CAP][OTA_TRACE_LINE_LEN];
+inline uint8_t otaTraceHead = 0;
+inline uint8_t otaTraceCount = 0;
+inline unsigned long otaTraceStartMs = 0;
+inline portMUX_TYPE otaTraceMux = portMUX_INITIALIZER_UNLOCKED;
+
+inline void otaTraceClear() {
+  portENTER_CRITICAL(&otaTraceMux);
+  otaTraceHead = 0;
+  otaTraceCount = 0;
+  otaTraceStartMs = millis();
+  for (uint8_t i = 0; i < OTA_TRACE_CAP; i++) otaTraceBuf[i][0] = '\0';
+  portEXIT_CRITICAL(&otaTraceMux);
+}
+
+inline void otaTracePush(const char* fmt, ...) {
+  if (!fmt) return;
+  char msg[OTA_TRACE_LINE_LEN];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(msg, sizeof(msg), fmt, ap);
+  va_end(ap);
+
+  unsigned long now = millis();
+  unsigned long elapsed = (otaTraceStartMs > 0 && now >= otaTraceStartMs) ? (now - otaTraceStartMs) : 0UL;
+  unsigned long mm = elapsed / 60000UL;
+  unsigned long ss = (elapsed % 60000UL) / 1000UL;
+  unsigned long ms = elapsed % 1000UL;
+
+  char line[OTA_TRACE_LINE_LEN];
+  snprintf(line, sizeof(line), "+%02lu:%02lu.%03lu %s", mm % 100UL, ss, ms, msg);
+  line[OTA_TRACE_LINE_LEN - 1] = '\0';
+
+  portENTER_CRITICAL(&otaTraceMux);
+  memcpy(otaTraceBuf[otaTraceHead], line, OTA_TRACE_LINE_LEN);
+  otaTraceHead = (otaTraceHead + 1) % OTA_TRACE_CAP;
+  if (otaTraceCount < OTA_TRACE_CAP) otaTraceCount++;
+  portEXIT_CRITICAL(&otaTraceMux);
+}
+
+inline uint8_t otaTraceSnapshot(char outLines[OTA_TRACE_CAP][OTA_TRACE_LINE_LEN]) {
+  portENTER_CRITICAL(&otaTraceMux);
+  uint8_t cnt = otaTraceCount;
+  uint8_t start = (uint8_t)((otaTraceHead + OTA_TRACE_CAP - cnt) % OTA_TRACE_CAP);
+  for (uint8_t i = 0; i < cnt; i++) {
+    uint8_t idx = (uint8_t)((start + i) % OTA_TRACE_CAP);
+    memcpy(outLines[i], otaTraceBuf[idx], OTA_TRACE_LINE_LEN);
+    outLines[i][OTA_TRACE_LINE_LEN - 1] = '\0';
+  }
+  portEXIT_CRITICAL(&otaTraceMux);
+  return cnt;
+}
+#else
+inline void otaTraceClear() {}
+inline void otaTracePush(const char* fmt, ...) { (void)fmt; }
+#endif
 
 inline uint32_t otaNowTs() {
   time_t nowSec = time(nullptr);

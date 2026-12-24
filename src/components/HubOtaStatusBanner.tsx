@@ -6,6 +6,9 @@ import {
   X,
   Clock,
   AlertTriangle,
+  Copy,
+  Check,
+  RefreshCw,
 } from 'lucide-react';
 import {
   mqttCloudService,
@@ -324,6 +327,9 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
   className = '',
 }) => {
   const [, setTick] = useState(0);
+  const [traceCopied, setTraceCopied] = useState(false);
+  const [traceRefreshing, setTraceRefreshing] = useState(false);
+  const [traceRefreshErr, setTraceRefreshErr] = useState<string | null>(null);
 
   useEffect(() => {
     const bump = () => setTick((v) => v + 1);
@@ -521,8 +527,46 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
           rawError: status.error,
           lang,
         });
+        const traceLines =
+          status.trace && status.trace.length > 0
+            ? status.trace
+            : status.target === 'node' && mqttCloudService.otaTrace.length > 0
+            ? mqttCloudService.otaTrace
+            : [];
+        const traceText = traceLines.join('\n');
+
+        const handleCopyTrace = async () => {
+          if (!traceText) return;
+          try {
+            await navigator.clipboard.writeText(traceText);
+            setTraceCopied(true);
+            window.setTimeout(() => setTraceCopied(false), 1800);
+          } catch {
+            // clipboard unavailable in restricted contexts
+          }
+        };
+
+        const handleRefreshTrace = async () => {
+          setTraceRefreshing(true);
+          setTraceRefreshErr(null);
+          try {
+            const res = await mqttCloudService.sendGetOtaTraceCommand(status.nodeId || 0);
+            if (!res.ok) {
+              setTraceRefreshErr(
+                res.error === 'control_not_connected'
+                  ? uk
+                    ? 'Підключіть акаунт керування MQTT'
+                    : 'Connect MQTT control account'
+                  : res.error || (uk ? 'Помилка запиту лога' : 'Failed to refresh log')
+              );
+            }
+          } finally {
+            setTraceRefreshing(false);
+          }
+        };
+
         return (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 space-y-1.5 text-xs">
+          <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-bold text-rose-300">{hint.title}</span>
               {status.error && (
@@ -541,6 +585,57 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                 {status.message}
               </div>
             )}
+
+            <div className="pt-1 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {status.source === 'mqtt' && (
+                  <button
+                    type="button"
+                    onClick={handleRefreshTrace}
+                    disabled={traceRefreshing}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-rose-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${traceRefreshing ? 'animate-spin' : ''}`} />
+                    <span>{uk ? 'Оновити лог' : 'Refresh log'}</span>
+                  </button>
+                )}
+                {traceRefreshErr && (
+                  <span className="text-[11px] text-amber-300">{traceRefreshErr}</span>
+                )}
+              </div>
+
+              {traceLines.length > 0 && (
+                <details className="rounded-lg bg-black/30 border border-rose-500/30 p-2">
+                  <summary className="cursor-pointer select-none font-semibold text-rose-200 text-[11px]">
+                    {uk ? 'Деталі діагностики (Hub OTA log)' : 'Diagnostics details (Hub OTA log)'}
+                    <span className="ml-1.5 font-mono opacity-75">({traceLines.length})</span>
+                  </summary>
+                  <div className="mt-2 space-y-2">
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopyTrace}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-rose-100 cursor-pointer"
+                      >
+                        {traceCopied ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+                        <span>
+                          {traceCopied
+                            ? uk
+                              ? 'Скопійовано'
+                              : 'Copied'
+                            : uk
+                            ? 'Копіювати лог'
+                            : 'Copy log'}
+                        </span>
+                      </button>
+                    </div>
+                    <pre className="max-h-56 overflow-auto rounded bg-black/40 border border-white/10 p-2 font-mono text-[11px] leading-snug text-rose-100/90 whitespace-pre-wrap break-all">
+                      {traceText}
+                    </pre>
+                  </div>
+                </details>
+              )}
+            </div>
           </div>
         );
       })()}

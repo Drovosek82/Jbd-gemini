@@ -203,6 +203,7 @@ export interface UnifiedOtaStatus {
   bytesTotal: number;
   error?: string;
   message?: string;
+  trace?: string[];
   version?: string;
   expectedVersion?: string;
   ts: number;

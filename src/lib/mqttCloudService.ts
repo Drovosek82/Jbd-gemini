@@ -40,6 +40,7 @@ export interface MqttCommandResult {
   verified: boolean;
   error: string;
   regs?: Record<string, any>;
+  trace?: string[];
 }
 
 export interface MqttAuditEntry {
@@ -60,6 +61,7 @@ export interface MqttNodeOtaStatus {
   version?: string;
   error?: string;
   elapsedSec?: number;
+  trace?: string[];
   updatedAt: number;
 }
 
@@ -290,6 +292,7 @@ class MqttCloudService {
   public lastResult: MqttCommandResult | null = null;
   public nodeOtaStatus: MqttNodeOtaStatus | null = null;
   public unifiedOtaStatus: UnifiedOtaStatus | null = null;
+  public otaTrace: string[] = [];
   public dismissedUnifiedOtaSig: string = '';
   public dismissedNodeOtaSig: string = '';
   public dismissedHubOtaSig: string = '';
@@ -1436,6 +1439,13 @@ class MqttCloudService {
               ? getBatteryDisplayName(nodeId, lookupNode.name, lookupNode.bmsName, langManager.lang === 'uk')
               : undefined;
 
+          const nextTrace = Array.isArray(d.trace)
+            ? d.trace.filter((x: unknown) => typeof x === 'string' && x.length > 0).map(String)
+            : undefined;
+          if (nextTrace && nextTrace.length > 0) {
+            this.otaTrace = nextTrace;
+          }
+
           this.unifiedOtaStatus = {
             target,
             nodeId,
@@ -1446,6 +1456,7 @@ class MqttCloudService {
             bytesTotal: Number(d.bytesTotal || 0),
             error: errStr,
             message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : undefined,
+            trace: nextTrace ?? (sameTarget ? prev.trace : undefined),
             version: ver,
             expectedVersion: sameTarget ? prev.expectedVersion : undefined,
             ts: msgTs,
@@ -1531,6 +1542,13 @@ class MqttCloudService {
           }
         }
 
+        const nextTrace = Array.isArray(d.trace)
+          ? d.trace.filter((x: unknown) => typeof x === 'string' && x.length > 0).map(String)
+          : undefined;
+        if (nextTrace && nextTrace.length > 0) {
+          this.otaTrace = nextTrace;
+        }
+
         this.nodeOtaStatus = {
           active: typeof d.active === 'boolean' ? d.active : undefined,
           node: nodeNum,
@@ -1539,6 +1557,7 @@ class MqttCloudService {
           version: verStr,
           error: nextErr,
           elapsedSec: typeof d.elapsedSec === 'number' ? d.elapsedSec : undefined,
+          trace: nextTrace,
           updatedAt: now,
         };
         if (nodeNum > 0) {
@@ -1563,6 +1582,7 @@ class MqttCloudService {
                   : typeof this.otaMessage === 'string' && this.otaMessage.trim()
                   ? this.otaMessage.trim()
                   : undefined,
+              trace: nextTrace ?? (sameTarget ? prev.trace : undefined),
               version: effVer,
               expectedVersion: sameTarget ? prev.expectedVersion : undefined,
               ts: msgTs,
@@ -1590,6 +1610,16 @@ class MqttCloudService {
       try {
         const d = JSON.parse(text) as MqttCommandResult;
         this.lastResult = d;
+        if (d.cmd === 'get_ota_trace' && Array.isArray(d.trace)) {
+          const cleanTrace = d.trace.filter((x) => typeof x === 'string' && x.length > 0).map(String);
+          this.otaTrace = cleanTrace;
+          if (this.unifiedOtaStatus) {
+            this.unifiedOtaStatus = { ...this.unifiedOtaStatus, trace: cleanTrace };
+          }
+          if (this.nodeOtaStatus) {
+            this.nodeOtaStatus = { ...this.nodeOtaStatus, trace: cleanTrace };
+          }
+        }
         if (!d.ok && (d.cmd === 'ota' || d.cmd === 'ota_node')) {
           const target: 'hub' | 'node' = d.cmd === 'ota_node' ? 'node' : 'hub';
           const nid = d.cmd === 'ota_node' ? Number(d.node || 0) : 1;
@@ -2142,6 +2172,8 @@ class MqttCloudService {
           ? 'ota_node'
           : payload.ota
           ? 'ota'
+          : payload.cmd
+          ? String(payload.cmd)
           : 'cmd'
       );
       if (!publisher) {
@@ -2227,6 +2259,14 @@ class MqttCloudService {
       node,
       ota: 'node',
     }, 60000);
+  }
+
+  public sendGetOtaTraceCommand(node = 0): Promise<MqttCommandResult> {
+    return this.sendCommandAndWait({
+      id: this.nextCmdId('otat'),
+      cmd: 'get_ota_trace',
+      node,
+    }, 12000);
   }
 
   public publishMosfet(node: number, mask: number): boolean {

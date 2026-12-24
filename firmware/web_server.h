@@ -2723,12 +2723,18 @@ inline void initWebServer() {
   server.on("/api/board-reset", HTTP_OPTIONS, handleOptions);
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
   server.on("/ota/node.bin",    HTTP_GET, []() {
+    WiFiClient client = server.client();
+    char rIp[24] = {0};
+    if (client) {
+      strncpy(rIp, client.remoteIP().toString().c_str(), sizeof(rIp) - 1);
+    }
     if (!hubNodeOtaActive || hubNodeOtaBinBuffer == nullptr || hubNodeOtaBinSize == 0) {
+      otaTracePush("http 404 ip=%s", rIp[0] ? rIp : "-");
       server.send(404, "text/plain", "Node OTA not ready");
       return;
     }
-    WiFiClient client = server.client();
     if (!client || !client.connected()) {
+      otaTracePush("http disc before hdr ip=%s", rIp[0] ? rIp : "-");
       Serial.println("[Hub-Node-OTA] HTTP client disconnected before headers");
       return;
     }
@@ -2736,6 +2742,11 @@ inline void initWebServer() {
     client.setTimeout(30);
 
     const size_t totalSize = hubNodeOtaBinSize;
+    char rangeBuf[28] = {0};
+    if (server.hasHeader("Range")) {
+      strncpy(rangeBuf, server.header("Range").c_str(), sizeof(rangeBuf) - 1);
+    }
+    otaTracePush("http GET ip=%s rng=%s sz=%u", rIp[0] ? rIp : "-", rangeBuf[0] ? rangeBuf : "-", (unsigned)totalSize);
     char hdr[192];
     int hdrLen = snprintf(
       hdr, sizeof(hdr),
@@ -2747,6 +2758,7 @@ inline void initWebServer() {
       (unsigned)totalSize
     );
     if (hdrLen <= 0 || client.write((const uint8_t*)hdr, (size_t)hdrLen) != (size_t)hdrLen) {
+      otaTracePush("http hdr write fail ip=%s", rIp[0] ? rIp : "-");
       Serial.println("[Hub-Node-OTA] Failed to write HTTP response headers");
       return;
     }
@@ -2801,6 +2813,10 @@ inline void initWebServer() {
     }
 
     client.flush();
+    bool disc = (sent < totalSize || !client.connected());
+    otaTracePush("http end %u/%uB %lums disc=%d",
+                 (unsigned)sent, (unsigned)totalSize,
+                 (unsigned long)(millis() - startMs), disc ? 1 : 0);
     Serial.printf("[Hub-Node-OTA] HTTP stream end: %u/%u bytes in %lu ms (connected=%d)\n",
                   (unsigned)sent, (unsigned)totalSize,
                   (unsigned long)(millis() - startMs), client.connected() ? 1 : 0);
@@ -2811,8 +2827,8 @@ inline void initWebServer() {
 #endif
   server.onNotFound(handleNotFound);
 
-  const char* headerkeys[] = {"Content-Length"};
-  server.collectHeaders(headerkeys, 1);
+  const char* headerkeys[] = {"Content-Length", "Range"};
+  server.collectHeaders(headerkeys, 2);
 
   server.begin();
   webServerActive = true;

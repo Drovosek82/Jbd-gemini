@@ -233,6 +233,33 @@ inline String mqttTopic(const char* suffix) {
   return mqttPrefix + "/" + suffix;
 }
 
+inline void otaTraceAttachJson(JsonDocument& doc, size_t maxTotalBytes = 1536) {
+  static char lines[OTA_TRACE_CAP][OTA_TRACE_LINE_LEN];
+  uint8_t cnt = otaTraceSnapshot(lines);
+  if (cnt == 0) return;
+
+  size_t baseLen = measureJson(doc) + 12;
+  uint8_t startIdx = cnt;
+  size_t acc = baseLen;
+  for (int i = (int)cnt - 1; i >= 0; i--) {
+    size_t est = strlen(lines[i]) + 4;
+    for (const char* p = lines[i]; *p; p++) {
+      if (*p == '"' || *p == '\\') est++;
+    }
+    if (acc + est > maxTotalBytes) break;
+    acc += est;
+    startIdx = (uint8_t)i;
+  }
+
+  JsonArray arr = doc.createNestedArray("trace");
+  for (uint8_t i = startIdx; i < cnt; i++) {
+    arr.add((const char*)lines[i]);
+  }
+  while (arr.size() > 0 && measureJson(doc) > maxTotalBytes) {
+    arr.remove(0);
+  }
+}
+
 inline void mqttPublishUnifiedOtaStatus(bool force) {
   if (!mqttClient.connected()) return;
 
@@ -252,7 +279,8 @@ inline void mqttPublishUnifiedOtaStatus(bool force) {
   otaStatusLastPubPct = (int)otaStatusProgress;
   otaStatusLastPubPhase = otaStatusPhase;
 
-  StaticJsonDocument<768> doc;
+  bool includeTrace = (otaStatusTarget == "node" && (otaStatusPhase == "error" || otaStatusPhase == "done"));
+  PSRAM_JSON_DOC(doc, 2560);
   // Unified OTA fields
   doc["target"] = otaStatusTarget;
   doc["nodeId"] = otaStatusNodeId;
@@ -275,6 +303,9 @@ inline void mqttPublishUnifiedOtaStatus(bool force) {
   doc["version"] = otaStatusVersion.length() > 0 ? otaStatusVersion : String(FW_VERSION);
   doc["message"] = mqttOtaMessage;
   doc["allowOta"] = mqttAllowOta;
+  if (includeTrace) {
+    otaTraceAttachJson(doc, 1536);
+  }
 
   String out;
   serializeJson(doc, out);
@@ -797,7 +828,7 @@ inline void mqttPublishNodeOtaStatus(
 
   if (!mqttClient.connected()) return;
 
-  DynamicJsonDocument doc(768);
+  PSRAM_JSON_DOC(doc, 2560);
   doc["active"] = hubNodeOtaActive;
   doc["node"] = node;
   doc["state"] = hubNodeOtaStateStr;
@@ -817,6 +848,7 @@ inline void mqttPublishNodeOtaStatus(
       doc["uptime"] = (uint32_t)(millis() / 1000UL);
     }
   }
+  otaTraceAttachJson(doc, 1536);
 
   String out;
   serializeJson(doc, out);
@@ -824,6 +856,7 @@ inline void mqttPublishNodeOtaStatus(
 }
 
 inline void endHubNodeOta(bool success, const char* finalErr = "", const char* detailMsg = nullptr) {
+  otaTracePush("end ok=%d err=%s", success ? 1 : 0, (finalErr && finalErr[0]) ? finalErr : "-");
   if (hubTempApPassword.length() > 0) {
     WiFi.softAP(getRoleAPName().c_str(), DEFAULT_AP_PASSWORD, hubChannel, 0, 4);
     hubTempApPassword = "";
@@ -923,6 +956,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   hubNodeOtaUsedSta = false;
   hubNodeOtaFallbackDone = false;
   hubNodeOtaFallbackSendAtMs = 0;
+  otaTraceClear();
 
   mqttPublishNodeOtaStatus(targetNode, "downloading_hub", 0, "", "", "manifest", 0, 0, true);
   diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "Hub->N%u OTA start", (unsigned)targetNode);
@@ -1166,10 +1200,16 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     Serial.printf("[Hub-Node-OTA] Using LAN STA transfer: http://%s:%u%s (target node=%u, nodeIp=%s)\n",
                   hubStaIp.toString().c_str(), (unsigned)req.port, req.path,
                   (unsigned)targetNode, IPAddress(nodeSt.staIp).toString().c_str());
+    otaTracePush("start n=%u id=%lu STA ch=%u hub=%s nip=%s sz=%u md5=%.8s",
+                 (unsigned)targetNode, (unsigned long)hubNodeOtaId,
+                 (unsigned)req.channel, hubStaIp.toString().c_str(),
+                 IPAddress(nodeSt.staIp).toString().c_str(),
+                 (unsigned)req.fileSize, req.md5);
   } else {
     hubNodeOtaUsedSta = false;
     hubTempApPassword = generateRandomApPass();
     if (!WiFi.softAP(getRoleAPName().c_str(), hubTempApPassword.c_str(), hubChannel, 0, 4)) {
+      otaTracePush("softap start FAIL ch=%u", (unsigned)hubChannel);
       Serial.println("[Hub-Node-OTA] Failed to start temporary SoftAP");
       endHubNodeOta(false, "softap_start_failed");
       return false;
@@ -1182,6 +1222,11 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     req.channel = hubChannel;
     IPAddress apIp = WiFi.softAPIP();
     req.hubIp = (uint32_t)apIp;
+    otaTracePush("start n=%u id=%lu SoftAP ch=%u hub=%s nip=%s sz=%u md5=%.8s",
+                 (unsigned)targetNode, (unsigned long)hubNodeOtaId,
+                 (unsigned)req.channel, apIp.toString().c_str(),
+                 IPAddress(nodeSt.staIp).toString().c_str(),
+                 (unsigned)req.fileSize, req.md5);
   }
 
   // 4. Send initial OTA_REQUEST via ESP-NOW; retries continue in handleHubNodeOtaLoop() every 500 ms up to 6 attempts
@@ -1194,6 +1239,9 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   bool txOk = sendMeshOtaRequest(targetNode, req);
   hubNodeOtaReqAttempts = 1;
   hubNodeOtaLastReqTxMs = millis();
+  otaTracePush("tx req %u/6 ok=%d id=%lu %s",
+               (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0,
+               (unsigned long)req.otaId, useLanSta ? "STA" : "SoftAP");
   Serial.printf("[Hub-Node-OTA] OTA_REQUEST attempt %u/6 tx=%d (mode=%s, ch=%u, node=%u)\n",
                 (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0,
                 useLanSta ? "STA" : "SoftAP", (unsigned)req.channel, (unsigned)targetNode);
@@ -1261,6 +1309,7 @@ inline void handleHubNodeOtaLoop() {
 
         hubTempApPassword = generateRandomApPass();
         if (!WiFi.softAP(getRoleAPName().c_str(), hubTempApPassword.c_str(), hubChannel, 0, 4)) {
+          otaTracePush("fb STA->SoftAP softap=FAIL ch=%u", (unsigned)hubChannel);
           Serial.println("[Hub-Node-OTA] Fallback SoftAP start failed");
           endHubNodeOta(false, "softap_start_failed");
           return;
@@ -1294,6 +1343,9 @@ inline void handleHubNodeOtaLoop() {
         hubNodeOtaLastProgressMs = fbNow;
         hubNodeOtaFallbackSendAtMs = fbNow + 2500UL;
 
+        otaTracePush("fb STA->SoftAP %lu->%lu ok=1 ip=%s ch=%u wait=2500ms",
+                     (unsigned long)oldOtaId, (unsigned long)hubNodeOtaId,
+                     WiFi.softAPIP().toString().c_str(), (unsigned)hubChannel);
         Serial.printf("[Hub-Node-OTA] Legacy node rejected empty STA SSID (node_ap_connect_failed); retrying via SoftAP '%s' ch=%d\n",
                       getRoleAPName().c_str(), hubChannel);
         mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "connecting", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
@@ -1327,6 +1379,9 @@ inline void handleHubNodeOtaLoop() {
     bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq);
     hubNodeOtaReqAttempts = 1;
     hubNodeOtaLastReqTxMs = now;
+    otaTracePush("tx req %u/6 ok=%d id=%lu SoftAP",
+                 (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0,
+                 (unsigned long)hubNodeOtaLastReq.otaId);
     Serial.printf("[Hub-Node-OTA] Fallback OTA_REQUEST attempt %u/6 tx=%d (SoftAP ch=%u, node=%u)\n",
                   (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0,
                   (unsigned)hubNodeOtaLastReq.channel, (unsigned)hubNodeOtaTargetNode);
@@ -1349,6 +1404,10 @@ inline void handleHubNodeOtaLoop() {
     bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq);
     hubNodeOtaReqAttempts++;
     hubNodeOtaLastReqTxMs = now;
+    otaTracePush("tx req %u/6 ok=%d id=%lu %s",
+                 (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0,
+                 (unsigned long)hubNodeOtaLastReq.otaId,
+                 hubNodeOtaUsedSta ? "STA" : "SoftAP");
     Serial.printf("[Hub-Node-OTA] OTA_REQUEST attempt %u/6 tx=%d (node=%u)\n",
                   (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0, (unsigned)hubNodeOtaTargetNode);
   }
@@ -1483,6 +1542,28 @@ inline void processPendingMqttCommand() {
       return;
     }
     startHubNodeOta((uint8_t)n, cmdId);
+    return;
+  }
+
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "get_ota_trace") {
+    if (!checkControlEnvelope("get_ota_trace", n)) return;
+    rememberMqttCmdId(cmdId);
+    if (mqttClient.connected()) {
+      PSRAM_JSON_DOC(resDoc, 2560);
+      resDoc["id"] = cmdId;
+      resDoc["cmd"] = "get_ota_trace";
+      resDoc["node"] = hubNodeOtaTargetNode;
+      resDoc["ok"] = true;
+      resDoc["verified"] = true;
+      resDoc["error"] = "";
+      resDoc["active"] = hubNodeOtaActive;
+      resDoc["state"] = hubNodeOtaStateStr;
+      resDoc["otaId"] = hubNodeOtaId;
+      otaTraceAttachJson(resDoc, 1536);
+      String out;
+      serializeJson(resDoc, out);
+      mqttClient.publish(mqttTopic("result").c_str(), out.c_str(), false);
+    }
     return;
   }
 

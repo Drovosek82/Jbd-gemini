@@ -1369,6 +1369,16 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   if (hdr.msgType == MSG_OTA_STATUS && payloadLen >= sizeof(MeshOtaStatusPayload)) {
     MeshOtaStatusPayload st;
     memcpy(&st, payload, sizeof(st));
+    if (hubNodeOtaActive) {
+      bool idMatch = (st.otaId == hubNodeOtaId);
+      char safeMsg[33];
+      memcpy(safeMsg, st.errorMsg, 32);
+      safeMsg[32] = '\0';
+      otaTracePush("rx st n=%u id=%lu match=%d s=%u pct=%u ec=%u b=%lu m=%s",
+                   (unsigned)hdr.nodeId, (unsigned long)st.otaId, idMatch ? 1 : 0,
+                   (unsigned)st.state, (unsigned)st.percent, (unsigned)st.errorCode,
+                   (unsigned long)hubNodeOtaBytesSent, safeMsg);
+    }
     if (hubNodeOtaActive && st.otaId == hubNodeOtaId) {
       if (hdr.nodeId == hubNodeOtaTargetNode) {
         hubNodeOtaLastProgressMs = millis();
