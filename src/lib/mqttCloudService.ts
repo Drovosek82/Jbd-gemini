@@ -343,6 +343,7 @@ class MqttCloudService {
   // Multi-Hub discovery registry & active selection
   public hubs: Map<string, HubEntry> = new Map();
   public selectedHubId: string = '';
+  private userSelectedHubInSession: boolean = false;
   private hubCaches: Map<string, HubCachedData> = new Map();
 
   public pendingHashPrefill: MqttHashPrefill | null = null;
@@ -437,6 +438,7 @@ class MqttCloudService {
       this.dismissedNodeOtaSig = '';
       this.dismissedHubOtaSig = '';
       this.selectedHubId = '';
+      this.userSelectedHubInSession = false;
       this.notify();
     });
 
@@ -499,8 +501,7 @@ class MqttCloudService {
       this.config.wsPort = prefill.wsPort;
 
       if (typeof parsed.prefix === 'string') {
-        let trimmedPrefix = parsed.prefix.trim();
-        while (trimmedPrefix.endsWith('/')) trimmedPrefix = trimmedPrefix.slice(0, -1);
+        const trimmedPrefix = sanitizeMqttPrefix(parsed.prefix);
         if (trimmedPrefix.length > 0 && trimmedPrefix.length <= 128 && validateMqttPrefixInput(trimmedPrefix) === null) {
           prefill.prefix = trimmedPrefix;
           this.config.prefix = trimmedPrefix;
@@ -1155,16 +1156,20 @@ class MqttCloudService {
         `${prefix}/hubs/+/audit`,
         `${prefix}/hubs/+/result`,
       ];
-      this.subscribedFilter = `${prefix}/hubs/+/#`;
+      this.subscribedFilter = `${prefix}/hubs/+/{presence,state,ota/status,ota/node,ota,audit,result}`;
       client.subscribe(filters, { qos: 0 }, (err, granted) => {
         if (this.client !== client) return;
         if (err) {
           this.lastError = err.message;
-        } else if (Array.isArray(granted) && granted.some((g) => g.qos === 128)) {
-          this.lastError =
-            langManager.lang === 'uk'
-              ? `Брокер заборонив підписку на ${this.subscribedFilter} (перевірте ACL у EMQX).`
-              : `Broker denied subscribe permission for ${this.subscribedFilter} (check EMQX ACL).`;
+        } else if (Array.isArray(granted)) {
+          const denied = granted.filter((g) => g.qos === 128).map((g) => g.topic);
+          if (denied.length > 0) {
+            const deniedList = denied.join(', ');
+            this.lastError =
+              langManager.lang === 'uk'
+                ? `Брокер заборонив підписку на ${deniedList} (перевірте ACL у EMQX).`
+                : `Broker denied subscribe permission for ${deniedList} (check EMQX ACL).`;
+          }
         }
         this.notify();
       });
@@ -1272,7 +1277,9 @@ class MqttCloudService {
 
   public selectHub(hubId: string) {
     const clean = (hubId || '').trim();
-    if (!clean || clean === this.selectedHubId) return;
+    if (!clean) return;
+    this.userSelectedHubInSession = true;
+    if (clean === this.selectedHubId) return;
     if (this.selectedHubId) {
       this.syncSelectedToCache(this.selectedHubId);
     }
@@ -1285,6 +1292,7 @@ class MqttCloudService {
   private clearHubsRegistry() {
     this.hubs.clear();
     this.hubCaches.clear();
+    this.userSelectedHubInSession = false;
     this.auditLog = [];
     this.lastResult = null;
     this.nodeOtaStatus = null;
@@ -1484,6 +1492,48 @@ class MqttCloudService {
     this.hubs.set(hubId, next);
   }
 
+  private maybeAutoSwitchToOnlineHub(candidateHubId: string, candidateIsOnline: boolean): boolean {
+    if (!candidateIsOnline || !candidateHubId || candidateHubId === this.selectedHubId) {
+      return false;
+    }
+    if (this.userSelectedHubInSession) {
+      return false;
+    }
+    const cur = this.selectedHubId ? this.hubs.get(this.selectedHubId) : undefined;
+    if (cur && cur.online) {
+      return false;
+    }
+    if (this.selectedHubId) {
+      this.syncSelectedToCache(this.selectedHubId);
+    }
+    this.selectedHubId = candidateHubId;
+    safeSetItem(LS_SELECTED_HUB, candidateHubId);
+    this.applySelectedFromCache(candidateHubId);
+    return true;
+  }
+
+  private trySwitchFromOfflineSelected(): boolean {
+    if (this.userSelectedHubInSession) {
+      return false;
+    }
+    const cur = this.selectedHubId ? this.hubs.get(this.selectedHubId) : undefined;
+    if (cur && cur.online) {
+      return false;
+    }
+    for (const entry of this.hubs.values()) {
+      if (entry.online && entry.hubId !== this.selectedHubId) {
+        if (this.selectedHubId) {
+          this.syncSelectedToCache(this.selectedHubId);
+        }
+        this.selectedHubId = entry.hubId;
+        safeSetItem(LS_SELECTED_HUB, entry.hubId);
+        this.applySelectedFromCache(entry.hubId);
+        return true;
+      }
+    }
+    return false;
+  }
+
   private getSelectedCmdTopic(prefix: string): string | null {
     if (!this.selectedHubId) return null;
     return `${prefix}/hubs/${this.selectedHubId}/cmd`;
@@ -1597,7 +1647,6 @@ class MqttCloudService {
     const subTopic = rest.slice(slashIdx + 1);
 
     const nowMs = Date.now();
-    const prevSelectedExists = Boolean(this.selectedHubId && this.hubs.has(this.selectedHubId));
     this.upsertHub(hubId, { lastSeenMs: nowMs });
     if (!this.selectedHubId) {
       this.selectedHubId = hubId;
@@ -1641,11 +1690,6 @@ class MqttCloudService {
         uptimeSec: typeof parsed?.uptimeSec === 'number' ? parsed.uptimeSec : undefined,
         onlineCount: typeof parsed?.onlineCount === 'number' ? parsed.onlineCount : undefined,
       });
-      if (!isSelected && !prevSelectedExists && isOnline) {
-        this.selectedHubId = hubId;
-        safeSetItem(LS_SELECTED_HUB, hubId);
-        isSelected = true;
-      }
       cache.hubStatus = isOnline ? 'online' : 'offline';
       cache.lastStatusRaw = statusRaw || trimmed;
       if (isOnline) {
@@ -1653,6 +1697,9 @@ class MqttCloudService {
       }
       if (typeof parsed?.fw === 'string' && parsed.fw) {
         cache.fwVersion = parsed.fw;
+      }
+      if (!isSelected && this.maybeAutoSwitchToOnlineHub(hubId, isOnline)) {
+        isSelected = true;
       }
       if (isSelected) {
         this.lastStatusRaw = cache.lastStatusRaw;
@@ -1667,7 +1714,9 @@ class MqttCloudService {
           }
         } else {
           this.hubStatus = 'offline';
-          this.markAllNodesOffline();
+          if (!this.trySwitchFromOfflineSelected()) {
+            this.markAllNodesOffline();
+          }
         }
       }
       this.notify();
@@ -2141,9 +2190,7 @@ class MqttCloudService {
         if (typeof d.allowOta === 'boolean') cache.allowOta = d.allowOta;
         if (typeof d.allowEeprom === 'boolean') cache.allowEeprom = d.allowEeprom;
 
-        if (!isSelected && !prevSelectedExists && isFreshCache) {
-          this.selectedHubId = hubId;
-          safeSetItem(LS_SELECTED_HUB, hubId);
+        if (!isSelected && this.maybeAutoSwitchToOnlineHub(hubId, isFreshCache)) {
           isSelected = true;
         }
         if (!isSelected) {
