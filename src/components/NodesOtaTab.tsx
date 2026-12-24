@@ -12,6 +12,8 @@ import {
   Loader2,
   ShieldAlert,
   X,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import {
   mqttCloudService,
@@ -345,9 +347,11 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     const updatable = nodes.filter((n) => n.hasUpdate).map((n) => n.id);
     if (updatable.length === 0) return;
     setConfirmUpdateAllOpen(false);
-    setLocalError(null);
-    setQueueNodeIds(updatable);
-    setIsUpdatingAll(true);
+    mqttCloudService.runWithControlAuth(() => {
+      setLocalError(null);
+      setQueueNodeIds(updatable);
+      setIsUpdatingAll(true);
+    }, lang === 'uk' ? 'Оновити всі вузли' : 'Update all nodes');
   };
 
   const cancelUpdateAll = () => {
@@ -395,6 +399,30 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-bold border inline-flex items-center gap-1 ${
+                mqttCloudService.ctrlState === 'connected'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                  : 'border-slate-500/30 bg-slate-500/10 opacity-80'
+              }`}
+            >
+              {mqttCloudService.ctrlState === 'connected' ? (
+                <Unlock className="w-3 h-3" aria-hidden="true" />
+              ) : (
+                <Lock className="w-3 h-3" aria-hidden="true" />
+              )}
+              <span>{mqttCloudService.getControlStatusLabel(lang === 'uk')}</span>
+            </span>
+
+            <button
+              type="button"
+              onClick={() => mqttCloudService.openControlAuthModal()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition-colors cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{lang === 'uk' ? 'Вхід керування' : 'Control sign-in'}</span>
+            </button>
+
             <button
               type="button"
               disabled={firmwareUpdates.isChecking}
@@ -415,10 +443,10 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
 
             <button
               type="button"
-              disabled={updatableCount === 0 || isOtaInProgress || isUpdatingAll}
+              disabled={updatableCount === 0 || isOtaInProgress || isUpdatingAll || (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)}
               onClick={() => setConfirmUpdateAllOpen(true)}
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                updatableCount > 0 && !isOtaInProgress && !isUpdatingAll
+                updatableCount > 0 && !isOtaInProgress && !isUpdatingAll && !(mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
                   ? 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-md shadow-cyan-500/20'
                   : 'bg-slate-700/40 text-slate-400 opacity-60 cursor-not-allowed'
               }`}
@@ -697,10 +725,13 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                           disabled={!hubRow.online || hubRow.isUpToDate || isOtaInProgress}
                           onClick={() => {
                             if (
-                              mqttCloudService.connectionState === 'connected' &&
-                              mqttCloudService.allowOta
+                              mqttCloudService.isConfigComplete() &&
+                              (mqttCloudService.connectionState !== 'connected' || mqttCloudService.allowOta)
                             ) {
-                              setConfirmHubOtaOpen(true);
+                              mqttCloudService.runWithControlAuth(
+                                () => setConfirmHubOtaOpen(true),
+                                lang === 'uk' ? 'Оновлення прошивки хаба' : 'Hub firmware update'
+                              );
                             } else if (onTriggerHubOta) {
                               onTriggerHubOta();
                             }
@@ -714,13 +745,25 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                           <ArrowUpCircle className="w-3.5 h-3.5" />
                           <span>{t.nodeUpdateBtn}</span>
                         </button>
-                        {hubRow.hasUpdate &&
+                        {!hubRow.online ? (
+                          <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
+                            {lang === 'uk' ? 'Хаб офлайн' : 'Hub offline'}
+                          </span>
+                        ) : isOtaInProgress ? (
+                          <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
+                            {lang === 'uk' ? 'Триває інше оновлення' : 'Another update in progress'}
+                          </span>
+                        ) : hubRow.hasUpdate &&
                           mqttCloudService.connectionState === 'connected' &&
-                          !mqttCloudService.allowOta && (
-                            <span className="text-[11px] text-amber-400 max-w-[230px] text-right leading-snug">
-                              {t.allowOtaDisabledHint}
-                            </span>
-                          )}
+                          !mqttCloudService.allowOta ? (
+                          <span className="text-[11px] text-amber-400 max-w-[230px] text-right leading-snug">
+                            {t.allowOtaDisabledHint}
+                          </span>
+                        ) : hubRow.hasUpdate && mqttCloudService.ctrlState !== 'connected' ? (
+                          <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
+                            {mqttCloudService.getControlStatusLabel(lang === 'uk')}
+                          </span>
+                        ) : null}
                       </div>
                     </td>
                   </tr>
@@ -884,14 +927,16 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                               node.isUpToDate ||
                               isOtaInProgress ||
                               isSubmitting ||
-                              mqttCloudService.connectionState !== 'connected' ||
-                              !mqttCloudService.allowOta
+                              !mqttCloudService.isConfigComplete() ||
+                              (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
                             }
                             onClick={() => setSelectedNodeForOta(node)}
                             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                               isNodeUpdating || isQueued
                                 ? 'bg-cyan-600 text-white animate-pulse'
-                                : node.hasUpdate
+                                : node.hasUpdate &&
+                                  mqttCloudService.isConfigComplete() &&
+                                  !(mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
                                 ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
                                 : 'bg-slate-800 text-slate-400 opacity-50 cursor-not-allowed'
                             }`}
@@ -908,13 +953,33 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                               </>
                             )}
                           </button>
-                          {node.hasUpdate &&
+                          {!node.online ? (
+                            <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
+                              {lang === 'uk' ? 'Вузол офлайн' : 'Node offline'}
+                            </span>
+                          ) : !node.imageKey ? (
+                            <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
+                              {lang === 'uk' ? 'Невідомий тип прошивки' : 'Unknown firmware key'}
+                            </span>
+                          ) : node.hasUpdate && !mqttCloudService.isConfigComplete() ? (
+                            <span className="text-[11px] text-amber-400 max-w-[230px] text-right leading-snug">
+                              {lang === 'uk' ? 'Налаштуйте хмару MQTT' : 'Configure MQTT Cloud'}
+                            </span>
+                          ) : node.hasUpdate &&
                             mqttCloudService.connectionState === 'connected' &&
-                            !mqttCloudService.allowOta && (
-                              <span className="text-[11px] text-amber-400 max-w-[230px] text-right leading-snug">
-                                {t.allowOtaDisabledHint}
-                              </span>
-                            )}
+                            !mqttCloudService.allowOta ? (
+                            <span className="text-[11px] text-amber-400 max-w-[230px] text-right leading-snug">
+                              {t.allowOtaDisabledHint}
+                            </span>
+                          ) : node.hasUpdate && isOtaInProgress ? (
+                            <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
+                              {lang === 'uk' ? 'Триває інше оновлення' : 'Another update in progress'}
+                            </span>
+                          ) : node.hasUpdate && mqttCloudService.ctrlState !== 'connected' ? (
+                            <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
+                              {mqttCloudService.getControlStatusLabel(lang === 'uk')}
+                            </span>
+                          ) : null}
                         </div>
                       </td>
                     </tr>
@@ -983,7 +1048,16 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
               <button
                 type="button"
                 disabled={isSubmitting}
-                onClick={() => executeSingleNodeUpdate(selectedNodeForOta)}
+                onClick={() => {
+                  const target = selectedNodeForOta;
+                  setSelectedNodeForOta(null);
+                  mqttCloudService.runWithControlAuth(
+                    () => executeSingleNodeUpdate(target),
+                    lang === 'uk'
+                      ? `Оновлення вузла #${target.id} (${target.name})`
+                      : `Update node #${target.id} (${target.name})`
+                  );
+                }}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white transition-colors cursor-pointer shadow-md"
               >
                 {isSubmitting ? '...' : t.nodeOtaConfirmBtn}
@@ -1075,26 +1149,29 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  mqttCloudService.startOptimisticOta('hub', 1, hubRow.latestVer, hubRow.name);
-                  const sent = mqttCloudService.publishOtaUpdate();
+                  const targetHub = hubRow;
                   setConfirmHubOtaOpen(false);
-                  if (!sent) {
-                    mqttCloudService.setUnifiedOtaError(
-                      'hub',
-                      1,
-                      mqttCloudService.allowOta ? 'control_not_connected' : 'disabled',
-                      hubRow.name
+                  mqttCloudService.runWithControlAuth(() => {
+                    mqttCloudService.startOptimisticOta('hub', 1, targetHub.latestVer, targetHub.name);
+                    const sent = mqttCloudService.publishOtaUpdate();
+                    if (!sent) {
+                      mqttCloudService.setUnifiedOtaError(
+                        'hub',
+                        1,
+                        mqttCloudService.allowOta ? 'control_not_connected' : 'disabled',
+                        targetHub.name
+                      );
+                    }
+                    setHubOtaNotice(
+                      sent
+                        ? lang === 'uk'
+                          ? 'Команду віддаленого OTA надіслано на Хаб по MQTT.'
+                          : 'Remote OTA command sent to Hub via MQTT.'
+                        : lang === 'uk'
+                        ? 'Не вдалося надіслати команду OTA (перевірте allowOta та права керування).'
+                        : 'Could not send OTA command (check allowOta and control permissions).'
                     );
-                  }
-                  setHubOtaNotice(
-                    sent
-                      ? lang === 'uk'
-                        ? 'Команду віддаленого OTA надіслано на Хаб по MQTT.'
-                        : 'Remote OTA command sent to Hub via MQTT.'
-                      : lang === 'uk'
-                      ? 'Не вдалося надіслати команду OTA (перевірте allowOta та права керування).'
-                      : 'Could not send OTA command (check allowOta and control permissions).'
-                  );
+                  }, lang === 'uk' ? 'Оновлення прошивки хаба' : 'Hub firmware update');
                 }}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white transition-colors cursor-pointer shadow-md"
               >

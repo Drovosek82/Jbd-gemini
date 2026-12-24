@@ -69,6 +69,9 @@ const LS_USER = LS_KEYS.CLOUD_USER;
 const LS_PASS = LS_KEYS.CLOUD_PASS;
 const LS_PREFIX = LS_KEYS.CLOUD_PREFIX;
 const LS_AUTOCONNECT = LS_KEYS.CLOUD_AUTOCONNECT;
+const LS_CTRL_USER = LS_KEYS.CLOUD_CTRL_USER;
+const LS_CTRL_PASS = LS_KEYS.CLOUD_CTRL_PASS;
+const LS_CTRL_REMEMBER = LS_KEYS.CLOUD_CTRL_REMEMBER;
 
 const RECONNECT_DELAYS_SEC = [1, 2, 5, 10, 30] as const;
 
@@ -308,10 +311,20 @@ class MqttCloudService {
   public reconnectAttempt: number = 0;
   public nextRetryInSec: number = 0;
 
-  // Separate Control account state (ONLY in page memory — NEVER persisted to localStorage!)
+  // Separate Control account state (in-memory by default; persisted ONLY with explicit opt-in)
   public ctrlState: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
   public ctrlError: string | null = null;
   public ctrlUsername: string = '';
+  public ctrlRemember: boolean = false;
+  public ctrlAuthModalOpen: boolean = false;
+  public ctrlAuthPendingLabel: string = '';
+  public ctrlAuthHasPendingAction: boolean = false;
+
+  private ctrlSavedUser: string = '';
+  private ctrlSavedPass: string = '';
+  private ctrlAuthPendingAction: (() => void | Promise<void>) | null = null;
+  private ctrlAutoConnectInFlight: boolean = false;
+  private ctrlManualDisconnect: boolean = false;
 
   private client: MqttClient | null = null;
   private ctrlClient: MqttClient | null = null;
@@ -356,6 +369,18 @@ class MqttCloudService {
       // Default ON when config is complete
       this.autoConnectEnabled = this.isConfigComplete();
       this.manuallyDisconnected = false;
+    }
+
+    // Load saved control credentials ONLY if the user explicitly opted in
+    const savedCtrlRemember = safeGetItem(LS_CTRL_REMEMBER) === 'true';
+    if (savedCtrlRemember) {
+      const cu = (safeGetItem(LS_CTRL_USER) || '').trim();
+      const cp = safeGetItem(LS_CTRL_PASS) || '';
+      if (cu) {
+        this.ctrlRemember = true;
+        this.ctrlSavedUser = cu;
+        this.ctrlSavedPass = cp;
+      }
     }
 
     onStorageCategoryReset('cloud', () => {
@@ -840,6 +865,7 @@ class MqttCloudService {
     safeRemoveItem(LS_PASS);
     safeRemoveItem(LS_PREFIX);
     safeSetItem(LS_AUTOCONNECT, 'false');
+    this.forgetControlCredentials();
     this.notify();
   }
 
@@ -1083,6 +1109,7 @@ class MqttCloudService {
         }
         this.notify();
       });
+      this.tryAutoConnectControl();
       this.notify();
     });
 
@@ -1759,18 +1786,194 @@ class MqttCloudService {
     }
   }
 
-  // ─── In-memory Control Client (publish-only to <prefix>/cmd) ──
-  public connectControl(username: string, password: string) {
-    this.disconnectControl();
+  // ─── Control Client (publish-only to <prefix>/cmd; opt-in persistence) ──
+  public get hasSavedControlCredentials(): boolean {
+    return this.ctrlRemember && Boolean(this.ctrlSavedUser);
+  }
+
+  public getPrefilledControlCredentials(): { username: string; password: string; remember: boolean } {
+    if (this.ctrlRemember && this.ctrlSavedUser) {
+      return {
+        username: this.ctrlSavedUser,
+        password: this.ctrlSavedPass,
+        remember: true,
+      };
+    }
+    return {
+      username: this.ctrlUsername || DEFAULT_MQTT_ADMIN_USER || '',
+      password: '',
+      remember: false,
+    };
+  }
+
+  public getControlStatusLabel(uk: boolean): string {
+    return this.ctrlState === 'connected'
+      ? (uk ? 'Керування: підключено' : 'Control: connected')
+      : (uk ? 'Керування: не підключено' : 'Control: disconnected');
+  }
+
+  public openControlAuthModal(pendingAction?: () => void | Promise<void>, pendingLabel?: string) {
+    this.ctrlAuthPendingAction = pendingAction || null;
+    this.ctrlAuthHasPendingAction = Boolean(pendingAction);
+    this.ctrlAuthPendingLabel = pendingLabel || '';
+    this.ctrlError = null;
+    this.ctrlAuthModalOpen = true;
+    this.notify();
+  }
+
+  public closeControlAuthModal() {
+    this.ctrlAuthModalOpen = false;
+    this.ctrlAuthPendingAction = null;
+    this.ctrlAuthHasPendingAction = false;
+    this.ctrlAuthPendingLabel = '';
+    this.notify();
+  }
+
+  public runPendingControlAction() {
+    const fn = this.ctrlAuthPendingAction;
+    this.ctrlAuthModalOpen = false;
+    this.ctrlAuthPendingAction = null;
+    this.ctrlAuthHasPendingAction = false;
+    this.ctrlAuthPendingLabel = '';
+    this.notify();
+    if (fn) {
+      try {
+        const res = fn();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          (res as Promise<void>).catch(() => {
+            // errors handled inside the action
+          });
+        }
+      } catch {
+        // errors handled inside the action
+      }
+    }
+  }
+
+  public runWithControlAuth(action: () => void | Promise<void>, pendingLabel?: string) {
+    if (this.ctrlState === 'connected' && this.ctrlClient?.connected) {
+      try {
+        const res = action();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          (res as Promise<void>).catch(() => {
+            // handled inside action
+          });
+        }
+      } catch {
+        // handled inside action
+      }
+      return;
+    }
+    this.openControlAuthModal(action, pendingLabel);
+  }
+
+  private tryAutoConnectControl() {
+    if (
+      !this.ctrlRemember ||
+      !this.ctrlSavedUser ||
+      this.ctrlManualDisconnect ||
+      this.ctrlAutoConnectInFlight ||
+      this.ctrlState === 'connected' ||
+      this.ctrlClient?.connected ||
+      !this.isConfigComplete()
+    ) {
+      return;
+    }
+    this.ctrlAutoConnectInFlight = true;
+    this.connectControl(this.ctrlSavedUser, this.ctrlSavedPass, {
+      remember: true,
+      ensureReader: false,
+    }).finally(() => {
+      this.ctrlAutoConnectInFlight = false;
+    });
+  }
+
+  public ensureReaderConnected(timeoutMs = 10000): Promise<{ ok: boolean; error?: string }> {
+    const uk = langManager.lang === 'uk';
+    if (this.connectionState === 'connected' && this.client?.connected) {
+      return Promise.resolve({ ok: true });
+    }
+    if (!this.isConfigComplete()) {
+      return Promise.resolve({
+        ok: false,
+        error: uk
+          ? 'Спочатку налаштуйте підключення до хмари (host, префікс і логін додатка) на вкладці «Хмара (MQTT)».'
+          : 'First configure the cloud connection (host, prefix, and app username) on the "Cloud (MQTT)" tab.',
+      });
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean, error?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsub();
+        resolve({ ok, error });
+      };
+      const timer = setTimeout(() => {
+        finish(
+          false,
+          uk
+            ? 'Не вдалося підключитися до хмари (тайм-аут).'
+            : 'Could not connect to MQTT cloud (timeout).'
+        );
+      }, timeoutMs);
+
+      const unsub = this.subscribe(() => {
+        if (this.connectionState === 'connected' && this.client?.connected) {
+          finish(true);
+        } else if (this.connectionState === 'error') {
+          finish(
+            false,
+            this.lastError || (uk ? 'Помилка підключення до хмари.' : 'Cloud connection error.')
+          );
+        }
+      });
+
+      this.connect(undefined, {
+        isRetry: false,
+        enableAutoConnect: false,
+        forceReconnect: this.connectionState === 'error',
+      });
+    });
+  }
+
+  public async connectControl(
+    username: string,
+    password: string,
+    opts?: { remember?: boolean; ensureReader?: boolean }
+  ): Promise<{ ok: boolean; error?: string }> {
+    const uk = langManager.lang === 'uk';
+    const cleanUser = username.trim();
+    this.ctrlManualDisconnect = false;
+
+    if (opts?.remember === true && cleanUser) {
+      this.ctrlRemember = true;
+      this.ctrlSavedUser = cleanUser;
+      this.ctrlSavedPass = password;
+      safeSetItem(LS_CTRL_REMEMBER, 'true');
+      safeSetItem(LS_CTRL_USER, cleanUser);
+      safeSetItem(LS_CTRL_PASS, password);
+    } else if (opts?.remember === false) {
+      this.ctrlRemember = false;
+      this.ctrlSavedUser = '';
+      this.ctrlSavedPass = '';
+      safeRemoveItem(LS_CTRL_REMEMBER);
+      safeRemoveItem(LS_CTRL_USER);
+      safeRemoveItem(LS_CTRL_PASS);
+    }
+
     const host = sanitizeMqttHost(this.config.host);
     const prefix = sanitizeMqttPrefix(this.config.prefix);
-    if (!host || !prefix || !username.trim()) {
-      this.ctrlState = 'error';
-      this.ctrlError = langManager.lang === 'uk'
+    if (!host || !prefix || !cleanUser) {
+      const msg = uk
         ? 'Потрібно вказати host, префікс і логін керування.'
         : 'Host, prefix, and control username are required';
+      this.ctrlState = 'error';
+      this.ctrlError = msg;
       this.notify();
-      return;
+      return { ok: false, error: msg };
     }
 
     const wsPortErr = validateMqttWsPort(this.config.wsPort || DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT);
@@ -1778,60 +1981,148 @@ class MqttCloudService {
       this.ctrlState = 'error';
       this.ctrlError = wsPortErr;
       this.notify();
-      return;
+      return { ok: false, error: wsPortErr };
     }
 
-    this.ctrlUsername = username.trim();
+    if (opts?.ensureReader !== false && this.connectionState !== 'connected') {
+      this.ctrlState = 'connecting';
+      this.ctrlError = null;
+      this.notify();
+      const readerRes = await this.ensureReaderConnected(10000);
+      if (!readerRes.ok) {
+        this.ctrlState = 'error';
+        this.ctrlError = readerRes.error || (uk ? 'Помилка підключення до хмари.' : 'Cloud connection error.');
+        this.notify();
+        return { ok: false, error: this.ctrlError };
+      }
+    }
+
+    this.disconnectControl({ manual: false });
+    this.ctrlUsername = cleanUser;
     this.ctrlState = 'connecting';
     this.ctrlError = null;
     this.notify();
 
-    const url = this.buildUrl({ ...this.config, host, prefix });
-    const client = mqtt.connect(url, {
-      username: username.trim(),
-      password: password || undefined,
-      clientId: `jbd-web-${Math.random().toString(16).slice(2, 10)}`,
-      clean: true,
-      reconnectPeriod: 0,
-      connectTimeout: 10000,
-    });
-    this.ctrlClient = client;
+    return new Promise((resolve) => {
+      let settled = false;
+      const url = this.buildUrl({ ...this.config, host, prefix });
+      const client = mqtt.connect(url, {
+        username: cleanUser,
+        password: password || undefined,
+        clientId: `jbd-web-ctrl-${Math.random().toString(16).slice(2, 10)}`,
+        clean: true,
+        reconnectPeriod: 0,
+        connectTimeout: 10000,
+      });
+      this.ctrlClient = client;
 
-    client.on('connect', () => {
-      if (this.ctrlClient !== client) return;
-      this.ctrlState = 'connected';
-      this.ctrlError = null;
-      this.notify();
-    });
+      const finish = (ok: boolean, error?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        resolve({ ok, error });
+      };
 
-    client.on('error', (err) => {
-      if (this.ctrlClient !== client) return;
-      this.ctrlState = 'error';
-      this.ctrlError = err.message || 'Control auth/connection error';
-      this.notify();
-    });
+      const timeoutId = setTimeout(() => {
+        if (this.ctrlClient === client && !client.connected) {
+          const msg = uk
+            ? 'Тайм-аут підключення акаунта керування (12 с).'
+            : 'Control account connection timed out (12s).';
+          try {
+            client.removeAllListeners();
+            client.end(true);
+          } catch {
+            // ignore
+          }
+          this.ctrlClient = null;
+          this.ctrlState = 'error';
+          this.ctrlError = msg;
+          this.notify();
+          finish(false, msg);
+        }
+      }, 12000);
 
-    client.on('close', () => {
-      if (this.ctrlClient === client && this.ctrlState === 'connected') {
-        this.ctrlState = 'disconnected';
+      client.on('connect', () => {
+        if (this.ctrlClient !== client) {
+          finish(false, 'superseded');
+          return;
+        }
+        this.ctrlState = 'connected';
+        this.ctrlError = null;
         this.notify();
-      }
+        finish(true);
+      });
+
+      client.on('error', (err) => {
+        if (this.ctrlClient !== client) {
+          finish(false, 'superseded');
+          return;
+        }
+        const msg = isMqttAuthError(err)
+          ? (uk ? 'Невірний логін або пароль керування.' : 'Invalid control username or password.')
+          : (err?.message || (uk ? 'Помилка підключення керування.' : 'Control auth/connection error'));
+        try {
+          client.removeAllListeners();
+          client.end(true);
+        } catch {
+          // ignore
+        }
+        this.ctrlClient = null;
+        this.ctrlState = 'error';
+        this.ctrlError = msg;
+        this.notify();
+        finish(false, msg);
+      });
+
+      client.on('close', () => {
+        if (this.ctrlClient === client) {
+          if (!settled) {
+            const msg = uk ? 'З’єднання керування перервано.' : 'Control connection closed.';
+            this.ctrlClient = null;
+            this.ctrlState = 'error';
+            this.ctrlError = msg;
+            this.notify();
+            finish(false, msg);
+            return;
+          }
+          if (this.ctrlState === 'connected') {
+            this.ctrlClient = null;
+            this.ctrlState = 'disconnected';
+            this.notify();
+          }
+        }
+      });
     });
   }
 
-  public disconnectControl() {
+  public disconnectControl(opts?: { manual?: boolean }) {
+    if (opts?.manual !== false) {
+      this.ctrlManualDisconnect = true;
+    }
     if (this.ctrlClient) {
+      const old = this.ctrlClient;
+      this.ctrlClient = null;
       try {
-        this.ctrlClient.end(true);
+        old.removeAllListeners();
+        old.end(true);
       } catch {
         // ignore
       }
-      this.ctrlClient = null;
     }
     this.ctrlState = 'disconnected';
     this.ctrlError = null;
     this.ctrlUsername = '';
     this.notify();
+  }
+
+  public forgetControlCredentials() {
+    this.ctrlRemember = false;
+    this.ctrlSavedUser = '';
+    this.ctrlSavedPass = '';
+    safeRemoveItem(LS_CTRL_REMEMBER);
+    safeRemoveItem(LS_CTRL_USER);
+    safeRemoveItem(LS_CTRL_PASS);
+    this.disconnectControl({ manual: true });
   }
 
   private nextCmdId(tag: string): string {
@@ -1951,7 +2242,7 @@ class MqttCloudService {
   }
 
   public publishOtaUpdate(): boolean {
-    const pub = this.ctrlClient?.connected ? this.ctrlClient : (this.client?.connected ? this.client : null);
+    const pub = this.ctrlClient?.connected ? this.ctrlClient : null;
     if (!pub || !this.allowOta) return false;
     const prefix = sanitizeMqttPrefix(this.config.prefix);
     pub.publish(

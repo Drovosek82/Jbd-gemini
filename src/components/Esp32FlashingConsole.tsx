@@ -14,6 +14,7 @@ import {
   Globe,
   Languages,
   Loader2,
+  Lock,
   Monitor,
   Radio,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
   Router,
   Terminal,
   Trash2,
+  Unlock,
   Upload,
   Usb,
   Wifi,
@@ -1424,10 +1426,13 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
 
           if (
             device.role === 'hub' &&
-            mqttCloudService.connectionState === 'connected' &&
-            mqttCloudService.allowOta
+            mqttCloudService.isConfigComplete() &&
+            (mqttCloudService.connectionState !== 'connected' || mqttCloudService.allowOta)
           ) {
-            setConfirmHubOta(true);
+            mqttCloudService.runWithControlAuth(
+              () => setConfirmHubOta(true),
+              lang === 'uk' ? 'Оновлення прошивки хаба' : 'Hub firmware update'
+            );
             return;
           }
 
@@ -1437,27 +1442,29 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
         const handleStartHubMqttOta = () => {
           const expectedVer =
             availableVersion || manifest?.images?.[target.key]?.version;
-          mqttCloudService.startOptimisticOta('hub', 1, expectedVer);
-          const sent = mqttCloudService.publishOtaUpdate();
           setConfirmHubOta(false);
-          if (sent) {
-            setHubOtaNotice(
-              lang === 'uk'
-                ? 'Команду віддаленого OTA надіслано на Хаб по MQTT.'
-                : 'Remote OTA command sent to Hub via MQTT.'
-            );
-          } else {
-            mqttCloudService.setUnifiedOtaError(
-              'hub',
-              1,
-              mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'
-            );
-            setHubOtaNotice(
-              lang === 'uk'
-                ? 'Не вдалося надіслати команду OTA (перевірте дозвіл allowOta та права керування).'
-                : 'Could not send OTA command (check allowOta and control permissions).'
-            );
-          }
+          mqttCloudService.runWithControlAuth(() => {
+            mqttCloudService.startOptimisticOta('hub', 1, expectedVer);
+            const sent = mqttCloudService.publishOtaUpdate();
+            if (sent) {
+              setHubOtaNotice(
+                lang === 'uk'
+                  ? 'Команду віддаленого OTA надіслано на Хаб по MQTT.'
+                  : 'Remote OTA command sent to Hub via MQTT.'
+              );
+            } else {
+              mqttCloudService.setUnifiedOtaError(
+                'hub',
+                1,
+                mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'
+              );
+              setHubOtaNotice(
+                lang === 'uk'
+                  ? 'Не вдалося надіслати команду OTA (перевірте дозвіл allowOta та права керування).'
+                  : 'Could not send OTA command (check allowOta and control permissions).'
+              );
+            }
+          }, lang === 'uk' ? 'Оновлення прошивки хаба' : 'Hub firmware update');
         };
 
         const isRemoteOtaDisabled =
@@ -1487,23 +1494,49 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                disabled={firmwareUpdates.isChecking}
-                onClick={() => firmwareUpdates.checkForUpdates()}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                  firmwareUpdates.isChecking
-                    ? 'opacity-60 cursor-not-allowed'
-                    : isDark
-                    ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
-                    : 'border-slate-300 hover:bg-slate-50 text-slate-700'
-                }`}
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${firmwareUpdates.isChecking ? 'animate-spin' : ''}`}
-                />
-                <span>{firmwareUpdates.isChecking ? t.checkingNowBtn : t.checkNowBtn}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold border inline-flex items-center gap-1 ${
+                    mqttCloudService.ctrlState === 'connected'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                      : 'border-slate-500/30 bg-slate-500/10 opacity-80'
+                  }`}
+                >
+                  {mqttCloudService.ctrlState === 'connected' ? (
+                    <Unlock className="w-3 h-3" aria-hidden="true" />
+                  ) : (
+                    <Lock className="w-3 h-3" aria-hidden="true" />
+                  )}
+                  <span>{mqttCloudService.getControlStatusLabel(lang === 'uk')}</span>
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => mqttCloudService.openControlAuthModal()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{lang === 'uk' ? 'Вхід керування' : 'Control sign-in'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={firmwareUpdates.isChecking}
+                  onClick={() => firmwareUpdates.checkForUpdates()}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                    firmwareUpdates.isChecking
+                      ? 'opacity-60 cursor-not-allowed'
+                      : isDark
+                      ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                      : 'border-slate-300 hover:bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${firmwareUpdates.isChecking ? 'animate-spin' : ''}`}
+                  />
+                  <span>{firmwareUpdates.isChecking ? t.checkingNowBtn : t.checkNowBtn}</span>
+                </button>
+              </div>
             </div>
 
             {confirmHubOta && (
@@ -1692,11 +1725,15 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                             <ArrowUpCircle className="w-3.5 h-3.5" />
                             <span>{t.nodeUpdateBtn}</span>
                           </button>
-                          {showAllowOtaHint && (
+                          {showAllowOtaHint ? (
                             <p className="text-[11px] text-amber-400 max-w-xs sm:text-right leading-snug">
                               {t.allowOtaDisabledHint}
                             </p>
-                          )}
+                          ) : dev.status === 'update' && mqttCloudService.ctrlState !== 'connected' ? (
+                            <p className="text-[11px] opacity-70 max-w-xs sm:text-right leading-snug">
+                              {mqttCloudService.getControlStatusLabel(lang === 'uk')}
+                            </p>
+                          ) : null}
                         </div>
                       </div>
 

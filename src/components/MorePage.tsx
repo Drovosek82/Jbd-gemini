@@ -327,6 +327,11 @@ export const MorePage: React.FC<MorePageProps> = ({ onNavigate }) => {
                 ? 'Відкриває «Налаштування BMS» (запис захистів у пам’ять батареї EEPROM) та розширене віддалене керування. За замовчуванням вимкнено для безпеки.'
                 : 'Unlocks "BMS settings" (writing protection limits to EEPROM memory) and advanced remote controls. Off by default for safety.'}
             </p>
+            <p className="text-xs font-medium text-amber-600 dark:text-amber-300 leading-snug pt-0.5">
+              {uk
+                ? 'Експерт відкриває небезпечні функції; для віддалених команд потрібен також вхід акаунта керування'
+                : 'Expert mode unlocks dangerous features; remote commands also require signing in with the control account'}
+            </p>
           </div>
           <span
             className={`px-2.5 py-1 rounded-lg text-xs font-bold border shrink-0 ${

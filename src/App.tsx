@@ -15,6 +15,7 @@ import { DevicesPage } from './components/DevicesPage';
 import { AddDeviceWizard } from './components/AddDeviceWizard';
 import { DataStoragePage } from './components/DataStoragePage';
 import { BleConnectModal } from './components/BleConnectModal';
+import { ControlLoginModal } from './components/ControlLoginModal';
 import { AlertToast } from './components/AlertToast';
 import { bleManager } from './lib/bleManager';
 import { esp32WifiService } from './lib/esp32WifiService';
@@ -346,6 +347,9 @@ export default function App() {
           setConnectModalIsHashPrefill(false);
         }}
       />
+
+      {/* Shared MQTT Control Account Sign-In Modal */}
+      <ControlLoginModal />
 
       {/* Global Alert Toast Popups */}
       <AlertToast />

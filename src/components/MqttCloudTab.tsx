@@ -10,6 +10,7 @@ import {
   EyeOff,
   HelpCircle,
   Power,
+  Lock,
 } from 'lucide-react';
 import {
   DEFAULT_MQTT_HOST,
@@ -627,6 +628,27 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             <div>{uk ? 'Дозвіл OTA:' : 'OTA allowed:'} <b>{mqttCloudService.allowOta ? (uk ? 'так' : 'yes') : (uk ? 'ні (вимкнено на платі)' : 'no (disabled on board)')}</b></div>
           </div>
           <HubOtaStatusBanner />
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                mqttCloudService.ctrlState === 'connected'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                  : 'border-slate-500/30 bg-slate-500/10 opacity-80'
+              }`}
+            >
+              {mqttCloudService.getControlStatusLabel(uk)}
+            </span>
+            {mqttCloudService.ctrlState !== 'connected' && (
+              <button
+                type="button"
+                onClick={() => mqttCloudService.openControlAuthModal()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer"
+              >
+                <Lock className="w-3 h-3" aria-hidden="true" />
+                <span>{uk ? 'Вхід керування' : 'Control sign-in'}</span>
+              </button>
+            )}
+          </div>
           {confirmHubOta ? (
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <span className="text-xs font-semibold text-amber-300">
@@ -638,15 +660,17 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
                 type="button"
                 onClick={() => {
                   setConfirmHubOta(false);
-                  mqttCloudService.startOptimisticOta('hub', 1);
-                  const sent = mqttCloudService.publishOtaUpdate();
-                  if (!sent) {
-                    mqttCloudService.setUnifiedOtaError(
-                      'hub',
-                      1,
-                      mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'
-                    );
-                  }
+                  mqttCloudService.runWithControlAuth(() => {
+                    mqttCloudService.startOptimisticOta('hub', 1);
+                    const sent = mqttCloudService.publishOtaUpdate();
+                    if (!sent) {
+                      mqttCloudService.setUnifiedOtaError(
+                        'hub',
+                        1,
+                        mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'
+                      );
+                    }
+                  }, uk ? 'Оновлення прошивки хаба' : 'Hub firmware update');
                 }}
                 className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer"
               >
@@ -667,19 +691,28 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
                 disabled={!mqttCloudService.allowOta}
                 onClick={() => {
                   if (!mqttCloudService.allowOta) return;
-                  setConfirmHubOta(true);
+                  mqttCloudService.runWithControlAuth(
+                    () => setConfirmHubOta(true),
+                    uk ? 'Оновлення прошивки хаба' : 'Hub firmware update'
+                  );
                 }}
                 className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
               >
                 {uk ? 'Оновити прошивку хаба' : 'Update hub firmware'}
               </button>
-              {!mqttCloudService.allowOta && (
+              {!mqttCloudService.allowOta ? (
                 <p className="text-[11px] text-amber-400">
                   {uk
-                    ? 'Увімкніть на веб-сторінці хаба: «Мережа та Хмара» → «Дозволити віддалене оновлення хаба».'
-                    : 'Enable on the Hub web page: "Network & Cloud" → "Allow remote Hub OTA".'}
+                    ? 'Причина: вимкнено на платі. Увімкніть на веб-сторінці хаба: «Мережа та Хмара» → «Дозволити віддалене оновлення хаба».'
+                    : 'Reason: disabled on board. Enable on the Hub web page: "Network & Cloud" → "Allow remote Hub OTA".'}
                 </p>
-              )}
+              ) : mqttCloudService.ctrlState !== 'connected' ? (
+                <p className="text-[11px] opacity-75">
+                  {uk
+                    ? 'Керування не підключено — натискання відкриє вікно входу.'
+                    : 'Control disconnected — clicking opens the sign-in dialog.'}
+                </p>
+              ) : null}
             </div>
           )}
         </div>

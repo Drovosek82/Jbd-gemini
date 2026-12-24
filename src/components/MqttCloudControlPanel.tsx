@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   History,
+  Trash2,
 } from 'lucide-react';
 import { DEFAULT_MQTT_ADMIN_USER, mqttCloudService, MqttCommandResult } from '../lib/mqttCloudService';
 import {
@@ -67,9 +68,11 @@ const EEPROM_FIELDS: EepromFieldDef[] = [
 export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ isDark }) => {
   const [, setTick] = useState(0);
 
-  // Control credentials — ONLY in component/service memory (never localStorage!)
-  const [ctrlUser, setCtrlUser] = useState(DEFAULT_MQTT_ADMIN_USER);
-  const [ctrlPass, setCtrlPass] = useState('');
+  const prefill = mqttCloudService.getPrefilledControlCredentials();
+  // Control credentials — in memory by default; persisted ONLY when user checks "Remember on this device"
+  const [ctrlUser, setCtrlUser] = useState(prefill.username || DEFAULT_MQTT_ADMIN_USER);
+  const [ctrlPass, setCtrlPass] = useState(prefill.password);
+  const [ctrlRemember, setCtrlRemember] = useState(prefill.remember);
   const [showCtrlPass, setShowCtrlPass] = useState(false);
 
   const [selectedNode, setSelectedNode] = useState<number>(1);
@@ -125,22 +128,29 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
     }
   }, [knownNodes.length, selectedNode]);
 
+  const isReaderComplete = mqttCloudService.isConfigComplete();
+
   const handleConnectCtrl = () => {
-    mqttCloudService.connectControl(ctrlUser, ctrlPass);
+    void mqttCloudService.connectControl(ctrlUser, ctrlPass, {
+      remember: ctrlRemember,
+      ensureReader: true,
+    });
   };
 
   const handleDisconnectCtrl = () => {
-    mqttCloudService.disconnectControl();
-    setCtrlPass('');
+    mqttCloudService.disconnectControl({ manual: true });
+    if (!mqttCloudService.hasSavedControlCredentials) {
+      setCtrlPass('');
+    }
   };
 
-  const handleMosfetToggle = async (nextChg: boolean, nextDsg: boolean) => {
-    if (!isCtrlConn || !allowMosfet || !nodeOnline) return;
-    const msg = uk
-      ? `Вузол ${selectedNode}: перемкнути ключі заряду/розряду — Заряд: ${nextChg ? 'УВІМК' : 'ВИМК'}, Розряд: ${nextDsg ? 'УВІМК' : 'ВИМК'}?`
-      : `Node ${selectedNode}: change charge/discharge switches — Charge: ${nextChg ? 'ON' : 'OFF'}, Discharge: ${nextDsg ? 'ON' : 'OFF'}?`;
-    if (!window.confirm(msg)) return;
+  const handleForgetCtrl = () => {
+    mqttCloudService.forgetControlCredentials();
+    setCtrlPass('');
+    setCtrlRemember(false);
+  };
 
+  const runMosfetCommand = async (nextChg: boolean, nextDsg: boolean) => {
     // JBD 0xE1 mask is inverted: bit0=1 disables CHG, bit1=1 disables DSG
     let mask = 0;
     if (!nextChg) mask |= 1;
@@ -153,8 +163,25 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
     setMosBusy(false);
   };
 
-  const handleReadEeprom = async () => {
-    if (!isCtrlConn || !nodeOnline) return;
+  const handleMosfetToggle = (nextChg: boolean, nextDsg: boolean) => {
+    if (!allowMosfet || !nodeOnline) return;
+    if (!isCtrlConn) {
+      mqttCloudService.runWithControlAuth(
+        () => runMosfetCommand(nextChg, nextDsg),
+        uk
+          ? `Вузол ${selectedNode}: ${nextChg ? 'CHG увімк' : 'CHG вимк'}, ${nextDsg ? 'DSG увімк' : 'DSG вимк'}`
+          : `Node ${selectedNode}: ${nextChg ? 'CHG ON' : 'CHG OFF'}, ${nextDsg ? 'DSG ON' : 'DSG OFF'}`
+      );
+      return;
+    }
+    const msg = uk
+      ? `Вузол ${selectedNode}: перемкнути ключі заряду/розряду — Заряд: ${nextChg ? 'УВІМК' : 'ВИМК'}, Розряд: ${nextDsg ? 'УВІМК' : 'ВИМК'}?`
+      : `Node ${selectedNode}: change charge/discharge switches — Charge: ${nextChg ? 'ON' : 'OFF'}, Discharge: ${nextDsg ? 'ON' : 'OFF'}?`;
+    if (!window.confirm(msg)) return;
+    void runMosfetCommand(nextChg, nextDsg);
+  };
+
+  const runReadEeprom = async () => {
     setEepromBusy(true);
     setEepromResult(null);
     setValidationError(null);
@@ -180,6 +207,14 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
       }
     }
     setEepromBusy(false);
+  };
+
+  const handleReadEeprom = () => {
+    if (!nodeOnline) return;
+    mqttCloudService.runWithControlAuth(
+      () => runReadEeprom(),
+      uk ? `Читання EEPROM (вузол ${selectedNode})` : `Read EEPROM (node ${selectedNode})`
+    );
   };
 
   const changes = useMemo(() => {
@@ -237,8 +272,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
     setConfirmDiffOpen(true);
   };
 
-  const handleConfirmWrite = async () => {
-    if (!allowEeprom || !isCtrlConn || !nodeOnline) return;
+  const runWriteEeprom = async () => {
     const payload: Record<string, number> = {};
     for (const c of changes) payload[c.key] = c.newVal;
 
@@ -251,6 +285,14 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
       setOriginalRegs((prev) => ({ ...(prev || {}), ...payload }));
     }
     setEepromBusy(false);
+  };
+
+  const handleConfirmWrite = () => {
+    if (!allowEeprom || !nodeOnline || changes.length === 0) return;
+    mqttCloudService.runWithControlAuth(
+      () => runWriteEeprom(),
+      uk ? `Запис EEPROM (вузол ${selectedNode})` : `Write EEPROM (node ${selectedNode})`
+    );
   };
 
   if (!appSettings.expertMode) {
@@ -266,6 +308,11 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
               ? 'Для безпеки віддалене керування ключами заряду/розряду та запис у пам’ять BMS доступні лише в експертному режимі. Увімкніть його у розділі «Ще → Додатково → Експерт».'
               : 'For safety, remote charge/discharge switch control and BMS memory writes are available only in Expert mode. Enable it in "More → Advanced → Expert".'}
           </p>
+          <p className="text-amber-400 font-medium pt-0.5">
+            {uk
+              ? 'Експерт відкриває небезпечні функції; для віддалених команд потрібен також вхід акаунта керування'
+              : 'Expert mode unlocks dangerous features; remote commands also require signing in with the control account'}
+          </p>
         </div>
       </div>
     );
@@ -279,27 +326,36 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           <span>{uk ? 'Віддалене керування (ключі заряду/розряду та EEPROM)' : 'Remote control (switches & EEPROM)'}</span>
           <InfoTip term="eeprom" />
         </h3>
-        <span
-          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-            isCtrlConn
-              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-              : 'border-slate-500/30 bg-slate-500/10 opacity-70'
-          }`}
-        >
-          {isCtrlConn
-            ? (uk ? `Керування: ${mqttCloudService.ctrlUsername}` : `Control: ${mqttCloudService.ctrlUsername}`)
-            : (uk ? 'Керування: не підключено' : 'Control: disconnected')}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+              isCtrlConn
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                : 'border-slate-500/30 bg-slate-500/10 opacity-80'
+            }`}
+          >
+            {mqttCloudService.getControlStatusLabel(uk)}
+          </span>
+          {isCtrlConn && mqttCloudService.ctrlUsername && (
+            <span className="text-[11px] font-mono opacity-70">{mqttCloudService.ctrlUsername}</span>
+          )}
+        </div>
       </div>
 
-      {/* In-memory Control Credentials */}
+      <p className="text-xs font-medium text-amber-400 leading-snug">
+        {uk
+          ? 'Експерт відкриває небезпечні функції; для віддалених команд потрібен також вхід акаунта керування'
+          : 'Expert mode unlocks dangerous features; remote commands also require signing in with the control account'}
+      </p>
+
+      {/* Control Credentials (in-memory by default, opt-in localStorage) */}
       <div className={`rounded-xl border p-4 space-y-3 ${subtleClass}`}>
         <div className="flex items-start gap-2 text-xs opacity-85">
           {isCtrlConn ? <Unlock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" /> : <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />}
           <span>
             {uk
-              ? 'Окремий акаунт брокера з правом публікації в <префікс>/cmd. Облікові дані зберігаються ЛИШЕ в пам’яті цієї сторінки (не в localStorage) — після закриття або оновлення вкладки їх потрібно ввести знову.'
-              : 'Separate broker account with publish-only access to <prefix>/cmd. Credentials live ONLY in page memory (never localStorage) and must be re-entered after reload.'}
+              ? 'Окремий акаунт брокера з правом публікації в <префікс>/cmd. За замовчуванням дані зберігаються лише в пам’яті вкладки; якщо увімкнути «Запам’ятати на цьому пристрої», акаунт керування підключатиметься автоматично разом із читальним.'
+              : 'Separate broker account with publish-only access to <prefix>/cmd. Credentials stay in page memory by default; when "Remember on this device" is enabled, it auto-connects alongside the read-only account.'}
           </span>
         </div>
 
@@ -309,7 +365,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             value={ctrlUser}
             onChange={(e) => setCtrlUser(e.target.value)}
             placeholder={uk ? `Логін керування (напр. ${DEFAULT_MQTT_ADMIN_USER || 'admin_user'})` : `Control username (e.g. ${DEFAULT_MQTT_ADMIN_USER || 'admin_user'})`}
-            autoComplete="off"
+            autoComplete="username"
             className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
           />
           <div className="relative">
@@ -318,7 +374,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
               value={ctrlPass}
               onChange={(e) => setCtrlPass(e.target.value)}
               placeholder={uk ? 'Пароль керування' : 'Control password'}
-              autoComplete="off"
+              autoComplete="current-password"
               className={`w-full px-3 py-2 pr-9 rounded-xl border text-xs font-mono outline-none ${inputClass}`}
             />
             <button
@@ -332,12 +388,31 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           </div>
         </div>
 
+        <label className="flex items-start gap-2.5 cursor-pointer select-none text-xs">
+          <input
+            type="checkbox"
+            checked={ctrlRemember}
+            onChange={(e) => setCtrlRemember(e.target.checked)}
+            className="w-4 h-4 mt-0.5 accent-amber-500 shrink-0"
+          />
+          <span className="space-y-0.5 leading-snug">
+            <span className="block font-semibold">
+              {uk ? 'Запам’ятати на цьому пристрої' : 'Remember on this device'}
+            </span>
+            <span className="block text-[11px] opacity-75">
+              {uk
+                ? 'Пароль зберігатиметься в браузері цього пристрою. Вмикайте лише на власному телефоні'
+                : "The password will be stored in this device's browser. Enable only on your own phone"}
+            </span>
+          </span>
+        </label>
+
         <div className="flex flex-wrap items-center gap-2">
           {!isCtrlConn ? (
             <button
               type="button"
               onClick={handleConnectCtrl}
-              disabled={!isReaderConn || !ctrlUser.trim()}
+              disabled={!isReaderComplete || !ctrlUser.trim() || mqttCloudService.ctrlState === 'connecting'}
               className="px-4 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
             >
               {mqttCloudService.ctrlState === 'connecting'
@@ -348,14 +423,26 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             <button
               type="button"
               onClick={handleDisconnectCtrl}
-              className="px-4 py-1.5 rounded-xl border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs font-bold cursor-pointer"
+              className="px-4 py-1.5 rounded-xl border border-amber-500/40 text-amber-400 hover:bg-amber-500/10 text-xs font-bold cursor-pointer"
             >
               {uk ? 'Заблокувати (вийти)' : 'Lock (disconnect)'}
             </button>
           )}
+          {(mqttCloudService.hasSavedControlCredentials || isCtrlConn) && (
+            <button
+              type="button"
+              onClick={handleForgetCtrl}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs font-bold cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{uk ? 'Забути пароль керування' : 'Forget control password'}</span>
+            </button>
+          )}
           {!isReaderConn && (
             <span className="text-[11px] opacity-70">
-              {uk ? 'Спочатку підключіть хмару (читання) вище.' : 'Connect the read-only cloud session above first.'}
+              {isReaderComplete
+                ? (uk ? 'Читальний акаунт підключиться автоматично.' : 'Read-only account will connect automatically.')
+                : (uk ? 'Спочатку заповніть налаштування хмари вище.' : 'Fill in the cloud settings above first.')}
             </span>
           )}
         </div>
@@ -429,10 +516,10 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           </p>
         )}
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={!isCtrlConn || !allowMosfet || !nodeOnline || mosBusy}
+            disabled={!allowMosfet || !nodeOnline || mosBusy}
             onClick={() => handleMosfetToggle(!curChgOn, curDsgOn)}
             className="px-3.5 py-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
           >
@@ -440,13 +527,30 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           </button>
           <button
             type="button"
-            disabled={!isCtrlConn || !allowMosfet || !nodeOnline || mosBusy}
+            disabled={!allowMosfet || !nodeOnline || mosBusy}
             onClick={() => handleMosfetToggle(curChgOn, !curDsgOn)}
             className="px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
           >
             {uk ? `Розряд (DSG): ${curDsgOn ? 'вимкнути' : 'увімкнути'}` : `Discharge (DSG): turn ${curDsgOn ? 'OFF' : 'ON'}`}
           </button>
+          <span
+            className={`text-[11px] font-semibold ${isCtrlConn ? 'text-emerald-400' : 'opacity-70'}`}
+          >
+            {mqttCloudService.getControlStatusLabel(uk)}
+          </span>
         </div>
+        {allowMosfet && !nodeOnline && (
+          <p className="text-[11px] text-amber-400">
+            {uk ? 'Причина: вузол офлайн або BMS не підключено.' : 'Reason: node is offline or BMS is disconnected.'}
+          </p>
+        )}
+        {allowMosfet && nodeOnline && !isCtrlConn && (
+          <p className="text-[11px] opacity-75">
+            {uk
+              ? 'Керування не підключено — натискання відкриє вікно входу і виконає команду автоматично.'
+              : 'Control disconnected — clicking opens the sign-in dialog and runs the command automatically.'}
+          </p>
+        )}
 
         {mosBusy && (
           <p className="text-xs opacity-75 flex items-center gap-1.5">
@@ -484,16 +588,26 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             <ShieldAlert className="w-4 h-4 text-rose-400" />
             <span>EEPROM BMS</span>
           </h4>
-          <button
-            type="button"
-            disabled={!isCtrlConn || !nodeOnline || eepromBusy}
-            onClick={handleReadEeprom}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${eepromBusy ? 'animate-spin' : ''}`} />
-            <span>{uk ? 'Прочитати з BMS' : 'Read from BMS'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`text-[11px] font-semibold ${isCtrlConn ? 'text-emerald-400' : 'opacity-70'}`}>
+              {mqttCloudService.getControlStatusLabel(uk)}
+            </span>
+            <button
+              type="button"
+              disabled={!nodeOnline || eepromBusy}
+              onClick={handleReadEeprom}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${eepromBusy ? 'animate-spin' : ''}`} />
+              <span>{uk ? 'Прочитати з BMS' : 'Read from BMS'}</span>
+            </button>
+          </div>
         </div>
+        {!nodeOnline && (
+          <p className="text-[11px] text-amber-400">
+            {uk ? 'Причина: вузол офлайн або BMS не підключено.' : 'Reason: node is offline or BMS is disconnected.'}
+          </p>
+        )}
 
         {!allowEeprom && (
           <p className="text-xs text-amber-400 flex items-center gap-1.5">
@@ -543,7 +657,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
-                disabled={!allowEeprom || !isCtrlConn || !nodeOnline || eepromBusy || changes.length === 0}
+                disabled={!allowEeprom || !nodeOnline || eepromBusy || changes.length === 0}
                 onClick={handlePrepareWrite}
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
               >
@@ -552,7 +666,13 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
                   : `Write changes (${changes.length})`}
               </button>
               <span className="text-[11px] opacity-65">
-                {uk ? 'Ліміт хаба: 1 запис на вузол раз на 30 с.' : 'Hub limit: 1 write per node every 30s.'}
+                {!allowEeprom
+                  ? (uk ? 'Причина: запис EEPROM вимкнено на платі.' : 'Reason: EEPROM write is disabled on board.')
+                  : !nodeOnline
+                  ? (uk ? 'Причина: вузол офлайн або BMS не підключено.' : 'Reason: node is offline or BMS disconnected.')
+                  : changes.length === 0
+                  ? (uk ? 'Причина: немає змінених параметрів.' : 'Reason: no modified parameters.')
+                  : (uk ? 'Ліміт хаба: 1 запис на вузол раз на 30 с.' : 'Hub limit: 1 write per node every 30s.')}
               </span>
             </div>
 

@@ -10,6 +10,8 @@ import {
   RefreshCw,
   Network,
   ChevronRight,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService } from '../lib/esp32WifiService';
@@ -250,6 +252,44 @@ export const ConnectionPage: React.FC<ConnectionPageProps> = ({
           </p>
         </button>
       </div>
+
+      <section className="jbd-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div
+            className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+              mqttCloudService.ctrlState === 'connected'
+                ? 'bg-emerald-500/15 text-emerald-500'
+                : 'bg-amber-500/15 text-amber-500'
+            }`}
+          >
+            {mqttCloudService.ctrlState === 'connected' ? (
+              <Unlock className="w-5 h-5" aria-hidden="true" />
+            ) : (
+              <Lock className="w-5 h-5" aria-hidden="true" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                {mqttCloudService.getControlStatusLabel(uk)}
+              </span>
+            </div>
+            <p className="text-xs leading-relaxed mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              {uk
+                ? 'Потрібен для віддалених команд (оновлення прошивки, MOSFET, запис EEPROM) через MQTT.'
+                : 'Required for remote commands (firmware updates, MOSFET, EEPROM writes) via MQTT.'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => mqttCloudService.openControlAuthModal()}
+          className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+        >
+          <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{uk ? 'Вхід керування' : 'Control sign-in'}</span>
+        </button>
+      </section>
 
       {onOpenDevices && (
         <button

@@ -21,6 +21,9 @@ export const LS_KEYS = {
   CLOUD_PASS: 'jbd_mqtt_pass',
   CLOUD_PREFIX: 'jbd_mqtt_prefix',
   CLOUD_AUTOCONNECT: 'jbd_mqtt_autoconnect',
+  CLOUD_CTRL_USER: 'jbd_mqtt_ctrl_user',
+  CLOUD_CTRL_PASS: 'jbd_mqtt_ctrl_pass',
+  CLOUD_CTRL_REMEMBER: 'jbd_mqtt_ctrl_remember',
   APP_LANG: 'jbd_app_lang',
   APP_THEME: 'jbd_app_theme',
   EXPERT_MODE: 'jbd_expert_mode_v1',
@@ -46,6 +49,9 @@ export const CLOUD_LOGIN_KEYS: readonly string[] = [
   LS_KEYS.CLOUD_PASS,
   LS_KEYS.CLOUD_PREFIX,
   LS_KEYS.CLOUD_AUTOCONNECT,
+  LS_KEYS.CLOUD_CTRL_USER,
+  LS_KEYS.CLOUD_CTRL_PASS,
+  LS_KEYS.CLOUD_CTRL_REMEMBER,
 ];
 
 export const CATEGORY_KEYS: Record<StorageCategoryId, readonly string[]> = {
