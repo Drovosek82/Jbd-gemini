@@ -1214,6 +1214,26 @@ function gNav(id, el) {
     </div>
     <div class="hint" id="otaStat" style="margin-top:6px">{{Оберіть скомпільований *.app.bin файл прошивки (до 1.9 МБ)||Select a compiled *.app.bin firmware file (up to 1.9 MB)}}</div>
   </div>
+
+  <div class="sg" style="border-color:rgba(248,113,113,.38)">
+    <h3>↺ {{Скинути плату до стану нової||Reset board to new state}}</h3>
+    <p class="hint" style="margin-top:0;color:var(--txt)">{{Повністю стирає збережені налаштування Wi-Fi, ESP-NOW (канал, Node ID, назву), MQTT, дисплея ST7789, Bluetooth-зв’язку з BMS та списки відомих батарей/пристроїв. Після перезавантаження плата запуститься зі стандартною точкою доступу Wi-Fi та активним режимом налаштування BLE.||Erases saved Wi-Fi, ESP-NOW (channel, Node ID, name), MQTT, ST7789 display, Bluetooth BMS pairing, and known devices/limits. After reboot, the board starts with the default Wi-Fi AP and active BLE setup mode.}}</p>
+    <p class="hint" style="margin-top:6px;color:var(--ac2);font-weight:600">{{Налаштування батареї в BMS не змінюються. Версія прошивки лишається.||BMS battery settings are not changed. Firmware version remains.}}</p>
+    <div style="margin-top:10px" id="boardResetStartWrap">
+      <button type="button" class="ber" id="boardResetOpenBtn" onclick="openBoardResetConfirm()">↺ {{Скинути плату до стану нової||Reset board to new state}}</button>
+    </div>
+    <div id="boardResetConfirmBox" style="display:none;margin-top:10px;padding:12px;border-radius:10px;background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.4)">
+      <div class="field" style="margin-bottom:8px">
+        <label for="boardResetInput">{{Для підтвердження введіть RESET або СКИНУТИ||To confirm, type RESET}}</label>
+        <input type="text" id="boardResetInput" autocomplete="off" spellcheck="false" placeholder="{{СКИНУТИ / RESET||RESET}}" oninput="onBoardResetInput()">
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="ber" id="boardResetExecBtn" onclick="executeBoardReset()" disabled>{{Скинути||Reset}}</button>
+        <button type="button" onclick="closeBoardResetConfirm()">{{Скасувати||Cancel}}</button>
+      </div>
+    </div>
+    <div class="hint" id="boardResetStat" style="margin-top:8px;display:none"></div>
+  </div>
 </div>
 
 <!-- ═══════════════════════════════════════════ -->
@@ -1680,6 +1700,7 @@ const EP_DIAG = '/api/diag';
 const EP_DIAG_EVENTS = '/api/diag/events';
 const EP_DIAG_LOG = '/api/diag/log';
 const EP_WIFI_TXPOWER = '/api/wifi/txpower';
+const EP_BOARD_RESET = '/api/board-reset';
 /*ROLE:hub,node*/
 const EP_DISPLAY_CFG = '/api/display';
 const EP_SCAN = '/scan';
@@ -2470,6 +2491,72 @@ function otaUpload() {
     toast('{{Помилка з’єднання під час OTA||Connection error during OTA}}', 'er');
   };
   xhr.send(fd);
+}
+
+function isValidBoardResetWord(v) {
+  const s = String(v || '').trim();
+  if (s === 'RESET') return true;
+  return {{s === 'СКИНУТИ'||false}};
+}
+function openBoardResetConfirm() {
+  const wrap = document.getElementById('boardResetStartWrap');
+  const box = document.getElementById('boardResetConfirmBox');
+  const inp = document.getElementById('boardResetInput');
+  const btn = document.getElementById('boardResetExecBtn');
+  const st = document.getElementById('boardResetStat');
+  if (wrap) wrap.style.display = 'none';
+  if (box) box.style.display = 'block';
+  if (inp) { inp.value = ''; inp.focus(); }
+  if (btn) btn.disabled = true;
+  if (st) { st.style.display = 'none'; st.textContent = ''; }
+}
+function closeBoardResetConfirm() {
+  const wrap = document.getElementById('boardResetStartWrap');
+  const box = document.getElementById('boardResetConfirmBox');
+  const inp = document.getElementById('boardResetInput');
+  if (wrap) wrap.style.display = 'block';
+  if (box) box.style.display = 'none';
+  if (inp) inp.value = '';
+}
+function onBoardResetInput() {
+  const inp = document.getElementById('boardResetInput');
+  const btn = document.getElementById('boardResetExecBtn');
+  if (btn && inp) btn.disabled = !isValidBoardResetWord(inp.value);
+}
+function executeBoardReset() {
+  const inp = document.getElementById('boardResetInput');
+  const btn = document.getElementById('boardResetExecBtn');
+  const st = document.getElementById('boardResetStat');
+  const word = inp ? inp.value.trim() : '';
+  if (!isValidBoardResetWord(word)) {
+    toast('{{Введіть слово RESET або СКИНУТИ||Type RESET to confirm}}', 'er');
+    return;
+  }
+  if (btn) btn.disabled = true;
+  fetch(EP_BOARD_RESET, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: word })
+  })
+    .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+    .then(({ ok, d }) => {
+      if (!ok) {
+        if (btn) btn.disabled = !isValidBoardResetWord(word);
+        const msg = (d && d.error) ? d.error : '{{Не вдалося скинути плату||Failed to reset board}}';
+        if (st) { st.style.display = 'block'; st.style.color = 'var(--err)'; st.textContent = msg; }
+        toast(msg, 'er');
+        return;
+      }
+      const box = document.getElementById('boardResetConfirmBox');
+      if (box) box.style.display = 'none';
+      const okMsg = '✓ {{Плату скинуто до стану нової. Перезавантаження... Підключіться до стандартної Wi-Fi мережі плати.||Board reset to new state. Rebooting... Connect to the default board Wi-Fi AP.}}';
+      if (st) { st.style.display = 'block'; st.style.color = 'var(--ac2)'; st.textContent = okMsg; }
+      toast(okMsg, 'ok');
+    })
+    .catch(() => {
+      if (btn) btn.disabled = !isValidBoardResetWord(word);
+      toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er');
+    });
 }
 
 /*ROLE:hub*/

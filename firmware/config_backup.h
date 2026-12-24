@@ -461,3 +461,67 @@ inline void restoreSettingsFromBackupIfNeeded() {
     }
   }
 }
+
+// ─── Full Board Reset to New State ────────────────────────
+// Preserves BMS battery EEPROM and firmware image; wipes all board NVS, Wi-Fi, BLE bonds, and RTC history.
+inline void resetBoardToNew() {
+  if (isAnyOtaActive()) {
+    Serial.println("[Reset] Blocked: firmware update (OTA) is active");
+    return;
+  }
+
+  Serial.println("[Reset] Resetting board to new state...");
+  diagNvsBackupDirty = false;
+  _bakDeferredPrimaryWrite = false;
+  diagBackupFlushFn = nullptr;
+
+  displayResettingNotice();
+
+  static const char* const kNamespaces[] = {
+    "bms_app",
+    "mesh_cfg",
+    "mqtt_cfg",
+    "disp_cfg",
+    "cfg_bak",
+    "diag_cfg",
+    "hub_known",
+    "hub_devs"
+  };
+
+  for (size_t i = 0; i < sizeof(kNamespaces) / sizeof(kNamespaces[0]); i++) {
+    Preferences p;
+    if (p.begin(kNamespaces[i], false)) {
+      p.clear();
+      p.end();
+      Serial.printf("[Reset] Cleared NVS namespace '%s'\n", kNamespaces[i]);
+    }
+  }
+
+#if !defined(FW_ROLE_REPEATER)
+  if (NimBLEDevice::getInitialized()) {
+    NimBLEDevice::deleteAllBonds();
+    Serial.println("[Reset] Deleted all BLE bonds");
+  }
+#endif
+
+  WiFi.disconnect(true, true);
+  delay(40);
+  esp_wifi_restore();
+  Serial.println("[Reset] Cleared Wi-Fi credentials (disconnect + esp_wifi_restore)");
+
+  // Clear RTC event log completely, then record reset event right before reboot
+  portENTER_CRITICAL(&diagMux);
+  memset(&diagRtc, 0, sizeof(diagRtc));
+  diagRtc.magic = DIAG_RTC_MAGIC;
+  diagRtc.bootCount = 0; // Incremented to 1 in diagInitEarly() after ESP.restart()
+  diagRtc.currentBootStartClock = 1;
+  diagRtc.lastSeenClock = 1;
+  diagRtc.crc32 = diagRtcExpectedCrc();
+  portEXIT_CRITICAL(&diagMux);
+
+  diagLogEvent(DIAG_EVT_BOOT, DIAG_LVL_WARN, "board_reset");
+  Serial.println("[Reset] Recorded RTC reset event; rebooting now...");
+  delay(150);
+  ESP.restart();
+}
+

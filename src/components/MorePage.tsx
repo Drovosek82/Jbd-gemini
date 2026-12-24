@@ -15,6 +15,7 @@ import {
   Type,
   PlusCircle,
   Network,
+  HardDrive,
 } from 'lucide-react';
 import { appSettings, FontScale } from '../lib/appSettings';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
@@ -126,6 +127,15 @@ export const MorePage: React.FC<MorePageProps> = ({ onNavigate }) => {
         ? 'Технічна інформація про з’єднання та журнал обміну'
         : 'Connection diagnostics and communication log',
       color: 'text-violet-500',
+    },
+    {
+      id: 'data_storage',
+      icon: HardDrive,
+      title: uk ? 'Дані та пам’ять' : 'Data & storage',
+      desc: uk
+        ? 'Обсяг збережених даних у браузері та очищення історії, кешу й налаштувань'
+        : 'Local browser storage breakdown and clearing history, cache, and settings',
+      color: 'text-cyan-500',
     },
     {
       id: 'about',

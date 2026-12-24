@@ -926,6 +926,165 @@ class EspWebFlasherService {
       this.isBusy = false;
     }
   }
+
+  public async eraseFlashOnly(options: {
+    baudrate?: 921600 | 460800 | 115200;
+    port?: SerialPort;
+  } = {}): Promise<boolean> {
+    if (!isWebSerialSupported()) {
+      throw new Error(
+        langManager.lang === 'uk'
+          ? 'Потрібен Google Chrome або Microsoft Edge на комп’ютері.'
+          : 'Google Chrome or Microsoft Edge on desktop is required.'
+      );
+    }
+    if (this.isBusy) {
+      throw new Error(
+        langManager.lang === 'uk'
+          ? 'Операція з USB-портом вже виконується.'
+          : 'Another USB serial operation is already running.'
+      );
+    }
+
+    const { baudrate = 921600, port: providedPort } = options;
+
+    this.isBusy = true;
+    this.state = {
+      status: 'connecting',
+      percent: 0,
+      writtenBytes: 0,
+      totalBytes: 0,
+      chipName: null,
+      flashSize: null,
+      error: null,
+    };
+    this.notify();
+
+    let port: SerialPort | null = providedPort || null;
+    let transport: Transport | null = null;
+
+    const terminal: IEspLoaderTerminal = {
+      clean: () => {
+        this.logs = [];
+        this.notify();
+      },
+      writeLine: (line: string) => {
+        this.appendLog(line);
+      },
+      write: (chunk: string) => {
+        this.appendInline(chunk);
+      },
+    };
+
+    try {
+      const uk = langManager.lang === 'uk';
+      if (!port) {
+        this.appendLog(
+          uk
+            ? `[WebSerial] Запит USB-порту для повного стирання (швидкість: ${baudrate} baud)...`
+            : `[WebSerial] Requesting USB port for full erase (baudrate: ${baudrate})...`
+        );
+        port = await this.requestSerialPort();
+        if (!port) {
+          throw new Error(uk ? 'Вибір USB-порту скасовано.' : 'USB port selection cancelled.');
+        }
+      }
+
+      await this.ensurePortClosed(port);
+
+      let esploader: ESPLoader;
+      let chipName: string;
+
+      try {
+        transport = new Transport(port, false);
+        esploader = new ESPLoader({
+          transport,
+          baudrate,
+          terminal,
+          debugLogging: false,
+        });
+        this.appendLog(
+          uk ? '[ESPLoader] Підключення до завантажувача ESP32...' : '[ESPLoader] Connecting to ESP32 bootloader...'
+        );
+        chipName = await esploader.main('default_reset');
+      } catch (firstErr: any) {
+        const firstMsg = (firstErr?.message || String(firstErr)).toLowerCase();
+        const isTransientOpenError =
+          firstMsg.includes('failed to open serial port') ||
+          firstMsg.includes('already open') ||
+          firstMsg.includes('invalidstateerror');
+
+        if (!isTransientOpenError) {
+          throw firstErr;
+        }
+
+        this.appendLog(
+          uk
+            ? '[WebSerial] Повторна спроба відкрити порт через 500 мс...'
+            : '[WebSerial] Retrying port open in 500 ms...'
+        );
+        await this.ensurePortClosed(port);
+        await new Promise((resolve) => setTimeout(resolve, 450));
+
+        transport = new Transport(port, false);
+        esploader = new ESPLoader({
+          transport,
+          baudrate,
+          terminal,
+          debugLogging: false,
+        });
+        chipName = await esploader.main('default_reset');
+      }
+
+      this.state.chipName = chipName;
+      const detectedSize = await esploader.detectFlashSize();
+      this.state.flashSize = detectedSize;
+      this.state.status = 'erasing';
+      this.state.percent = 50;
+      this.notify();
+
+      this.appendLog(
+        uk
+          ? `[ESPLoader] Повне стирання флеш-пам’яті (${chipName}, ${detectedSize})...`
+          : `[ESPLoader] Erasing entire flash (${chipName}, ${detectedSize})...`
+      );
+      await esploader.eraseFlash();
+
+      this.state.percent = 100;
+      this.state.status = 'done';
+      this.appendLog(
+        uk
+          ? '[OK] ✅ Флеш-пам’ять повністю стерто. Тепер прошийте плату в розділі вище.'
+          : '[OK] ✅ Entire flash erased. Now flash the firmware in the section above.'
+      );
+      this.notify();
+      return true;
+    } catch (err: any) {
+      const uk = langManager.lang === 'uk';
+      const msg = err?.message || String(err);
+      this.state.status = 'error';
+      this.state.error = msg;
+      this.appendLog(uk ? `[ПОМИЛКА] ❌ ${msg}` : `[ERROR] ❌ ${msg}`);
+      this.notify();
+      return false;
+    } finally {
+      if (transport) {
+        try {
+          await transport.disconnect();
+        } catch {
+          // ignore disconnect errors
+        }
+      }
+      if (port && (port.readable || port.writable)) {
+        try {
+          await port.close();
+        } catch {
+          // ignore if already closed
+        }
+      }
+      this.isBusy = false;
+    }
+  }
 }
 
 export const espWebFlasher = new EspWebFlasherService();

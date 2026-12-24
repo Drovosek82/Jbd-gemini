@@ -17,6 +17,7 @@ import {
   Moon,
   Globe,
   Sparkles,
+  Cloud,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -61,6 +62,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
   // ONLY unread critical (danger) and warning alerts from live data count in badge
   const unreadCritWarn = bleManager.getUnreadLiveAlertCount();
   const fwUpdateCount = firmwareUpdates.getUpdateCount();
+  const cloudStatus = mqttCloudService.getStatusSummary(uk);
 
   // 5 primary navigation items matching mobile bottom bar
   const navItems = [
@@ -71,7 +73,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
     { id: 'more', label: uk ? 'Ще' : 'More', badge: fwUpdateCount > 0 ? 0 : 0, dotLabel: fwUpdateCount > 0 ? (uk ? '!' : '!') : '' },
   ];
 
-  const isMoreActive = ['more', 'connection', 'devices', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'about'].includes(activeTab);
+  const isMoreActive = ['more', 'connection', 'devices', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'data_storage', 'about'].includes(activeTab);
 
   return (
     <header
@@ -159,6 +161,40 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
               <span className="hidden lg:inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg text-emerald-700 dark:text-emerald-400">
                 <ShieldCheck className="w-4 h-4" aria-hidden="true" />
                 <span>{uk ? 'Норма' : 'OK'}</span>
+              </span>
+            )}
+
+            {cloudStatus.kind !== 'incomplete' && cloudStatus.kind !== 'idle' && (
+              <span
+                role="status"
+                title={cloudStatus.label}
+                aria-label={cloudStatus.label}
+                className={`min-h-[36px] px-2.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  cloudStatus.kind === 'connected'
+                    ? isDark
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : cloudStatus.kind === 'connecting' || cloudStatus.kind === 'retrying'
+                    ? isDark
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      : 'bg-amber-50 border-amber-200 text-amber-700'
+                    : cloudStatus.kind === 'auth_error'
+                    ? isDark
+                      ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                      : 'bg-rose-50 border-rose-200 text-rose-700'
+                    : isDark
+                    ? 'bg-slate-800/70 border-slate-700 text-slate-300'
+                    : 'bg-slate-100 border-slate-200 text-slate-600'
+                }`}
+              >
+                {cloudStatus.kind === 'auth_error' ? (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : cloudStatus.kind === 'connecting' ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                ) : (
+                  <Cloud className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span className="hidden xl:inline">{cloudStatus.label}</span>
               </span>
             )}
 

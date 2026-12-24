@@ -17,6 +17,7 @@ import {
 import { esp32WifiService, getBatteryDisplayName } from '../lib/esp32WifiService';
 import { langManager } from '../lib/i18n';
 import { getFriendlyError } from '../lib/friendlyErrors';
+import { otaAttemptHistory } from '../lib/otaAttemptHistory';
 
 export function formatOtaBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -188,7 +189,31 @@ function getUnifiedStepIndex(status: UnifiedOtaStatus): number {
   }
 }
 
+const ACTIVE_OTA_FRESH_MS = 180_000; // 3 minutes
+const FINISHED_OTA_FRESH_MS = 120_000; // 2 minutes
+
+function isCandidateFresh(candidate: UnifiedOtaStatus, nowMs: number): boolean {
+  if (candidate.phase === 'idle') return false;
+  const active = isUnifiedOtaActivePhase(candidate.phase);
+  const maxAgeMs = active ? ACTIVE_OTA_FRESH_MS : FINISHED_OTA_FRESH_MS;
+
+  if (!active && !candidate.startedInSession) {
+    return false;
+  }
+  if (nowMs - candidate.updatedAt > maxAgeMs) {
+    return false;
+  }
+  if (candidate.hasValidTs && candidate.ts > 1700000000) {
+    const serverAgeMs = Math.max(0, nowMs - candidate.ts * 1000);
+    if (serverAgeMs > maxAgeMs) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function resolveDisplayedUnifiedOta(filterNodeId?: number): UnifiedOtaStatus | null {
+  const nowMs = Date.now();
   const mqttUni = mqttCloudService.unifiedOtaStatus;
   const wifiUni = esp32WifiService.wifiOtaStatus;
 
@@ -205,7 +230,8 @@ function resolveDisplayedUnifiedOta(filterNodeId?: number): UnifiedOtaStatus | n
     candidate = mqttUni || wifiUni;
   }
 
-  // Backward-compatible fallback for older firmware publishing only legacy nodeOtaStatus or hubOtaState
+  // Backward-compatible fallback ONLY for active transfers on older firmware
+  // (never resurrect finished 'done'/'error' banners from legacy /state payloads)
   if (!candidate) {
     const mqttNode = mqttCloudService.nodeOtaStatus;
     const wifiNode = esp32WifiService.nodeOtaStatus;
@@ -213,15 +239,17 @@ function resolveDisplayedUnifiedOta(filterNodeId?: number): UnifiedOtaStatus | n
       mqttNode && (!wifiNode || mqttNode.updatedAt >= wifiNode.updatedAt)
         ? mqttNode
         : wifiNode;
-    if (legacyNode && legacyNode.node > 0 && legacyNode.state !== 'idle') {
-      let phase = normalizeUnifiedOtaPhase(undefined, legacyNode.state);
-      if (legacyNode.error) phase = 'error';
-      const sig = `node:${legacyNode.node}:${phase}:${legacyNode.error || ''}:${legacyNode.version || ''}`;
-      if (
-        sig !== mqttCloudService.dismissedUnifiedOtaSig &&
-        `node:${legacyNode.node}:${legacyNode.state}:${legacyNode.error || ''}:${legacyNode.version || ''}` !==
-          mqttCloudService.dismissedNodeOtaSig
-      ) {
+    if (
+      legacyNode &&
+      legacyNode.node > 0 &&
+      legacyNode.state !== 'idle' &&
+      legacyNode.state !== 'ok' &&
+      legacyNode.state !== 'error' &&
+      !legacyNode.error &&
+      nowMs - legacyNode.updatedAt <= ACTIVE_OTA_FRESH_MS
+    ) {
+      const phase = normalizeUnifiedOtaPhase(undefined, legacyNode.state);
+      if (isUnifiedOtaActivePhase(phase)) {
         candidate = {
           target: 'node',
           nodeId: legacyNode.node,
@@ -229,9 +257,10 @@ function resolveDisplayedUnifiedOta(filterNodeId?: number): UnifiedOtaStatus | n
           progress: Math.max(0, Math.min(100, legacyNode.percent || 0)),
           bytesDone: 0,
           bytesTotal: 0,
-          error: legacyNode.error,
           version: legacyNode.version,
           ts: Math.floor(legacyNode.updatedAt / 1000),
+          hasValidTs: false,
+          startedInSession: true,
           updatedAt: legacyNode.updatedAt,
           rebootStartedAt: phase === 'rebooting' ? legacyNode.updatedAt : undefined,
           source: mqttNode === legacyNode ? 'mqtt' : 'wifi',
@@ -243,37 +272,27 @@ function resolveDisplayedUnifiedOta(filterNodeId?: number): UnifiedOtaStatus | n
   if (!candidate) {
     const useMqttHub = mqttCloudService.connectionState === 'connected';
     const hubState = useMqttHub ? mqttCloudService.otaState : esp32WifiService.hubOtaState;
-    const hubMsg = useMqttHub ? mqttCloudService.otaMessage : esp32WifiService.hubOtaMessage;
     const hubPct = useMqttHub ? mqttCloudService.otaPercent : esp32WifiService.hubOtaPercent;
-    if (hubState === 'downloading' || hubState === 'error' || hubState === 'success') {
-      const phase =
-        hubState === 'error' ? 'error' : hubState === 'success' ? 'rebooting' : 'downloading';
-      const sig = `hub:1:${phase}:${hubState === 'error' ? hubMsg : ''}:`;
-      const legacySig = `hub:${hubState}:${hubMsg}`;
-      if (
-        sig !== mqttCloudService.dismissedUnifiedOtaSig &&
-        legacySig !== mqttCloudService.dismissedHubOtaSig
-      ) {
-        const now = Date.now();
-        candidate = {
-          target: 'hub',
-          nodeId: 1,
-          phase,
-          progress: hubState === 'success' ? 100 : Math.max(0, Math.min(100, hubPct || 0)),
-          bytesDone: 0,
-          bytesTotal: 0,
-          error: hubState === 'error' ? hubMsg || 'ota_failed' : undefined,
-          version: useMqttHub ? mqttCloudService.fwVersion : esp32WifiService.hubVersion,
-          ts: Math.floor(now / 1000),
-          updatedAt: now,
-          rebootStartedAt: phase === 'rebooting' ? now : undefined,
-          source: useMqttHub ? 'mqtt' : 'wifi',
-        };
-      }
+    const hubUpdatedAt = useMqttHub ? mqttCloudService.lastUpdateMs : esp32WifiService.status.state === 'connected' ? nowMs : 0;
+    if (hubState === 'downloading' && hubUpdatedAt > 0 && nowMs - hubUpdatedAt <= ACTIVE_OTA_FRESH_MS) {
+      candidate = {
+        target: 'hub',
+        nodeId: 1,
+        phase: 'downloading',
+        progress: Math.max(0, Math.min(100, hubPct || 0)),
+        bytesDone: 0,
+        bytesTotal: 0,
+        version: useMqttHub ? mqttCloudService.fwVersion : esp32WifiService.hubVersion,
+        ts: Math.floor(hubUpdatedAt / 1000),
+        hasValidTs: false,
+        startedInSession: true,
+        updatedAt: hubUpdatedAt,
+        source: useMqttHub ? 'mqtt' : 'wifi',
+      };
     }
   }
 
-  if (!candidate || candidate.phase === 'idle') return null;
+  if (!candidate || !isCandidateFresh(candidate, nowMs)) return null;
   if (filterNodeId && (candidate.target !== 'node' || candidate.nodeId !== filterNodeId)) {
     return null;
   }
@@ -282,14 +301,9 @@ function resolveDisplayedUnifiedOta(filterNodeId?: number): UnifiedOtaStatus | n
   if (
     (candidate.phase === 'done' || candidate.phase === 'error') &&
     (sig === mqttCloudService.dismissedUnifiedOtaSig ||
-      sig === esp32WifiService.dismissedWifiOtaSig)
+      sig === esp32WifiService.dismissedWifiOtaSig ||
+      otaAttemptHistory.isBannerDismissed(sig, candidate.ts || 0))
   ) {
-    return null;
-  }
-
-  // Note: 'error' NEVER auto-expires — it remains visible until next OTA run or clicking Close.
-  // Only auto-expire orphaned 'done' after 15 minutes of inactivity.
-  if (candidate.phase === 'done' && Date.now() - candidate.updatedAt > 900000) {
     return null;
   }
 
@@ -316,22 +330,24 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
     const u1 = mqttCloudService.subscribe(bump);
     const u2 = esp32WifiService.subscribe(bump);
     const u3 = langManager.subscribe(bump);
+    const u4 = otaAttemptHistory.subscribe(bump);
     return () => {
       u1();
       u2();
       u3();
+      u4();
     };
   }, []);
 
   const status = resolveDisplayedUnifiedOta(filterNodeId);
-  const isActive = Boolean(status && isUnifiedOtaActivePhase(status.phase));
+  const hasBanner = Boolean(status);
 
-  // 1s ticker while OTA is active (especially reboot wait timer)
+  // 1s ticker while any banner is displayed (drives reboot wait timer and 2-min/3-min auto-expiry)
   useEffect(() => {
-    if (!isActive) return;
+    if (!hasBanner) return;
     const id = window.setInterval(() => setTick((v) => v + 1), 1000);
     return () => window.clearInterval(id);
-  }, [isActive]);
+  }, [hasBanner]);
 
   if (!status) return null;
 

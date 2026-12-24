@@ -28,6 +28,23 @@ import { firmwareUpdates, resolveLocalizedNotes } from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
 import { FirmwareManifest } from '../lib/espWebFlasher';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
+import { otaAttemptHistory, OtaAttemptRecord } from '../lib/otaAttemptHistory';
+
+function formatLastAttempt(attempt: OtaAttemptRecord | null, lang: 'uk' | 'en'): string | null {
+  if (!attempt) return null;
+  const uk = lang === 'uk';
+  const dateStr = new Date(attempt.timestamp).toLocaleString(
+    uk ? 'uk-UA' : 'en-GB',
+    { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }
+  );
+  if (attempt.status === 'success') {
+    return uk ? `Остання спроба: успішно, ${dateStr}` : `Last attempt: succeeded, ${dateStr}`;
+  }
+  const errSuffix = attempt.error ? ` (${attempt.error})` : '';
+  return uk
+    ? `Остання спроба: помилка${errSuffix}, ${dateStr}`
+    : `Last attempt: failed${errSuffix}, ${dateStr}`;
+}
 
 interface NodesOtaTabProps {
   isDark: boolean;
@@ -81,15 +98,23 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     const unsubWifi = esp32WifiService.subscribe(() => setTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
     const unsubUpdates = firmwareUpdates.subscribe(() => setTick((t) => t + 1));
+    const unsubAttempts = otaAttemptHistory.subscribe(() => setTick((t) => t + 1));
     const freshTimer = window.setInterval(() => setTick((t) => t + 1), 5000);
     return () => {
       unsubMqtt();
       unsubWifi();
       unsubLang();
       unsubUpdates();
+      unsubAttempts();
       window.clearInterval(freshTimer);
     };
   }, []);
+
+  useEffect(() => {
+    if (!localError) return;
+    const timer = window.setTimeout(() => setLocalError(null), 120_000);
+    return () => window.clearTimeout(timer);
+  }, [localError]);
 
   const lang = langManager.lang;
   const t = translations[lang].flasherPage;
@@ -226,7 +251,7 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     rawOtaStatus &&
     rawOtaStatus.state !== 'idle' &&
     !(otaFinished && otaSig === mqttCloudService.dismissedNodeOtaSig) &&
-    Date.now() - rawOtaStatus.updatedAt < 660000
+    Date.now() - rawOtaStatus.updatedAt <= (otaFinished ? 120_000 : 180_000)
       ? rawOtaStatus
       : null;
 
@@ -255,12 +280,10 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
       if (!res.ok) {
         const err = res.error || 'node_ota_failed';
         mqttCloudService.setUnifiedOtaError('node', nodeItem.id, err, nodeItem.name);
-        setLocalError(err);
       }
     } catch (err: any) {
       const errMsg = err?.message || String(err);
       mqttCloudService.setUnifiedOtaError('node', nodeItem.id, errMsg, nodeItem.name);
-      setLocalError(errMsg);
     } finally {
       setIsSubmitting(false);
     }
@@ -457,15 +480,22 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
         onStopQueue={cancelUpdateAll}
       />
 
-      {/* Local Error Banner */}
+      {/* Compact dismissible queue notice (auto-clears after 2 min) */}
       {localError && (
         <div
-          className={`rounded-xl border p-3 flex items-start gap-2 text-xs sm:text-sm ${
-            isDark ? 'bg-rose-950/40 border-rose-800 text-rose-200' : 'bg-rose-50 border-rose-200 text-rose-900'
+          className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+            isDark ? 'bg-slate-900/70 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-300 text-slate-700'
           }`}
         >
-          <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
           <span>{localError}</span>
+          <button
+            type="button"
+            onClick={() => setLocalError(null)}
+            className="p-1 rounded hover:bg-white/10 cursor-pointer shrink-0"
+            aria-label={lang === 'uk' ? 'Закрити' : 'Close'}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -546,13 +576,27 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                     }`}
                   >
                     <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-start gap-2">
                         <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
+                          className={`w-2 h-2 rounded-full shrink-0 mt-1.5 ${
                             hubRow.online ? 'bg-emerald-400' : 'bg-slate-500'
                           }`}
                         />
-                        <span className="font-bold">{hubRow.name}</span>
+                        <div className="min-w-0">
+                          <span className="font-bold">{hubRow.name}</span>
+                          {(() => {
+                            const lastAttemptText = formatLastAttempt(
+                              otaAttemptHistory.getAttempt('hub'),
+                              lang
+                            );
+                            if (!lastAttemptText) return null;
+                            return (
+                              <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                                {lastAttemptText}
+                              </div>
+                            );
+                          })()}
+                        </div>
                       </div>
                     </td>
                     <td className="px-4 py-3">
@@ -715,6 +759,18 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                             {node.bmsSub && (
                               <div className="text-[10px] opacity-65 truncate">{node.bmsSub}</div>
                             )}
+                            {(() => {
+                              const lastAttemptText = formatLastAttempt(
+                                otaAttemptHistory.getAttempt(`node_${node.id}`),
+                                lang
+                              );
+                              if (!lastAttemptText) return null;
+                              return (
+                                <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                                  {lastAttemptText}
+                                </div>
+                              );
+                            })()}
                           </div>
                         </div>
                       </td>

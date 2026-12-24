@@ -1,9 +1,7 @@
 // Persisted UI accessibility & safety preferences (Expert Mode & Font Scale)
+import { LS_KEYS, onStorageCategoryReset, safeGetItem, safeSetItem } from './storageManager';
 
 export type FontScale = 's' | 'm' | 'l';
-
-const LS_EXPERT_MODE = 'jbd_expert_mode_v1';
-const LS_FONT_SCALE = 'jbd_font_scale_v1';
 
 type Listener = () => void;
 
@@ -13,20 +11,18 @@ class AppSettingsManager {
   private listeners: Set<Listener> = new Set();
 
   constructor() {
-    try {
-      this._expertMode = localStorage.getItem(LS_EXPERT_MODE) === 'true';
-    } catch {
-      this._expertMode = false;
-    }
-    try {
-      const fs = localStorage.getItem(LS_FONT_SCALE) as FontScale | null;
-      if (fs === 's' || fs === 'm' || fs === 'l') {
-        this._fontScale = fs;
-      }
-    } catch {
-      this._fontScale = 'm';
+    this._expertMode = safeGetItem(LS_KEYS.EXPERT_MODE) === 'true';
+    const fs = safeGetItem(LS_KEYS.FONT_SCALE) as FontScale | null;
+    if (fs === 's' || fs === 'm' || fs === 'l') {
+      this._fontScale = fs;
     }
     this.applyFontScale();
+    onStorageCategoryReset('settings', () => {
+      this._expertMode = false;
+      this._fontScale = 'm';
+      this.applyFontScale();
+      this.notify();
+    });
   }
 
   public get expertMode(): boolean {
@@ -35,11 +31,7 @@ class AppSettingsManager {
 
   public setExpertMode(enabled: boolean) {
     this._expertMode = enabled;
-    try {
-      localStorage.setItem(LS_EXPERT_MODE, enabled ? 'true' : 'false');
-    } catch {
-      // ignore storage errors
-    }
+    safeSetItem(LS_KEYS.EXPERT_MODE, enabled ? 'true' : 'false');
     this.notify();
   }
 
@@ -50,11 +42,7 @@ class AppSettingsManager {
   public setFontScale(scale: FontScale) {
     if (this._fontScale === scale) return;
     this._fontScale = scale;
-    try {
-      localStorage.setItem(LS_FONT_SCALE, scale);
-    } catch {
-      // ignore storage errors
-    }
+    safeSetItem(LS_KEYS.FONT_SCALE, scale);
     this.applyFontScale();
     this.notify();
   }

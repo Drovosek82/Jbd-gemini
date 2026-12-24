@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Cloud,
   CheckCircle2,
@@ -71,6 +71,8 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   const [highlightMissing, setHighlightMissing] = useState(false);
   const [formValidationMsg, setFormValidationMsg] = useState<string | null>(null);
   const [confirmHubOta, setConfirmHubOta] = useState(false);
+  const isInitialMountRef = useRef(true);
+  const liveSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
@@ -78,8 +80,33 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
     return () => {
       unsubMqtt();
       unsubLang();
+      if (liveSaveTimerRef.current) clearTimeout(liveSaveTimerRef.current);
     };
   }, []);
+
+  // Save and apply host/port/username/password/prefix changes immediately (debounced)
+  useEffect(() => {
+    if (isInitialMountRef.current) {
+      isInitialMountRef.current = false;
+      return;
+    }
+    if (liveSaveTimerRef.current) clearTimeout(liveSaveTimerRef.current);
+    liveSaveTimerRef.current = setTimeout(() => {
+      const parsedPort = wsPort.trim() === ''
+        ? fallbackWsPort
+        : (Number.isFinite(Number(wsPort)) ? Math.floor(Number(wsPort)) : 0);
+      mqttCloudService.updateConfigLive({
+        host,
+        wsPort: parsedPort,
+        username,
+        password,
+        prefix,
+      });
+    }, 450);
+    return () => {
+      if (liveSaveTimerRef.current) clearTimeout(liveSaveTimerRef.current);
+    };
+  }, [host, wsPort, username, password, prefix, fallbackWsPort]);
 
   const lang = langManager.lang;
   const uk = lang === 'uk';
@@ -161,6 +188,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   };
 
   const handleSaveAndConnect = () => {
+    if (liveSaveTimerRef.current) clearTimeout(liveSaveTimerRef.current);
     if (!validateBeforeAction()) return;
     mqttCloudService.clearHashPrefillNotice();
     persistCurrent();
@@ -170,13 +198,21 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
       username: username.trim(),
       password,
       prefix: cleanPrefix,
-    });
+    }, { enableAutoConnect: true, forceReconnect: true });
+  };
+
+  const handleEnableAutoConnect = () => {
+    if (liveSaveTimerRef.current) clearTimeout(liveSaveTimerRef.current);
+    if (!validateBeforeAction()) return;
+    mqttCloudService.clearHashPrefillNotice();
+    persistCurrent();
+    mqttCloudService.setAutoConnectEnabled(true);
   };
 
   const handleTest = async () => {
     if (!validateBeforeAction()) return;
     mqttCloudService.clearHashPrefillNotice();
-    persistCurrent();
+    // Isolated temporary client: never disconnects or disrupts the primary connection
     setTestState('checking');
     setTestDetail('');
     const res = await mqttCloudService.testConnection({
@@ -197,6 +233,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   };
 
   const handleClear = () => {
+    if (liveSaveTimerRef.current) clearTimeout(liveSaveTimerRef.current);
     mqttCloudService.clearSavedConfig();
     mqttCloudService.clearHashPrefillNotice();
     setHost(DEFAULT_MQTT_HOST);
@@ -224,6 +261,21 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
 
   const isConn = mqttCloudService.connectionState === 'connected';
   const isHubOnline = mqttCloudService.isHubOnline;
+  const cloudStatus = mqttCloudService.getStatusSummary(uk);
+  const canDisconnect =
+    isConn ||
+    (mqttCloudService.autoConnectEnabled &&
+      !mqttCloudService.manuallyDisconnected &&
+      (cloudStatus.kind === 'connecting' || cloudStatus.kind === 'retrying'));
+
+  const statusColorClass =
+    cloudStatus.kind === 'connected'
+      ? 'text-emerald-400'
+      : cloudStatus.kind === 'connecting' || cloudStatus.kind === 'retrying'
+      ? 'text-amber-400'
+      : cloudStatus.kind === 'auth_error'
+      ? 'text-rose-400'
+      : 'opacity-75';
 
   return (
     <div className="space-y-4">
@@ -231,20 +283,25 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
       <div className={`rounded-2xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardClass}`}>
         <div className="space-y-1">
           <h2 className="text-base font-bold flex items-center gap-2">
-            <Cloud className={`w-5 h-5 ${isHubOnline ? 'text-emerald-400' : 'text-cyan-400'}`} />
+            <Cloud className={`w-5 h-5 ${isHubOnline ? 'text-emerald-400' : cloudStatus.kind === 'auth_error' ? 'text-rose-400' : cloudStatus.kind === 'retrying' || cloudStatus.kind === 'connecting' ? 'text-amber-400' : 'text-cyan-400'}`} />
             <span>{uk ? 'Хмара (MQTT over WSS)' : 'Cloud (MQTT over WSS)'}</span>
           </h2>
-          <p className="text-xs opacity-75">
-            {isConn
-              ? (isHubOnline
-                  ? (uk ? 'Хмара: підключено (хаб онлайн)' : 'Cloud: connected (hub online)')
-                  : (uk ? 'Хмара: брокер підключено, хаб офлайн або дані старші 30 с' : 'Cloud: broker connected, hub offline or stale (>30s)'))
-              : (uk ? 'Хмара: не підключено' : 'Cloud: disconnected')}
+          <p className={`text-xs font-medium ${statusColorClass}`}>
+            {cloudStatus.label}
+            {isConn && (
+              <span className="opacity-80 font-normal">
+                {' '}· {isHubOnline
+                  ? (uk ? 'хаб онлайн' : 'hub online')
+                  : (uk ? 'хаб офлайн або дані старші 30 с' : 'hub offline or stale (>30s)')}
+              </span>
+            )}
             {mqttCloudService.lastUpdateMs > 0 && (
-              <> · {new Date(mqttCloudService.lastUpdateMs).toLocaleTimeString(uk ? 'uk-UA' : 'en-GB')}</>
+              <span className="opacity-75 font-normal">
+                {' '}· {new Date(mqttCloudService.lastUpdateMs).toLocaleTimeString(uk ? 'uk-UA' : 'en-GB')}
+              </span>
             )}
             {mqttCloudService.fwVersion && (
-              <> · FW: {mqttCloudService.fwVersion}</>
+              <span className="opacity-75 font-normal"> · FW: {mqttCloudService.fwVersion}</span>
             )}
           </p>
           {isConn && (
@@ -258,7 +315,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
                 : (uk ? ' · state=немає' : ' · state=none')}
             </p>
           )}
-          {mqttCloudService.lastError && (
+          {mqttCloudService.lastError && cloudStatus.kind !== 'auth_error' && (
             <p className="text-xs text-rose-400 font-medium">{mqttCloudService.lastError}</p>
           )}
           {mqttCloudService.lastParseError && (
@@ -269,10 +326,18 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          {isConn ? (
+          {cloudStatus.kind === 'manual_off' ? (
             <button
               type="button"
-              onClick={() => mqttCloudService.disconnect()}
+              onClick={handleEnableAutoConnect}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+            >
+              {uk ? 'Увімкнути' : 'Enable'}
+            </button>
+          ) : canDisconnect ? (
+            <button
+              type="button"
+              onClick={() => mqttCloudService.disconnectManual()}
               className="px-3.5 py-2 rounded-xl border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs font-bold cursor-pointer"
             >
               {uk ? 'Відключити' : 'Disconnect'}
@@ -436,11 +501,38 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           )}
         </div>
 
-        <p className="text-xs opacity-70">
-          {uk
-            ? 'Пароль зберігається лише в цьому браузері (localStorage).'
-            : 'Password is stored only in this browser (localStorage).'}
-        </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+          <label className="inline-flex items-center gap-2.5 text-xs font-semibold cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={mqttCloudService.autoConnectEnabled}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                if (liveSaveTimerRef.current) clearTimeout(liveSaveTimerRef.current);
+                if (checked) {
+                  const parsedPort = wsPort.trim() === ''
+                    ? fallbackWsPort
+                    : (Number.isFinite(Number(wsPort)) ? Math.floor(Number(wsPort)) : 0);
+                  mqttCloudService.saveConfig({
+                    host,
+                    wsPort: parsedPort,
+                    username,
+                    password,
+                    prefix,
+                  });
+                }
+                mqttCloudService.setAutoConnectEnabled(checked);
+              }}
+              className="w-4 h-4 rounded accent-cyan-600 cursor-pointer"
+            />
+            <span>{uk ? 'Підключатися до хмари автоматично' : 'Connect to cloud automatically'}</span>
+          </label>
+          <p className="text-xs opacity-70">
+            {uk
+              ? 'Пароль зберігається лише в цьому браузері (localStorage).'
+              : 'Password is stored only in this browser (localStorage).'}
+          </p>
+        </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button

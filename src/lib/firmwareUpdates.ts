@@ -8,6 +8,13 @@ import { esp32WifiService, getBatteryDisplayName } from './esp32WifiService';
 import { bleManager } from './bleManager';
 import { mqttCloudService } from './mqttCloudService';
 import { langManager } from './i18n';
+import {
+  LS_KEYS,
+  onStorageCategoryReset,
+  safeGetItem,
+  safeRemoveItem,
+  safeSetItem,
+} from './storageManager';
 
 export type DeviceUpdateStatusKind = 'update' | 'uptodate' | 'unknown';
 
@@ -44,11 +51,13 @@ export interface DeviceFirmwareStatus {
   source: 'wifi' | 'mqtt' | 'saved';
 }
 
-const LS_MANIFEST_CACHE = 'jbd_fw_manifest_cache_v1';
-const LS_SAVED_DEVICES = 'jbd_fw_saved_devices_v1';
-const LS_DISMISSED_VERSIONS = 'jbd_fw_dismissed_versions_v1';
+const LS_MANIFEST_CACHE = LS_KEYS.MANIFEST_CACHE;
+const LS_SAVED_DEVICES = LS_KEYS.SAVED_DEVICES;
+const LS_DISMISSED_VERSIONS = LS_KEYS.DISMISSED_VERSIONS;
 
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const MANIFEST_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const SAVED_DEVICE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 /**
  * Parse a numeric dot-separated version like "1.0.12" into number segments.
@@ -222,29 +231,73 @@ class FirmwareUpdatesService {
   constructor() {
     this.loadFromStorage();
     this.setupListeners();
+    onStorageCategoryReset('manifest_cache', () => {
+      this.manifest = null;
+      this.lastCheckedAt = null;
+      this.lastCheckFailed = false;
+      this.notify();
+    });
+    onStorageCategoryReset('saved_devices', () => {
+      this.savedDevices = {};
+      this.notify();
+    });
+    onStorageCategoryReset('settings', () => {
+      this.dismissedVersions = {};
+      this.notify();
+    });
+  }
+
+  private pruneSavedDevices(devices: Record<string, SavedFirmwareDevice>, now: number): boolean {
+    let pruned = false;
+    for (const [key, dev] of Object.entries(devices)) {
+      if (
+        !dev ||
+        typeof dev.lastSeenAt !== 'number' ||
+        now - dev.lastSeenAt > SAVED_DEVICE_MAX_AGE_MS
+      ) {
+        delete devices[key];
+        pruned = true;
+      }
+    }
+    return pruned;
   }
 
   private loadFromStorage() {
+    const now = Date.now();
     try {
-      const rawCache = localStorage.getItem(LS_MANIFEST_CACHE);
+      const rawCache = safeGetItem(LS_MANIFEST_CACHE);
       if (rawCache) {
         const parsed = JSON.parse(rawCache);
-        if (parsed && parsed.manifest && typeof parsed.checkedAt === 'number') {
+        if (
+          parsed &&
+          parsed.manifest &&
+          typeof parsed.checkedAt === 'number' &&
+          now - parsed.checkedAt <= MANIFEST_CACHE_TTL_MS
+        ) {
           this.manifest = parsed.manifest as FirmwareManifest;
           this.lastCheckedAt = parsed.checkedAt;
+        } else {
+          safeRemoveItem(LS_MANIFEST_CACHE);
         }
       }
     } catch {
-      // ignore corrupted cache
+      safeRemoveItem(LS_MANIFEST_CACHE);
     }
 
     try {
-      const rawDevices = localStorage.getItem(LS_SAVED_DEVICES);
+      const rawDevices = safeGetItem(LS_SAVED_DEVICES);
       if (rawDevices) {
         const parsed = JSON.parse(rawDevices);
         if (parsed && typeof parsed === 'object') {
-          delete parsed['node_1'];
-          this.savedDevices = parsed as Record<string, SavedFirmwareDevice>;
+          let pruned = false;
+          if ('node_1' in parsed) {
+            delete parsed['node_1'];
+            pruned = true;
+          }
+          const map = parsed as Record<string, SavedFirmwareDevice>;
+          if (this.pruneSavedDevices(map, now)) pruned = true;
+          this.savedDevices = map;
+          if (pruned) this.saveDevicesToStorage();
         }
       }
     } catch {
@@ -252,7 +305,7 @@ class FirmwareUpdatesService {
     }
 
     try {
-      const rawDismissed = localStorage.getItem(LS_DISMISSED_VERSIONS);
+      const rawDismissed = safeGetItem(LS_DISMISSED_VERSIONS);
       if (rawDismissed) {
         const parsed = JSON.parse(rawDismissed);
         if (parsed && typeof parsed === 'object') {
@@ -266,33 +319,21 @@ class FirmwareUpdatesService {
 
   private saveManifestCache() {
     if (!this.manifest || !this.lastCheckedAt) return;
-    try {
-      localStorage.setItem(
-        LS_MANIFEST_CACHE,
-        JSON.stringify({
-          manifest: this.manifest,
-          checkedAt: this.lastCheckedAt,
-        })
-      );
-    } catch {
-      // ignore quota errors
-    }
+    safeSetItem(
+      LS_MANIFEST_CACHE,
+      JSON.stringify({
+        manifest: this.manifest,
+        checkedAt: this.lastCheckedAt,
+      })
+    );
   }
 
   private saveDevicesToStorage() {
-    try {
-      localStorage.setItem(LS_SAVED_DEVICES, JSON.stringify(this.savedDevices));
-    } catch {
-      // ignore
-    }
+    safeSetItem(LS_SAVED_DEVICES, JSON.stringify(this.savedDevices));
   }
 
   private saveDismissedToStorage() {
-    try {
-      localStorage.setItem(LS_DISMISSED_VERSIONS, JSON.stringify(this.dismissedVersions));
-    } catch {
-      // ignore
-    }
+    safeSetItem(LS_DISMISSED_VERSIONS, JSON.stringify(this.dismissedVersions));
   }
 
   private setupListeners() {
@@ -428,6 +469,10 @@ class FirmwareUpdatesService {
         }
         this.savedDevices[devId] = nextNode;
       }
+    }
+
+    if (this.pruneSavedDevices(this.savedDevices, now)) {
+      changed = true;
     }
 
     if (changed) {

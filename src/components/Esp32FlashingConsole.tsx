@@ -50,13 +50,14 @@ import { HubOtaStatusBanner } from './HubOtaStatusBanner';
 import { MqttCloudTab } from './MqttCloudTab';
 import { NodesOtaTab } from './NodesOtaTab';
 import { OnboardingWizard } from './OnboardingWizard';
+import { LS_KEYS, safeGetItem, safeSetItem } from '../lib/storageManager';
 
 type FlasherTab = 'usb' | 'wifi' | 'nodes' | 'cloud';
 
-const STORAGE_KEY_ROLE = 'jbd_flasher_role';
-const STORAGE_KEY_BOARD = 'jbd_flasher_board';
-const STORAGE_KEY_FW_LANG = 'jbd_flasher_fw_lang';
-const STORAGE_KEY_BOARD_ADDRESS = 'jbd_flasher_board_address';
+const STORAGE_KEY_ROLE = LS_KEYS.FLASHER_ROLE;
+const STORAGE_KEY_BOARD = LS_KEYS.FLASHER_BOARD;
+const STORAGE_KEY_FW_LANG = LS_KEYS.FLASHER_FW_LANG;
+const STORAGE_KEY_BOARD_ADDRESS = LS_KEYS.FLASHER_BOARD_ADDRESS;
 
 interface Esp32FlashingConsoleProps {
   onChangeTab?: (tab: string) => void;
@@ -69,41 +70,25 @@ interface Esp32FlashingConsoleProps {
 }
 
 function loadSavedRole(): FirmwareRole {
-  try {
-    const val = localStorage.getItem(STORAGE_KEY_ROLE);
-    if (val === 'hub' || val === 'node' || val === 'repeater') return val;
-    return 'hub';
-  } catch {
-    return 'hub';
-  }
+  const val = safeGetItem(STORAGE_KEY_ROLE);
+  if (val === 'hub' || val === 'node' || val === 'repeater') return val;
+  return 'hub';
 }
 
 function loadSavedBoard(): FirmwareBoard {
-  try {
-    const val = localStorage.getItem(STORAGE_KEY_BOARD);
-    return val === 'c3' ? 'c3' : 's3';
-  } catch {
-    return 's3';
-  }
+  const val = safeGetItem(STORAGE_KEY_BOARD);
+  return val === 'c3' ? 'c3' : 's3';
 }
 
 function loadSavedFwLang(fallback: FirmwareLang): FirmwareLang {
-  try {
-    const val = localStorage.getItem(STORAGE_KEY_FW_LANG);
-    if (val === 'uk' || val === 'en') return val;
-    return fallback;
-  } catch {
-    return fallback;
-  }
+  const val = safeGetItem(STORAGE_KEY_FW_LANG);
+  if (val === 'uk' || val === 'en') return val;
+  return fallback;
 }
 
 function loadSavedBoardAddress(): string {
-  try {
-    const val = localStorage.getItem(STORAGE_KEY_BOARD_ADDRESS);
-    return val && val.trim() ? val.trim() : '192.168.4.1';
-  } catch {
-    return '192.168.4.1';
-  }
+  const val = safeGetItem(STORAGE_KEY_BOARD_ADDRESS);
+  return val && val.trim() ? val.trim() : '192.168.4.1';
 }
 
 function normalizeBoardUrl(rawAddress: string): string {
@@ -215,6 +200,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
   const [flashAddress, setFlashAddress] = useState<0x0 | 0x10000>(0x0);
   const [baudrate, setBaudrate] = useState<921600 | 460800>(921600);
   const [eraseAll, setEraseAll] = useState<boolean>(false);
+  const [serialOpMode, setSerialOpMode] = useState<'flash' | 'erase'>('flash');
+  const [confirmEraseOnly, setConfirmEraseOnly] = useState<boolean>(false);
 
   // WiFi OTA tab state
   const [boardIp, setBoardIp] = useState<string>(() => loadSavedBoardAddress());
@@ -337,22 +324,14 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
 
   // Persist role, board & firmware language choices in localStorage
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_ROLE, effectiveRole);
-      localStorage.setItem(STORAGE_KEY_BOARD, board);
-      localStorage.setItem(STORAGE_KEY_FW_LANG, fwLang);
-    } catch {
-      // ignore storage errors
-    }
+    safeSetItem(STORAGE_KEY_ROLE, effectiveRole);
+    safeSetItem(STORAGE_KEY_BOARD, board);
+    safeSetItem(STORAGE_KEY_FW_LANG, fwLang);
   }, [effectiveRole, board, fwLang]);
 
   // Persist last board IP address in localStorage
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_BOARD_ADDRESS, boardIp);
-    } catch {
-      // ignore storage errors
-    }
+    safeSetItem(STORAGE_KEY_BOARD_ADDRESS, boardIp);
   }, [boardIp]);
 
   // Check file availability whenever target or manifest changes
@@ -439,6 +418,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
 
   const handleFlash = async () => {
     if (isFlashing) return;
+    setSerialOpMode('flash');
+    setConfirmEraseOnly(false);
     setUiError(null);
     espWebFlasher.resetState();
 
@@ -506,6 +487,39 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
           chip: target.chipLabel,
         });
       }
+    } catch (err: any) {
+      if (port && port.readable) {
+        try {
+          await port.close();
+        } catch {
+          // ignore cleanup close error
+        }
+      }
+      setUiError(err?.message || String(err));
+    }
+  };
+
+  const handleEraseOnly = async () => {
+    if (isFlashing) return;
+    setSerialOpMode('erase');
+    setConfirmEraseOnly(false);
+    setUiError(null);
+    espWebFlasher.resetState();
+
+    if (!webSerialSupported) {
+      setUiError(t.errNoWebSerial);
+      return;
+    }
+
+    let port: SerialPort | null = null;
+    try {
+      port = await espWebFlasher.requestSerialPort();
+      if (!port) {
+        setUiError(t.errCancelled);
+        return;
+      }
+      await espWebFlasher.eraseFlashOnly({ baudrate, port });
+      port = null;
     } catch (err: any) {
       if (port && port.readable) {
         try {
@@ -970,8 +984,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
               <span>{statusLabel}</span>
             </button>
 
-            {/* Progress bar */}
-            {(isFlashing || flashState.status === 'done') && (
+            {/* Progress bar (Step 2 flashing only) */}
+            {serialOpMode === 'flash' && (isFlashing || flashState.status === 'done') && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-medium gap-2">
                   <span className={isDark ? 'text-slate-300' : 'text-slate-700'}>
@@ -1016,8 +1030,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
               </div>
             )}
 
-            {/* Success state */}
-            {flashState.status === 'done' && !displayedError && (
+            {/* Success state (Step 2 flashing only) */}
+            {serialOpMode === 'flash' && flashState.status === 'done' && !displayedError && (
               <div
                 className={`rounded-xl border p-3.5 flex items-start gap-3 ${
                   isDark
@@ -1033,8 +1047,8 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
               </div>
             )}
 
-            {/* Human-readable error */}
-            {displayedError && (
+            {/* Human-readable error (Step 2 flashing only) */}
+            {serialOpMode === 'flash' && displayedError && (
               <div
                 className={`rounded-xl border p-3.5 flex items-start gap-3 ${
                   isDark
@@ -1180,7 +1194,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                   </div>
                 </div>
 
-                {/* Erase All Flash */}
+                {/* Erase All Flash before write (existing option) */}
                 <label className="inline-flex items-center gap-2.5 text-xs font-medium cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -1191,6 +1205,119 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                   />
                   <span>{t.eraseAllLabel}</span>
                 </label>
+
+                {/* Standalone full flash erase (erase only) */}
+                <div
+                  className={`rounded-xl border p-3.5 space-y-2.5 ${
+                    isDark
+                      ? 'bg-red-950/25 border-red-800/60 text-red-100'
+                      : 'bg-red-50/70 border-red-200 text-red-950'
+                  }`}
+                >
+                  <div className="flex items-start gap-2 text-xs leading-relaxed">
+                    <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                    <p>{t.eraseOnlyWarning}</p>
+                  </div>
+
+                  {!confirmEraseOnly ? (
+                    <button
+                      type="button"
+                      disabled={!webSerialSupported || isFlashing}
+                      onClick={() => {
+                        setConfirmEraseOnly(true);
+                        setUiError(null);
+                      }}
+                      className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
+                        !webSerialSupported || isFlashing
+                          ? 'opacity-50 cursor-not-allowed'
+                          : isDark
+                          ? 'border-red-500/60 bg-red-500/15 text-red-300 hover:bg-red-500/25'
+                          : 'border-red-400 bg-white text-red-700 hover:bg-red-100/70'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{t.eraseOnlyBtn}</span>
+                    </button>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!webSerialSupported || isFlashing}
+                        onClick={handleEraseOnly}
+                        className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{t.eraseOnlyConfirmBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isFlashing}
+                        onClick={() => setConfirmEraseOnly(false)}
+                        className={`px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${subtleCardClass}`}
+                      >
+                        <span>{t.eraseOnlyCancelBtn}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {serialOpMode === 'erase' && isFlashing && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-xs font-medium">
+                        <span className="flex items-center gap-1.5">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-red-400" />
+                          <span>
+                            {flashState.status === 'connecting' ? t.flashingConnecting : t.flashingErasing}
+                          </span>
+                        </span>
+                        <span className="font-mono text-red-400">...</span>
+                      </div>
+                      <div className={`w-full h-2.5 rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-red-200/70'}`}>
+                        <div className="h-full w-full bg-gradient-to-r from-red-500 via-amber-400 to-red-500 animate-pulse" />
+                      </div>
+                    </div>
+                  )}
+
+                  {serialOpMode === 'erase' && flashState.status === 'done' && !displayedError && (
+                    <div
+                      className={`rounded-lg border p-2.5 flex items-center gap-2 text-xs font-semibold ${
+                        isDark
+                          ? 'bg-emerald-950/40 border-emerald-700/60 text-emerald-200'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                      <span>{t.eraseOnlyDoneMsg}</span>
+                    </div>
+                  )}
+
+                  {serialOpMode === 'erase' && displayedError && (
+                    <div
+                      className={`rounded-lg border p-2.5 flex items-start gap-2 text-xs ${
+                        isDark
+                          ? 'bg-red-950/50 border-red-700/60 text-red-200'
+                          : 'bg-red-100 border-red-300 text-red-900'
+                      }`}
+                    >
+                      <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-bold">{displayedError.title}</p>
+                        {displayedError.tips && displayedError.tips.length > 0 && (
+                          <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                            {displayedError.tips.map((tip, idx) => (
+                              <li key={idx}>{tip}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Troubleshooting hint */}
+                <div className={`rounded-xl border p-3 text-xs leading-relaxed ${subtleCardClass}`}>
+                  <div className="font-bold mb-0.5">{t.troubleshootTitle}</div>
+                  <p className="opacity-85">{t.troubleshootHint}</p>
+                </div>
 
                 {/* esptool log viewer */}
                 <div className="space-y-1.5">

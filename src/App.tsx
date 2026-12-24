@@ -13,6 +13,7 @@ import { MorePage } from './components/MorePage';
 import { ConnectionPage } from './components/ConnectionPage';
 import { DevicesPage } from './components/DevicesPage';
 import { AddDeviceWizard } from './components/AddDeviceWizard';
+import { DataStoragePage } from './components/DataStoragePage';
 import { BleConnectModal } from './components/BleConnectModal';
 import { AlertToast } from './components/AlertToast';
 import { bleManager } from './lib/bleManager';
@@ -136,7 +137,7 @@ export default function App() {
     setIsConnectModalOpen(true);
   };
 
-  const moreSubIds = ['more', 'connection', 'devices', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'about'];
+  const moreSubIds = ['more', 'connection', 'devices', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'data_storage', 'about'];
 
   const bottomItems = [
     { id: 'home', label: uk ? 'Головна' : 'Home', icon: Home, badge: 0 },
@@ -280,6 +281,7 @@ export default function App() {
         )}
 
         {activeTab === 'logs' && <BmsInfoConsole />}
+        {activeTab === 'data_storage' && <DataStoragePage onBack={() => setActiveTab('more')} />}
         {activeTab === 'about' && <AboutAppPage />}
       </main>
 

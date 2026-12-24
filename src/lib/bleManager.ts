@@ -12,6 +12,13 @@ import { esp32WifiService } from './esp32WifiService';
 import { currentLimits, CurrentLimitAlertPayload } from './currentLimits';
 import { langManager } from './i18n';
 import {
+  LS_KEYS,
+  onStorageCategoryReset,
+  safeGetItem,
+  safeRemoveItem,
+  safeSetItem,
+} from './storageManager';
+import {
   JBD_SERVICE_UUID,
   JBD_NOTIFY_CHAR_UUID,
   JBD_WRITE_CHAR_UUID,
@@ -375,9 +382,32 @@ export class BmsBleManager {
     timer: any;
   } | null = null;
 
+  private static readonly MAX_NOTIFICATIONS = 200;
+  private static readonly MAX_NOTIFICATION_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+  private static readonly MAX_HISTORY_POINTS = 5000;
+  private static readonly MAX_HISTORY_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
   constructor() {
     this.bmsData = createEmptyBmsData();
     this.loadStorage();
+    onStorageCategoryReset('history', () => {
+      this.history = [];
+      this.notify();
+    });
+    onStorageCategoryReset('notifications', () => {
+      this.notifications = [];
+      this.activeToastAlert = null;
+      this.notify();
+    });
+    onStorageCategoryReset('thresholds', () => {
+      this.thresholds = { ...DEFAULT_THRESHOLDS };
+      this.notify();
+    });
+    onStorageCategoryReset('settings', () => {
+      this.autoReconnectEnabled = true;
+      this.lastConnectedDeviceName = null;
+      this.notify();
+    });
     if (typeof window !== 'undefined') {
       this.offlineWatchTimer = window.setInterval(() => {
         if (this.wasLiveSourceActive && !this.hasAnyLiveSource()) {
@@ -387,32 +417,75 @@ export class BmsBleManager {
     }
   }
 
+  private pruneNotifications(list: AlertNotificationItem[]): AlertNotificationItem[] {
+    const cutoff = Date.now() - BmsBleManager.MAX_NOTIFICATION_AGE_MS;
+    return list
+      .filter((n) => {
+        if (!n) return false;
+        if (n.isoTime) {
+          const parsed = Date.parse(n.isoTime);
+          if (Number.isFinite(parsed) && parsed < cutoff) return false;
+        }
+        return true;
+      })
+      .slice(0, BmsBleManager.MAX_NOTIFICATIONS);
+  }
+
+  private pruneHistory(points: TelemetryHistoryPoint[]): TelemetryHistoryPoint[] {
+    const cutoff = Date.now() - BmsBleManager.MAX_HISTORY_AGE_MS;
+    const valid = points.filter(
+      (p) => p && Number.isFinite(p.timestamp) && p.timestamp >= cutoff
+    );
+    if (valid.length <= BmsBleManager.MAX_HISTORY_POINTS) return valid;
+    return valid.slice(-BmsBleManager.MAX_HISTORY_POINTS);
+  }
+
+  private persistNotifications() {
+    this.notifications = this.pruneNotifications(this.notifications);
+    safeSetItem(LS_KEYS.NOTIFICATIONS, JSON.stringify(this.notifications));
+  }
+
+  private persistHistory() {
+    this.history = this.pruneHistory(this.history);
+    safeSetItem(LS_KEYS.HISTORY, JSON.stringify(this.history));
+  }
+
   private loadStorage() {
     if (typeof window === 'undefined') return;
     try {
-      const savedThresholds = localStorage.getItem('jbd_bms_thresholds');
+      const savedThresholds = safeGetItem(LS_KEYS.THRESHOLDS);
       if (savedThresholds) {
         this.thresholds = { ...DEFAULT_THRESHOLDS, ...JSON.parse(savedThresholds) };
       }
-      const savedNotifications = localStorage.getItem('jbd_bms_notifications');
+      const savedNotifications = safeGetItem(LS_KEYS.NOTIFICATIONS);
       if (savedNotifications) {
         const parsed: AlertNotificationItem[] = JSON.parse(savedNotifications);
         if (Array.isArray(parsed)) {
           // Previously saved alerts are stale on cold start until live data arrives
-          this.notifications = parsed
+          const mapped = parsed
             .filter((n) => !n.isOfflineNotice)
             .map((n) => ({ ...n, isStale: true }));
+          this.notifications = this.pruneNotifications(mapped);
+          if (this.notifications.length !== parsed.length) {
+            safeSetItem(LS_KEYS.NOTIFICATIONS, JSON.stringify(this.notifications));
+          }
         }
       }
-      const savedHistory = localStorage.getItem('jbd_bms_history');
+      const savedHistory = safeGetItem(LS_KEYS.HISTORY);
       if (savedHistory) {
-        this.history = JSON.parse(savedHistory);
+        const parsedHist = JSON.parse(savedHistory);
+        if (Array.isArray(parsedHist)) {
+          this.history = this.pruneHistory(parsedHist);
+          if (this.history.length !== parsedHist.length) {
+            safeSetItem(LS_KEYS.HISTORY, JSON.stringify(this.history));
+          }
+        }
       }
-      const savedAutoReconnect = localStorage.getItem('jbd_bms_auto_reconnect');
+      const savedAutoReconnect = safeGetItem(LS_KEYS.AUTO_RECONNECT);
       if (savedAutoReconnect !== null) {
         this.autoReconnectEnabled = savedAutoReconnect === 'true';
       }
-      const savedLastDevice = localStorage.getItem('jbd_bms_last_device');
+      const savedLastDevice = safeGetItem(LS_KEYS.LAST_DEVICE);
       if (savedLastDevice) {
         this.lastConnectedDeviceName = savedLastDevice;
       }
@@ -423,41 +496,46 @@ export class BmsBleManager {
 
   public setAutoReconnectEnabled(enabled: boolean) {
     this.autoReconnectEnabled = enabled;
-    try {
-      localStorage.setItem('jbd_bms_auto_reconnect', String(enabled));
-    } catch (e) {}
+    safeSetItem(LS_KEYS.AUTO_RECONNECT, String(enabled));
     this.notify();
   }
 
   public saveThresholds(newThresholds: NotificationThresholds) {
     this.thresholds = { ...newThresholds };
-    try {
-      localStorage.setItem('jbd_bms_thresholds', JSON.stringify(this.thresholds));
-    } catch (e) {}
+    safeSetItem(LS_KEYS.THRESHOLDS, JSON.stringify(this.thresholds));
     this.notify();
+  }
+
+  public clearHistory() {
+    this.history = [];
+    safeRemoveItem(LS_KEYS.HISTORY);
+    this.notify();
+  }
+
+  public importHistory(points: TelemetryHistoryPoint[]): number {
+    this.history = this.pruneHistory(points);
+    if (!this.isSimulationMode) {
+      safeSetItem(LS_KEYS.HISTORY, JSON.stringify(this.history));
+    }
+    this.notify();
+    return this.history.length;
   }
 
   public clearNotifications() {
     this.notifications = [];
-    try {
-      localStorage.removeItem('jbd_bms_notifications');
-    } catch (e) {}
+    safeRemoveItem(LS_KEYS.NOTIFICATIONS);
     this.notify();
   }
 
   public markNotificationAsRead(id: string) {
     this.notifications = this.notifications.map((n) => (n.id === id ? { ...n, isRead: true } : n));
-    try {
-      localStorage.setItem('jbd_bms_notifications', JSON.stringify(this.notifications.slice(0, 100)));
-    } catch (e) {}
+    this.persistNotifications();
     this.notify();
   }
 
   public markAllNotificationsAsRead() {
     this.notifications = this.notifications.map((n) => ({ ...n, isRead: true }));
-    try {
-      localStorage.setItem('jbd_bms_notifications', JSON.stringify(this.notifications.slice(0, 100)));
-    } catch (e) {}
+    this.persistNotifications();
     this.notify();
   }
 
@@ -526,9 +604,7 @@ export class BmsBleManager {
       this.activeToastAlert = null;
     }
     if (this.notifications.length !== before) {
-      try {
-        localStorage.setItem('jbd_bms_notifications', JSON.stringify(this.notifications.slice(0, 100)));
-      } catch (e) {}
+      this.persistNotifications();
     }
   }
 
@@ -581,7 +657,7 @@ export class BmsBleManager {
         origin: 'system',
         isOfflineNotice: true,
       };
-      this.notifications = [notice, ...nextList.slice(0, 99)];
+      this.notifications = this.pruneNotifications([notice, ...nextList]);
       this.activeToastAlert = notice;
       changed = true;
     } else {
@@ -589,9 +665,7 @@ export class BmsBleManager {
     }
 
     if (changed) {
-      try {
-        localStorage.setItem('jbd_bms_notifications', JSON.stringify(this.notifications.slice(0, 100)));
-      } catch (e) {}
+      this.persistNotifications();
       this.notify();
     }
   }
@@ -689,9 +763,7 @@ export class BmsBleManager {
       this.device = await navigator.bluetooth.requestDevice(requestOptions);
 
       this.lastConnectedDeviceName = this.device.name || 'JBD BMS';
-      try {
-        localStorage.setItem('jbd_bms_last_device', this.lastConnectedDeviceName);
-      } catch (e) {}
+      safeSetItem(LS_KEYS.LAST_DEVICE, this.lastConnectedDeviceName);
 
       this.addLog(
         'info',
@@ -1795,12 +1867,10 @@ export class BmsBleManager {
       isStale: false,
     };
 
-    this.notifications = [fullItem, ...this.notifications.slice(0, 99)];
+    this.notifications = this.pruneNotifications([fullItem, ...this.notifications]);
     this.activeToastAlert = fullItem;
 
-    try {
-      localStorage.setItem('jbd_bms_notifications', JSON.stringify(this.notifications));
-    } catch (e) {}
+    this.persistNotifications();
 
     // Play Synthesized Audio Sound
     if (this.thresholds.soundEnabled) {
@@ -1847,12 +1917,10 @@ export class BmsBleManager {
       isStale: false,
     };
 
-    this.notifications = [fullItem, ...this.notifications.slice(0, 99)];
+    this.notifications = this.pruneNotifications([fullItem, ...this.notifications]);
     this.activeToastAlert = fullItem;
 
-    try {
-      localStorage.setItem('jbd_bms_notifications', JSON.stringify(this.notifications));
-    } catch (e) {}
+    this.persistNotifications();
 
     if (this.thresholds.soundEnabled) {
       if (item.severity === 'danger') {
@@ -2062,12 +2130,10 @@ export class BmsBleManager {
       delta: this.bmsData.deltaVoltage,
     };
 
-    this.history = [...this.history.slice(-499), point]; // Keep up to 500 history points
+    this.history = this.pruneHistory([...this.history, point]);
 
     if (!this.isSimulationMode) {
-      try {
-        localStorage.setItem('jbd_bms_history', JSON.stringify(this.history));
-      } catch (e) {}
+      this.persistHistory();
     }
 
     // Evaluate notification thresholds

@@ -1629,7 +1629,6 @@ inline void handleNotFound() {
 }
 
 // ─── OTA Firmware Update ──────────────────────────────────
-inline bool otaInProgress = false;
 inline bool otaUploadOk = false;
 inline String otaErrorMsg = "";
 inline size_t otaFullSize = 0;
@@ -2560,7 +2559,10 @@ inline void handleApiDiagEvents() {
     o["epoch"] = e.epoch;
     o["type"] = diagEventTypeName(e.type);
     o["level"] = e.level;
-    o["msg"] = (strcmp(e.msg, "cfg_restored") == 0) ? STR_EVT_CFG_RESTORED : e.msg;
+    const char* evtMsg = e.msg;
+    if (strcmp(e.msg, "cfg_restored") == 0) evtMsg = STR_EVT_CFG_RESTORED;
+    else if (strcmp(e.msg, "board_reset") == 0) evtMsg = STR_EVT_BOARD_RESET;
+    o["msg"] = evtMsg;
   }
   free(snap);
 
@@ -2597,6 +2599,47 @@ inline void handleApiDiagLog() {
   String res;
   serializeJson(doc, res);
   server.send(200, "application/json", res);
+}
+
+// ─── Full Board Reset to New State ────────────────────────
+inline void handleApiBoardReset() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+
+  if (isAnyOtaActive()) {
+    server.send(409, "application/json", jsonErr(STR_ERR_RESET_OTA_ACTIVE));
+    return;
+  }
+
+  if (!server.hasArg("plain")) {
+    server.send(400, "application/json", jsonErr(STR_ERR_MISSING_BODY));
+    return;
+  }
+
+  StaticJsonDocument<256> doc;
+  DeserializationError err = deserializeJson(doc, server.arg("plain"));
+  if (err) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+
+  String confirmWord = doc["confirm"] | "";
+  confirmWord.trim();
+  bool validConfirm = (confirmWord == "RESET");
+#if !defined(FW_LANG_EN)
+  if (confirmWord == "СКИНУТИ") validConfirm = true;
+#endif
+  if (!validConfirm) {
+    server.send(400, "application/json", jsonErr(STR_ERR_RESET_CONFIRM));
+    return;
+  }
+
+  server.send(200, "application/json", "{\"status\":\"ok\",\"ok\":true,\"resetting\":true}");
+  WiFiClient client = server.client();
+  if (client) client.flush();
+  delay(350);
+  resetBoardToNew();
 }
 
 // ─── initWebServer ────────────────────────────────────────
@@ -2676,6 +2719,8 @@ inline void initWebServer() {
   server.on("/api/diag/events", HTTP_OPTIONS, handleOptions);
   server.on("/api/diag/log",    HTTP_GET,     handleApiDiagLog);
   server.on("/api/diag/log",    HTTP_OPTIONS, handleOptions);
+  server.on("/api/board-reset", HTTP_POST,    handleApiBoardReset);
+  server.on("/api/board-reset", HTTP_OPTIONS, handleOptions);
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
   server.on("/ota/node.bin",    HTTP_GET, []() {
     if (!hubNodeOtaActive || hubNodeOtaBinBuffer == nullptr || hubNodeOtaBinSize == 0) {

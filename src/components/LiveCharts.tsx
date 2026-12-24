@@ -182,10 +182,9 @@ export const LiveCharts: React.FC = () => {
         }
 
         if (imported.length > 0) {
-          bleManager.history = imported;
-          localStorage.setItem('jbd_bms_history', JSON.stringify(imported));
+          const kept = bleManager.importHistory(imported);
           setTick((t) => t + 1);
-          alert(`${t.importSuccess} ${imported.length}`);
+          alert(`${t.importSuccess} ${kept}`);
         }
       } catch (err) {
         alert(t.importError);
@@ -196,8 +195,7 @@ export const LiveCharts: React.FC = () => {
 
   const handleClearHistory = () => {
     if (confirm(t.clearConfirm)) {
-      bleManager.history = [];
-      localStorage.removeItem('jbd_bms_history');
+      bleManager.clearHistory();
       setTick((t) => t + 1);
     }
   };

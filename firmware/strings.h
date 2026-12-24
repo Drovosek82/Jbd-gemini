@@ -207,6 +207,13 @@
   #define STR_ERR_DEV_SELF             "Hub itself cannot be forgotten"
   #define STR_ERR_DEV_ONLINE           "Cannot forget an online device"
   #define STR_EVT_CFG_RESTORED         "Settings restored from backup"
+  #define STR_EVT_BOARD_RESET          "Board reset to new"
+  #define STR_DISP_RESET_TITLE         "RESET TO NEW"
+  #define STR_DISP_RESET_COUNTDOWN_FMT "Resetting in %d s..."
+  #define STR_DISP_RESET_RELEASE_HINT  "Release to cancel"
+  #define STR_DISP_RESETTING           "Resetting board..."
+  #define STR_ERR_RESET_CONFIRM        "Invalid confirmation word (expected RESET)"
+  #define STR_ERR_RESET_OTA_ACTIVE     "Cannot reset board while firmware update (OTA) is active"
 
 #else
   #define STR_LANG_CODE                "uk"
@@ -409,4 +416,11 @@
   #define STR_ERR_DEV_SELF             "Сам хаб не можна забути"
   #define STR_ERR_DEV_ONLINE           "Не можна забути пристрій, який зараз онлайн"
   #define STR_EVT_CFG_RESTORED         "Налаштування відновлено з резервної копії"
+  #define STR_EVT_BOARD_RESET          "Скидання до нової"
+  #define STR_DISP_RESET_TITLE         "СКИДАННЯ ДО НОВОЇ"
+  #define STR_DISP_RESET_COUNTDOWN_FMT "Скидання через %d с..."
+  #define STR_DISP_RESET_RELEASE_HINT  "Відпустіть, щоб скасувати"
+  #define STR_DISP_RESETTING           "Скидання плати..."
+  #define STR_ERR_RESET_CONFIRM        "Невірне слово підтвердження (очікується RESET або СКИНУТИ)"
+  #define STR_ERR_RESET_OTA_ACTIVE     "Неможливо скинути плату під час оновлення прошивки (OTA)"
 #endif

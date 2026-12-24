@@ -1,4 +1,5 @@
 // Theme Manager (Light / Dark Theme Toggle)
+import { LS_KEYS, onStorageCategoryReset, safeGetItem, safeSetItem } from './storageManager';
 
 export type Theme = 'dark' | 'light';
 
@@ -9,7 +10,7 @@ class ThemeManager {
   private listeners: Set<Listener> = new Set();
 
   constructor() {
-    const saved = localStorage.getItem('jbd_app_theme') as Theme | null;
+    const saved = safeGetItem(LS_KEYS.APP_THEME) as Theme | null;
     if (saved === 'light' || saved === 'dark') {
       this.currentTheme = saved;
     } else {
@@ -17,6 +18,11 @@ class ThemeManager {
       this.currentTheme = 'dark';
     }
     this.applyThemeToDOM();
+    onStorageCategoryReset('settings', () => {
+      this.currentTheme = 'dark';
+      this.applyThemeToDOM();
+      this.notify();
+    });
   }
 
   public get theme(): Theme {
@@ -26,7 +32,7 @@ class ThemeManager {
   public setTheme(theme: Theme) {
     if (this.currentTheme === theme) return;
     this.currentTheme = theme;
-    localStorage.setItem('jbd_app_theme', theme);
+    safeSetItem(LS_KEYS.APP_THEME, theme);
     this.applyThemeToDOM();
     this.notify();
   }

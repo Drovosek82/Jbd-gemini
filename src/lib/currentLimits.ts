@@ -1,6 +1,7 @@
 import { langManager } from './i18n';
 import { MeshNodeInfo, getBatteryDisplayName, isNodeKnown } from './esp32WifiService';
 import { AlertSeverity } from '../types/bms';
+import { LS_KEYS, onStorageCategoryReset, safeGetItem, safeSetItem } from './storageManager';
 
 export type LimitSource = 'bms' | 'breaker' | 'global_breaker';
 
@@ -38,7 +39,7 @@ export interface TotalCurrentStatus {
   tone: 'green' | 'yellow' | 'red' | 'none';
 }
 
-const LS_KEY = 'jbd_current_limits_v1';
+const LS_KEY = LS_KEYS.CURRENT_LIMITS;
 
 type AlertLevel = 'none' | 'warning' | 'critical';
 
@@ -93,12 +94,17 @@ class CurrentLimitsManager {
 
   constructor() {
     this.load();
+    onStorageCategoryReset('thresholds', () => {
+      this.data = { globalBreakerA: null, batteries: {} };
+      this.monitors.clear();
+      this.notify();
+    });
   }
 
   private load() {
     if (typeof window === 'undefined') return;
     try {
-      const raw = localStorage.getItem(LS_KEY);
+      const raw = safeGetItem(LS_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return;
@@ -126,11 +132,7 @@ class CurrentLimitsManager {
 
   private save() {
     if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(LS_KEY, JSON.stringify(this.data));
-    } catch {
-      // ignore storage errors
-    }
+    safeSetItem(LS_KEY, JSON.stringify(this.data));
   }
 
   public subscribe(listener: () => void): () => void {

@@ -37,6 +37,8 @@ inline String mqttOtaMessage = "";
 inline uint8_t mqttOtaPercent = 0;
 inline bool mqttOtaRequested = false;
 inline bool mqttNtpStarted = false;
+inline unsigned long mqttHubOtaErrorAtMs = 0;
+inline unsigned long hubNodeOtaErrorAtMs = 0;
 
 inline String defaultMqttPrefix() {
   return String(DEFAULT_MQTT_PREFIX);
@@ -256,7 +258,14 @@ inline void mqttPublishUnifiedOtaStatus(bool force) {
   doc["bytesDone"] = otaStatusBytesDone;
   doc["bytesTotal"] = otaStatusBytesTotal;
   doc["error"] = otaStatusError;
-  doc["ts"] = otaNowTs();
+  {
+    time_t nowSec = time(nullptr);
+    if (nowSec > 1700000000) {
+      doc["ts"] = (uint32_t)nowSec;
+    } else {
+      doc["uptime"] = (uint32_t)(millis() / 1000UL);
+    }
+  }
   // Backward-compatible legacy fields
   doc["state"] = mqttOtaState;
   doc["percent"] = mqttOtaPercent;
@@ -283,12 +292,18 @@ inline void mqttPublishOtaStatus(const char* state, const String& msg) {
       otaStatusPhase = "rebooting";
       otaStatusProgress = 100;
       otaStatusError = "";
+      mqttHubOtaErrorAtMs = 0;
     } else if (mqttOtaState == "error") {
       otaStatusPhase = "error";
       if (otaStatusError.length() == 0) otaStatusError = msg;
+      mqttHubOtaErrorAtMs = millis();
     } else if (mqttOtaState == "downloading") {
       if (otaStatusPhase == "idle") otaStatusPhase = "downloading";
       otaStatusProgress = mqttOtaPercent;
+      mqttHubOtaErrorAtMs = 0;
+    }
+    if (mqttOtaState == "idle") {
+      mqttHubOtaErrorAtMs = 0;
     }
   }
   mqttPublishUnifiedOtaStatus(true);
@@ -468,6 +483,8 @@ inline String otaAppendCacheBuster(const String& url) {
 }
 
 inline void performRemoteHubOta() {
+  mqttHubOtaErrorAtMs = 0;
+  hubNodeOtaErrorAtMs = 0;
   if (!mqttAllowOta) {
     otaSetUnifiedState("hub", 1, "error", 0, 0, 0, "disabled", FW_VERSION);
     mqttPublishOtaStatus("error", "Remote OTA disabled in Hub settings");
@@ -761,7 +778,11 @@ inline void mqttPublishNodeOtaStatus(
     effDone = (uint32_t)(((uint64_t)effTotal * percent) / 100ULL);
   }
   otaSetUnifiedState("node", node, effPhase, percent, effDone, effTotal, hubNodeOtaError.c_str(), hubNodeOtaVersion.c_str());
-  mqttOtaState = (hubNodeOtaStateStr == "error") ? "error" : (hubNodeOtaStateStr == "ok" ? "success" : "downloading");
+  mqttOtaState = (hubNodeOtaStateStr == "error")
+                   ? "error"
+                   : (hubNodeOtaStateStr == "ok"
+                        ? "success"
+                        : (hubNodeOtaStateStr == "idle" ? "idle" : "downloading"));
   mqttOtaPercent = percent;
   if (detailMsg && strlen(detailMsg) > 0) {
     mqttOtaMessage = String(detailMsg);
@@ -784,6 +805,14 @@ inline void mqttPublishNodeOtaStatus(
   doc["error"] = hubNodeOtaError;
   doc["message"] = mqttOtaMessage;
   doc["elapsedSec"] = hubNodeOtaStartMs > 0 ? (unsigned long)((millis() - hubNodeOtaStartMs) / 1000UL) : 0UL;
+  {
+    time_t nowSec = time(nullptr);
+    if (nowSec > 1700000000) {
+      doc["ts"] = (uint32_t)nowSec;
+    } else {
+      doc["uptime"] = (uint32_t)(millis() / 1000UL);
+    }
+  }
 
   String out;
   serializeJson(doc, out);
@@ -806,11 +835,13 @@ inline void endHubNodeOta(bool success, const char* finalErr = "", const char* d
   hubNodeOtaActive = false;
   if (!success && finalErr && strlen(finalErr) > 0) {
     diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_ERR, "N%u OTA err:%s", (unsigned)hubNodeOtaTargetNode, finalErr);
+    hubNodeOtaErrorAtMs = millis();
     mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "error", hubNodeOtaPercent, hubNodeOtaVersion.c_str(), finalErr, "error", otaStatusBytesDone, otaStatusBytesTotal > 0 ? otaStatusBytesTotal : prevTotal, true, detailMsg);
     if (hubNodeOtaCmdId.length() > 0) {
       mqttPublishCmdResult(hubNodeOtaCmdId, "ota_node", hubNodeOtaTargetNode, false, false, finalErr);
     }
   } else if (success) {
+    hubNodeOtaErrorAtMs = 0;
     diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "N%u OTA ok", (unsigned)hubNodeOtaTargetNode);
     if (hubNodeOtaCmdId.length() > 0) {
       mqttPublishCmdResult(hubNodeOtaCmdId, "ota_node", hubNodeOtaTargetNode, true, true, "");
@@ -820,6 +851,11 @@ inline void endHubNodeOta(bool success, const char* finalErr = "", const char* d
 
 inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   auto failPrecheck = [&](const char* errCode) {
+    hubNodeOtaTargetNode = targetNode;
+    hubNodeOtaStateStr = "error";
+    hubNodeOtaError = String(errCode ? errCode : "");
+    hubNodeOtaErrorAtMs = millis();
+    mqttHubOtaErrorAtMs = 0;
     otaSetUnifiedState("node", targetNode, "error", 0, 0, 0, errCode);
     mqttOtaState = "error";
     mqttOtaMessage = String(errCode);
@@ -861,6 +897,8 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   }
 
   hubNodeOtaActive = true;
+  hubNodeOtaErrorAtMs = 0;
+  mqttHubOtaErrorAtMs = 0;
   hubNodeOtaTargetNode = targetNode;
   hubNodeOtaId = (uint32_t)random(100000, 999999);
   hubNodeOtaCmdId = cmdId;
@@ -1636,6 +1674,20 @@ inline void handleMqttCloud() {
   handleHubNodeOtaLoop();
 
   unsigned long now = millis();
+  if (!hubNodeOtaActive && !mqttOtaRequested) {
+    if (hubNodeOtaErrorAtMs > 0 && (now - hubNodeOtaErrorAtMs >= 60000UL)) {
+      hubNodeOtaErrorAtMs = 0;
+      uint8_t errNode = hubNodeOtaTargetNode;
+      mqttPublishNodeOtaStatus(errNode, "idle", 0, hubNodeOtaVersion.c_str(), "", "idle", 0, 0, true, "");
+    }
+    if (mqttHubOtaErrorAtMs > 0 && (now - mqttHubOtaErrorAtMs >= 60000UL)) {
+      mqttHubOtaErrorAtMs = 0;
+      otaSetUnifiedState("hub", 1, "idle", 0, 0, 0, "");
+      mqttOtaPercent = 0;
+      mqttPublishOtaStatus("idle", "");
+    }
+  }
+
   if (now - lastMqttHeartbeatMs >= 10000UL) {
     lastMqttHeartbeatMs = now;
     if (mqttClient.publish(mqttTopic("status").c_str(), "online", true)) {

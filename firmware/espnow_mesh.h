@@ -786,6 +786,17 @@ inline bool hasKnownHubMac = false;
 inline bool nodeOtaInProgress = false;
 #endif
 
+inline bool isAnyOtaActive() {
+  if (otaInProgress || hubNodeOtaActive || nodeOtaInProgress) return true;
+  if (otaStatusPhase == "manifest" || otaStatusPhase == "downloading" ||
+      otaStatusPhase == "flashing" || otaStatusPhase == "ap_transfer" ||
+      otaStatusPhase == "node_flashing" || otaStatusPhase == "verifying" ||
+      otaStatusPhase == "rebooting") {
+    return true;
+  }
+  return false;
+}
+
 #if defined(FW_ROLE_REPEATER)
 // ─── Repeater 48-Entry Circular Dedup Cache ───────────────
 #define REPEATER_DEDUP_SIZE 48
@@ -2157,37 +2168,79 @@ inline bool sendMeshOtaRequest(uint8_t targetNode, const MeshOtaRequestPayload& 
 #endif
 
 // ─── BOOT Button & Auto-Sleep Controller ──────────────────
-// Note: 5s role reset removed since role is compile-time fixed; 1.5s / short press wakes local web AP.
+// 1.5s hold wakes local AP/Web on Node/Repeater; 10s runtime hold triggers resetBoardToNew().
 inline void handleBootButtonAndPower() {
   if (meshRadioScanLocked) return;
 
+  static bool bootInitChecked = false;
+  static bool bootWaitReleaseOnStart = false;
   static unsigned long bootPressStart = 0;
   static bool bootWasPressed = false;
   static bool bootWakeTriggered = false;
+  static bool bootResetCountdownShown = false;
+  static int bootLastCountdownSec = -1;
 
   bool pressed = (digitalRead(BOOT_BUTTON_PIN) == LOW);
   unsigned long now = millis();
 
-  if (pressed) {
+  if (!bootInitChecked) {
+    bootInitChecked = true;
+    if (pressed) {
+      bootWaitReleaseOnStart = true;
+      Serial.println("[BOOT] Button held at power-on/reset - ignoring until released");
+    }
+  }
+
+  if (bootWaitReleaseOnStart) {
+    if (!pressed) {
+      bootWaitReleaseOnStart = false;
+    }
+  } else if (pressed) {
     if (!bootWasPressed) {
       bootWasPressed = true;
       bootPressStart = now;
       bootWakeTriggered = false;
+      bootResetCountdownShown = false;
+      bootLastCountdownSec = -1;
 #if defined(FW_ROLE_NODE) || defined(FW_ROLE_REPEATER)
       if (!webServerActive) {
         startLocalWebAndAP();
         bootWakeTriggered = true;
       }
 #endif
-    } else if (!bootWakeTriggered && (now - bootPressStart >= 1500UL)) {
-      bootWakeTriggered = true;
+    } else {
+      unsigned long heldMs = now - bootPressStart;
+      if (!bootWakeTriggered && heldMs >= 1500UL) {
+        bootWakeTriggered = true;
 #if defined(FW_ROLE_NODE) || defined(FW_ROLE_REPEATER)
-      startLocalWebAndAP();
+        startLocalWebAndAP();
 #endif
+      }
+
+      if (heldMs >= 2000UL && !isAnyOtaActive()) {
+        int secLeft = (heldMs >= 10000UL) ? 0 : (int)((10999UL - heldMs) / 1000UL);
+        if (secLeft != bootLastCountdownSec) {
+          bootLastCountdownSec = secLeft;
+          if (secLeft > 0) {
+            bootResetCountdownShown = true;
+            displayResetCountdown(secLeft);
+            Serial.printf("[Reset] Hold BOOT: %d s remaining (release to cancel)\n", secLeft);
+          } else {
+            Serial.println("[Reset] BOOT held 10s - resetting board to new state!");
+            resetBoardToNew();
+          }
+        }
+      }
     }
   } else {
+    if (bootResetCountdownShown) {
+      bootResetCountdownShown = false;
+      displayResetCancel();
+      Serial.println("[Reset] BOOT released - board reset cancelled");
+    }
     bootWasPressed = false;
     bootWakeTriggered = false;
+    bootLastCountdownSec = -1;
   }
 
 #if defined(FW_ROLE_NODE)

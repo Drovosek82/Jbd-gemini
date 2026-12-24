@@ -201,6 +201,9 @@ inline void setPageInterval(uint32_t) {}
 inline void otaUpdateStart() {}
 inline void otaUpdateProgress(int) {}
 inline void otaUpdateComplete() {}
+inline void displayResetCountdown(int) {}
+inline void displayResetCancel() {}
+inline void displayResettingNotice() {}
 
 #else
 
@@ -261,6 +264,8 @@ static uint32_t  _DRAW_MS   = 1000;
 static uint8_t   _brt       = 220;
 static bool      _inited    = false;
 static bool      _sprOk     = false;
+static bool      _resetOverlayActive = false;
+static int       _lastResetCountdownSec = -1;
 
 // ─── Value & Color Helpers ────────────────────────────
 static inline float _clampVal(float v, float lo, float hi) {
@@ -1941,6 +1946,7 @@ inline bool initDisplay() {
 
 inline void handleDisplay() {
   if (!_inited || !displayDetected || !displayActive || !_sprOk || !_tft || !_spr) return;
+  if (_resetOverlayActive) return;
 
   uint32_t now = millis();
 
@@ -2085,6 +2091,49 @@ inline void otaUpdateComplete() {
   _drawTextUi(*_tft, UI_FONT_SM, SCRW / 2, 144,
               STR_OTA_REBOOTING, COLOR_TEXT, MC_DATUM);
   delay(800);
+}
+
+inline void displayResetCountdown(int secLeft) {
+  if (!_inited || !displayDetected || !displayActive || !_tft) return;
+  if (!_resetOverlayActive) {
+    _resetOverlayActive = true;
+    _lastResetCountdownSec = -1;
+    _tft->fillScreen(COLOR_BG);
+    _tft->fillRoundRect(10, 56, SCRW - 20, 178, 8, COLOR_CARD);
+    _tft->drawRoundRect(10, 56, SCRW - 20, 178, 8, COLOR_RED);
+    _drawTextUi(*_tft, UI_FONT_MD, SCRW / 2, 92,
+                STR_DISP_RESET_TITLE, COLOR_RED, MC_DATUM);
+    _drawTextUi(*_tft, UI_FONT_SM, SCRW / 2, 184,
+                STR_DISP_RESET_RELEASE_HINT, COLOR_TEXT, MC_DATUM);
+  }
+  if (secLeft != _lastResetCountdownSec) {
+    _lastResetCountdownSec = secLeft;
+    _tft->fillRect(18, 118, SCRW - 36, 42, COLOR_CARD);
+    char buf[48];
+    snprintf(buf, sizeof(buf), STR_DISP_RESET_COUNTDOWN_FMT, secLeft);
+    _drawTextUi(*_tft, UI_FONT_MD, SCRW / 2, 138, buf, COLOR_YELLOW, MC_DATUM);
+  }
+}
+
+inline void displayResetCancel() {
+  if (!_resetOverlayActive) return;
+  _resetOverlayActive = false;
+  _lastResetCountdownSec = -1;
+  _drawTimer = 0;
+  if (_inited && displayDetected && displayActive && _tft) {
+    _tft->fillScreen(COLOR_BG);
+  }
+}
+
+inline void displayResettingNotice() {
+  if (!_inited || !displayDetected || !displayActive || !_tft) return;
+  _resetOverlayActive = true;
+  _lastResetCountdownSec = -1;
+  _tft->fillScreen(COLOR_BG);
+  _tft->fillRoundRect(10, 76, SCRW - 20, 120, 8, COLOR_CARD);
+  _tft->drawRoundRect(10, 76, SCRW - 20, 120, 8, COLOR_RED);
+  _drawTextUi(*_tft, UI_FONT_MD, SCRW / 2, 136,
+              STR_DISP_RESETTING, COLOR_YELLOW, MC_DATUM);
 }
 
 #endif // NO_DISPLAY

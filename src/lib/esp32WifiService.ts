@@ -1,5 +1,7 @@
 import { bleManager } from './bleManager';
 import { langManager } from './i18n';
+import { LS_KEYS, onStorageCategoryReset, safeGetItem, safeSetItem } from './storageManager';
+import { otaAttemptHistory } from './otaAttemptHistory';
 
 export interface MeshNodeInfo {
   id: number;
@@ -204,6 +206,8 @@ export interface UnifiedOtaStatus {
   version?: string;
   expectedVersion?: string;
   ts: number;
+  hasValidTs?: boolean;
+  startedInSession?: boolean;
   updatedAt: number;
   rebootStartedAt?: number;
   source: 'mqtt' | 'wifi' | 'optimistic';
@@ -340,25 +344,34 @@ class Esp32WifiService {
   public isScanning = false;
   private listeners: Set<() => void> = new Set();
   private pollCycleCounter: number = 0;
+  private sessionOtaTargets: Set<string> = new Set();
 
   constructor() {
-    const savedConnType = localStorage.getItem('esp32_conn_type') as 'ip' | 'mqtt' | null;
+    const savedConnType = safeGetItem(LS_KEYS.ESP32_CONN_TYPE) as 'ip' | 'mqtt' | null;
     if (savedConnType === 'ip' || savedConnType === 'mqtt') {
       this.status.connectionType = savedConnType;
     }
 
-    const savedIp = localStorage.getItem('esp32_last_ip');
+    const savedIp = safeGetItem(LS_KEYS.ESP32_LAST_IP);
     if (savedIp) {
       this.status.activeIp = savedIp;
     }
 
-    const savedNode = localStorage.getItem('esp32_selected_node');
+    const savedNode = safeGetItem(LS_KEYS.ESP32_SELECTED_NODE);
     if (savedNode) {
       const parsed = parseInt(savedNode, 10);
       if (parsed >= 1 && parsed <= 10) {
         this.selectedNodeId = parsed;
       }
     }
+
+    onStorageCategoryReset('settings', () => {
+      this.status.connectionType = 'ip';
+      this.status.activeIp = null;
+      this.selectedNodeId = 1;
+      this.dismissedWifiOtaSig = '';
+      this.notify();
+    });
 
     langManager.subscribe(() => {
       const uk = langManager.lang === 'uk';
@@ -541,7 +554,7 @@ class Esp32WifiService {
   public selectNode(nodeId: number) {
     if (nodeId < 1 || nodeId > 10) return;
     this.selectedNodeId = nodeId;
-    localStorage.setItem('esp32_selected_node', String(nodeId));
+    safeSetItem(LS_KEYS.ESP32_SELECTED_NODE, String(nodeId));
 
     if (this.isDemoMode) {
       const node = this.nodesList[nodeId - 1];
@@ -641,8 +654,8 @@ class Esp32WifiService {
     };
     this.notify();
 
-    localStorage.setItem('esp32_conn_type', 'ip');
-    localStorage.setItem('esp32_last_ip', ip);
+    safeSetItem(LS_KEYS.ESP32_CONN_TYPE, 'ip');
+    safeSetItem(LS_KEYS.ESP32_LAST_IP, ip);
 
     const success = await this.fetchActiveNodeTelemetry();
 
@@ -997,6 +1010,10 @@ class Esp32WifiService {
     }
   }
 
+  private otaTargetKey(target: 'hub' | 'node', nodeId: number): string {
+    return target === 'hub' ? 'hub:1' : `node:${nodeId}`;
+  }
+
   public startOptimisticWifiOta(
     target: 'hub' | 'node',
     nodeId: number,
@@ -1004,6 +1021,8 @@ class Esp32WifiService {
     nodeName?: string
   ) {
     this.dismissedWifiOtaSig = '';
+    otaAttemptHistory.clearDismissedBanner();
+    this.sessionOtaTargets.add(this.otaTargetKey(target, nodeId));
     this.wifiOtaStatus = {
       target,
       nodeId,
@@ -1015,6 +1034,8 @@ class Esp32WifiService {
       version: expectedVersion,
       expectedVersion,
       ts: Math.floor(Date.now() / 1000),
+      hasValidTs: true,
+      startedInSession: true,
       updatedAt: Date.now(),
       source: 'optimistic',
     };
@@ -1025,7 +1046,9 @@ class Esp32WifiService {
   public dismissWifiOta() {
     if (this.wifiOtaStatus) {
       const s = this.wifiOtaStatus;
-      this.dismissedWifiOtaSig = `${s.target}:${s.nodeId}:${s.phase}:${s.error || ''}:${s.version || ''}`;
+      const sig = `${s.target}:${s.nodeId}:${s.phase}:${s.error || ''}:${s.version || ''}`;
+      this.dismissedWifiOtaSig = sig;
+      otaAttemptHistory.setDismissedBanner(sig, s.ts || 0);
     }
     this.wifiOtaStatus = null;
     this.stopOtaPolling();
@@ -1060,34 +1083,63 @@ class Esp32WifiService {
       const d = await res.json().catch(() => null);
       if (!d || typeof d !== 'object') return this.wifiOtaStatus;
 
-      if (typeof d.state === 'string') this.hubOtaState = d.state;
-      if (typeof d.message === 'string') this.hubOtaMessage = d.message;
-      if (typeof d.percent === 'number') this.hubOtaPercent = d.percent;
       if (typeof d.fwVersion === 'string') this.hubVersion = d.fwVersion;
       if (typeof d.allowOta === 'boolean') this.hubAllowOta = d.allowOta;
 
       const target: 'hub' | 'node' = d.target === 'node' ? 'node' : 'hub';
       const nodeId = Number(d.nodeId || (target === 'hub' ? 1 : 0));
+      const tKey = this.otaTargetKey(target, nodeId);
       let phase = normalizeUnifiedOtaPhase(d.phase, d.state);
       const errStr = typeof d.error === 'string' && d.error.trim() ? d.error.trim() : undefined;
       if (errStr) phase = 'error';
 
       const prev = this.wifiOtaStatus;
       const now = Date.now();
+      const nowSec = Math.floor(now / 1000);
+      const rawTs = typeof d.ts === 'number' && d.ts > 1700000000 ? d.ts : 0;
+      const hasValidTs = rawTs > 0;
+      const verStr = typeof d.version === 'string' && d.version ? d.version : prev?.version;
+
+      if (phase === 'done' || phase === 'error') {
+        if (hasValidTs || this.sessionOtaTargets.has(tKey)) {
+          otaAttemptHistory.recordAttempt({
+            target,
+            nodeId,
+            status: phase === 'done' ? 'success' : 'error',
+            error: errStr,
+            version: verStr,
+            timestampMs: hasValidTs ? rawTs * 1000 : now,
+          });
+        }
+      }
 
       // If hub rebooted and came back with 'idle' on /api/ota/status, confirm completion if version matches
       if (phase === 'idle' && prev?.phase === 'rebooting') {
         const currentVer = String(d.fwVersion || '');
         if (!prev.expectedVersion || !currentVer || currentVer === prev.expectedVersion) {
+          const finalVer = currentVer || prev.version;
           this.wifiOtaStatus = {
             ...prev,
             phase: 'done',
             progress: 100,
             bytesDone: prev.bytesTotal || prev.bytesDone,
-            version: currentVer || prev.version,
+            version: finalVer,
+            ts: hasValidTs ? rawTs : nowSec,
+            hasValidTs: true,
+            startedInSession: true,
             updatedAt: now,
             source: 'wifi',
           };
+          otaAttemptHistory.recordAttempt({
+            target: prev.target,
+            nodeId: prev.nodeId,
+            status: 'success',
+            version: finalVer,
+            timestampMs: hasValidTs ? rawTs * 1000 : now,
+          });
+          this.hubOtaState = 'idle';
+          this.hubOtaMessage = '';
+          this.hubOtaPercent = 100;
           this.stopOtaPolling();
           this.notify();
           return this.wifiOtaStatus;
@@ -1095,13 +1147,43 @@ class Esp32WifiService {
       }
 
       if (phase === 'idle') {
-        // Do not wipe recent optimistic state or completed/errored banner immediately
+        this.hubOtaState = 'idle';
+        this.hubOtaMessage = '';
+        this.hubOtaPercent = 0;
         if (prev && prev.source === 'optimistic' && now - prev.updatedAt < 10000) {
           return prev;
         }
         this.stopOtaPolling();
         return this.wifiOtaStatus;
       }
+
+      const isActive = isUnifiedOtaActivePhase(phase);
+      const isFinished = phase === 'done' || phase === 'error';
+
+      if (isActive) {
+        if (hasValidTs && nowSec - rawTs > 180) {
+          this.hubOtaState = 'idle';
+          this.hubOtaMessage = '';
+          this.stopOtaPolling();
+          return this.wifiOtaStatus;
+        }
+        this.sessionOtaTargets.add(tKey);
+      }
+
+      if (isFinished) {
+        const inSession = this.sessionOtaTargets.has(tKey);
+        const within2Min = !hasValidTs || Math.max(0, nowSec - rawTs) <= 120;
+        if (!inSession || !within2Min) {
+          this.hubOtaState = 'idle';
+          this.hubOtaMessage = '';
+          this.stopOtaPolling();
+          return this.wifiOtaStatus;
+        }
+      }
+
+      if (typeof d.state === 'string') this.hubOtaState = d.state;
+      if (typeof d.message === 'string') this.hubOtaMessage = d.message;
+      if (typeof d.percent === 'number') this.hubOtaPercent = d.percent;
 
       const nextStatus: UnifiedOtaStatus = {
         target,
@@ -1113,9 +1195,11 @@ class Esp32WifiService {
         bytesTotal: Number(d.bytesTotal || 0),
         error: errStr,
         message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : undefined,
-        version: typeof d.version === 'string' && d.version ? d.version : prev?.version,
+        version: verStr,
         expectedVersion: prev?.target === target && prev?.nodeId === nodeId ? prev.expectedVersion : undefined,
-        ts: Number(d.ts || Math.floor(now / 1000)),
+        ts: hasValidTs ? rawTs : nowSec,
+        hasValidTs,
+        startedInSession: this.sessionOtaTargets.has(tKey),
         updatedAt: now,
         rebootStartedAt:
           phase === 'rebooting'
@@ -1127,13 +1211,16 @@ class Esp32WifiService {
       };
 
       const sig = `${nextStatus.target}:${nextStatus.nodeId}:${nextStatus.phase}:${nextStatus.error || ''}:${nextStatus.version || ''}`;
-      if ((phase === 'done' || phase === 'error') && sig === this.dismissedWifiOtaSig) {
+      if (
+        isFinished &&
+        (sig === this.dismissedWifiOtaSig || otaAttemptHistory.isBannerDismissed(sig, nextStatus.ts))
+      ) {
         this.stopOtaPolling();
         return this.wifiOtaStatus;
       }
 
       this.wifiOtaStatus = nextStatus;
-      if (isUnifiedOtaActivePhase(phase)) {
+      if (isActive) {
         this.syncOtaPolling();
       } else {
         this.stopOtaPolling();
@@ -1177,20 +1264,34 @@ class Esp32WifiService {
           if (data.onlineCount !== undefined) this.onlineCount = Number(data.onlineCount);
           if (data.breakerTotalA !== undefined) this.breakerTotalA = Number(data.breakerTotalA || 0);
           if (data.totalLoadState !== undefined) this.totalLoadState = Number(data.totalLoadState || 0);
-          if (typeof data.otaState === 'string') this.hubOtaState = data.otaState;
-          if (typeof data.otaMessage === 'string') this.hubOtaMessage = data.otaMessage;
-          if (typeof data.otaPercent === 'number') this.hubOtaPercent = data.otaPercent;
+          if (typeof data.otaState === 'string') {
+            const st = String(data.otaState);
+            if (st === 'idle' || st === 'downloading' || st === 'success' || this.sessionOtaTargets.has('hub:1')) {
+              this.hubOtaState = st;
+              if (typeof data.otaMessage === 'string') this.hubOtaMessage = data.otaMessage;
+              if (typeof data.otaPercent === 'number') this.hubOtaPercent = data.otaPercent;
+            }
+          }
           if (data.nodeOta && typeof data.nodeOta === 'object' && data.nodeOta.node && data.nodeOta.state) {
-            this.nodeOtaStatus = {
-              active: typeof data.nodeOta.active === 'boolean' ? data.nodeOta.active : undefined,
-              node: Number(data.nodeOta.node || 0),
-              state: String(data.nodeOta.state || 'idle'),
-              percent: Number(data.nodeOta.percent || 0),
-              version: typeof data.nodeOta.version === 'string' ? data.nodeOta.version : undefined,
-              error: typeof data.nodeOta.error === 'string' ? data.nodeOta.error : undefined,
-              elapsedSec: typeof data.nodeOta.elapsedSec === 'number' ? data.nodeOta.elapsedSec : undefined,
-              updatedAt: Date.now(),
-            };
+            const nextState = String(data.nodeOta.state || 'idle');
+            const nextNode = Number(data.nodeOta.node || 0);
+            const nextKey = this.otaTargetKey('node', nextNode);
+            const nextActive = isUnifiedOtaActivePhase(normalizeUnifiedOtaPhase(undefined, nextState));
+            if (nextActive) {
+              this.sessionOtaTargets.add(nextKey);
+            }
+            if (nextState === 'idle' || nextActive || this.sessionOtaTargets.has(nextKey)) {
+              this.nodeOtaStatus = {
+                active: typeof data.nodeOta.active === 'boolean' ? data.nodeOta.active : undefined,
+                node: nextNode,
+                state: nextState,
+                percent: Number(data.nodeOta.percent || 0),
+                version: typeof data.nodeOta.version === 'string' ? data.nodeOta.version : undefined,
+                error: typeof data.nodeOta.error === 'string' ? data.nodeOta.error : undefined,
+                elapsedSec: typeof data.nodeOta.elapsedSec === 'number' ? data.nodeOta.elapsedSec : undefined,
+                updatedAt: Date.now(),
+              };
+            }
           }
 
           if (Array.isArray(data.idConflicts)) {
@@ -1250,26 +1351,48 @@ class Esp32WifiService {
               if (s.target === 'hub') {
                 const ver = String(data.fwVersion || '');
                 if (!s.expectedVersion || ver === s.expectedVersion) {
+                  const finalVer = ver || s.version;
                   this.wifiOtaStatus = {
                     ...s,
                     phase: 'done',
                     progress: 100,
                     bytesDone: s.bytesTotal || s.bytesDone,
-                    version: ver || s.version,
+                    version: finalVer,
+                    ts: Math.floor(Date.now() / 1000),
+                    hasValidTs: true,
+                    startedInSession: true,
                     updatedAt: Date.now(),
                   };
+                  otaAttemptHistory.recordAttempt({
+                    target: 'hub',
+                    nodeId: 1,
+                    status: 'success',
+                    version: finalVer,
+                    timestampMs: Date.now(),
+                  });
                 }
               } else {
                 const nd = this.nodesList.find((x) => x.id === s.nodeId);
                 if (nd?.online && (!s.expectedVersion || nd.version === s.expectedVersion)) {
+                  const finalVer = nd.version || s.version;
                   this.wifiOtaStatus = {
                     ...s,
                     phase: 'done',
                     progress: 100,
                     bytesDone: s.bytesTotal || s.bytesDone,
-                    version: nd.version || s.version,
+                    version: finalVer,
+                    ts: Math.floor(Date.now() / 1000),
+                    hasValidTs: true,
+                    startedInSession: true,
                     updatedAt: Date.now(),
                   };
+                  otaAttemptHistory.recordAttempt({
+                    target: 'node',
+                    nodeId: s.nodeId,
+                    status: 'success',
+                    version: finalVer,
+                    timestampMs: Date.now(),
+                  });
                 }
               }
             }

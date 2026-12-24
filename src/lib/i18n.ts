@@ -1,5 +1,7 @@
 // Internationalization (i18n) Manager for JBD Smart BMS BLE Manager
 
+import { LS_KEYS, onStorageCategoryReset, safeGetItem, safeSetItem } from './storageManager';
+
 export type Language = 'uk' | 'en';
 
 type Listener = () => void;
@@ -9,13 +11,20 @@ class LanguageManager {
   private listeners: Set<Listener> = new Set();
 
   constructor() {
-    const saved = localStorage.getItem('jbd_app_lang') as Language | null;
+    const saved = safeGetItem(LS_KEYS.APP_LANG) as Language | null;
     if (saved === 'uk' || saved === 'en') {
       this.currentLang = saved;
     }
     if (typeof document !== 'undefined') {
       document.documentElement.lang = this.currentLang;
     }
+    onStorageCategoryReset('settings', () => {
+      this.currentLang = 'uk';
+      if (typeof document !== 'undefined') {
+        document.documentElement.lang = this.currentLang;
+      }
+      this.notify();
+    });
   }
 
   public get lang(): Language {
@@ -25,7 +34,7 @@ class LanguageManager {
   public setLanguage(lang: Language) {
     if (this.currentLang === lang) return;
     this.currentLang = lang;
-    localStorage.setItem('jbd_app_lang', lang);
+    safeSetItem(LS_KEYS.APP_LANG, lang);
     if (typeof document !== 'undefined') {
       document.documentElement.lang = lang;
     }
@@ -261,6 +270,13 @@ export const translations = {
       baudFast: '921600 (Швидко)',
       baudStable: '460800 (Стабільно)',
       eraseAllLabel: 'Стерти всю флеш-пам’ять',
+      eraseOnlyBtn: 'Стерти плату повністю (лише стерти)',
+      eraseOnlyWarning: 'Буде стерто все, включно з прошивкою: плата перестане запускатись, доки ви її не прошиєте знову.',
+      eraseOnlyConfirmBtn: 'Так, стерти всю флеш-пам’ять',
+      eraseOnlyCancelBtn: 'Скасувати',
+      eraseOnlyDoneMsg: 'Готово. Тепер прошийте плату в розділі вище.',
+      troubleshootTitle: 'Якщо плата дивно поводить себе',
+      troubleshootHint: 'Якщо плата дивно поводить себе — спочатку спробуйте «Скинути плату до стану нової» (у веб-інтерфейсі плати або утримуючи BOOT 10 с), якщо не допомогло — «Стерти плату повністю і прошити».',
       logLabel: 'Журнал прошивки (esptool)',
       clearLog: 'Очистити',
       emptyLog: 'Журнал esptool з’явиться під час прошивки...',
@@ -1047,6 +1063,13 @@ export const translations = {
       baudFast: '921600 (Fast)',
       baudStable: '460800 (Stable)',
       eraseAllLabel: 'Erase entire Flash',
+      eraseOnlyBtn: 'Erase board completely (erase only)',
+      eraseOnlyWarning: 'Everything including firmware will be erased: the board will stop booting until you flash it again.',
+      eraseOnlyConfirmBtn: 'Yes, erase entire flash',
+      eraseOnlyCancelBtn: 'Cancel',
+      eraseOnlyDoneMsg: 'Done. Now flash the firmware in the section above.',
+      troubleshootTitle: 'Board behaves strangely?',
+      troubleshootHint: 'If the board behaves strangely — first try "Reset board to new state" (in the board web UI or by holding BOOT for 10 s); if that does not help — "Erase board completely and flash".',
       logLabel: 'esptool log',
       clearLog: 'Clear',
       emptyLog: 'esptool output will appear here during flashing...',

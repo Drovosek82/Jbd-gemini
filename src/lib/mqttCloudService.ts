@@ -12,6 +12,14 @@ import {
 } from './esp32WifiService';
 import { bleManager } from './bleManager';
 import { langManager } from './i18n';
+import {
+  LS_KEYS,
+  onStorageCategoryReset,
+  safeGetItem,
+  safeRemoveItem,
+  safeSetItem,
+} from './storageManager';
+import { otaAttemptHistory } from './otaAttemptHistory';
 
 export type { UnifiedOtaPhase, UnifiedOtaStatus };
 export { isUnifiedOtaActivePhase, normalizeUnifiedOtaPhase };
@@ -55,11 +63,38 @@ export interface MqttNodeOtaStatus {
   updatedAt: number;
 }
 
-const LS_HOST = 'jbd_mqtt_host';
-const LS_PORT = 'jbd_mqtt_ws_port';
-const LS_USER = 'jbd_mqtt_user';
-const LS_PASS = 'jbd_mqtt_pass';
-const LS_PREFIX = 'jbd_mqtt_prefix';
+const LS_HOST = LS_KEYS.CLOUD_HOST;
+const LS_PORT = LS_KEYS.CLOUD_PORT;
+const LS_USER = LS_KEYS.CLOUD_USER;
+const LS_PASS = LS_KEYS.CLOUD_PASS;
+const LS_PREFIX = LS_KEYS.CLOUD_PREFIX;
+const LS_AUTOCONNECT = LS_KEYS.CLOUD_AUTOCONNECT;
+
+const RECONNECT_DELAYS_SEC = [1, 2, 5, 10, 30] as const;
+
+export type MqttStatusKind =
+  | 'connected'
+  | 'connecting'
+  | 'retrying'
+  | 'manual_off'
+  | 'auth_error'
+  | 'incomplete'
+  | 'idle';
+
+export interface MqttStatusSummary {
+  kind: MqttStatusKind;
+  label: string;
+}
+
+function isMqttAuthError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; returnCode?: unknown; message?: unknown };
+  const code = Number(e.code ?? e.returnCode);
+  // MQTT v3.1.1 CONNACK rc 4 (bad user/pass) & rc 5 (not authorized); MQTT v5 134/135
+  if (code === 4 || code === 5 || code === 134 || code === 135) return true;
+  const msg = typeof e.message === 'string' ? e.message : '';
+  return /not authorized|bad user|username or password|unauthorized|connection refused:\s*(bad username|not authorized)|\brc[:=\s]*(4|5)\b|reason\s*code[:=\s]*(134|135)\b/i.test(msg);
+}
 
 export function sanitizeMqttHost(raw: string): string {
   let s = raw.trim();
@@ -266,6 +301,13 @@ class MqttCloudService {
   public pendingHashPrefill: MqttHashPrefill | null = null;
   public hashPrefillNoticeActive: boolean = false;
 
+  // Auto-connect & persistent retry state
+  public autoConnectEnabled: boolean = false;
+  public manuallyDisconnected: boolean = false;
+  public authFailed: boolean = false;
+  public reconnectAttempt: number = 0;
+  public nextRetryInSec: number = 0;
+
   // Separate Control account state (ONLY in page memory — NEVER persisted to localStorage!)
   public ctrlState: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
   public ctrlError: string | null = null;
@@ -277,23 +319,70 @@ class MqttCloudService {
   private lastStateRaw: string = '';
   private pendingWaiters: Map<string, (res: MqttCommandResult) => void> = new Map();
   private listeners: Set<() => void> = new Set();
+  private sessionOtaTargets: Set<string> = new Set();
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private countdownTimer: ReturnType<typeof setInterval> | null = null;
+  private nextRetryAtMs: number = 0;
+  private backoffIdx: number = 0;
+  private isConnectAttemptInFlight: boolean = false;
+  private lastImmediateReconnectMs: number = 0;
+  private networkListenersAttached: boolean = false;
 
   constructor() {
     try {
-      const savedHost = localStorage.getItem(LS_HOST);
+      const savedHost = safeGetItem(LS_HOST);
       this.config.host = savedHost && savedHost.trim() ? savedHost.trim() : DEFAULT_MQTT_HOST;
-      const rawPort = localStorage.getItem(LS_PORT);
+      const rawPort = safeGetItem(LS_PORT);
       const p = rawPort ? Number(rawPort) : NaN;
       this.config.wsPort = Number.isFinite(p) && p >= 1 && p <= 65535 ? Math.floor(p) : DEFAULT_MQTT_WS_PORT;
-      const savedUser = localStorage.getItem(LS_USER);
+      const savedUser = safeGetItem(LS_USER);
       this.config.username = savedUser && savedUser.trim() ? savedUser.trim() : DEFAULT_MQTT_READONLY_USER;
-      this.config.password = localStorage.getItem(LS_PASS) || '';
-      const savedPrefix = localStorage.getItem(LS_PREFIX);
+      this.config.password = safeGetItem(LS_PASS) || '';
+      const savedPrefix = safeGetItem(LS_PREFIX);
       this.config.prefix = savedPrefix && savedPrefix.trim() ? savedPrefix.trim() : DEFAULT_MQTT_PREFIX;
     } catch {
       // ignore storage errors
     }
     this.applyHashPrefillFromUrl();
+
+    const savedAuto = safeGetItem(LS_AUTOCONNECT);
+    if (savedAuto === 'false') {
+      this.autoConnectEnabled = false;
+      this.manuallyDisconnected = this.isConfigComplete();
+    } else if (savedAuto === 'true') {
+      this.autoConnectEnabled = true;
+      this.manuallyDisconnected = false;
+    } else {
+      // Default ON when config is complete
+      this.autoConnectEnabled = this.isConfigComplete();
+      this.manuallyDisconnected = false;
+    }
+
+    onStorageCategoryReset('cloud', () => {
+      this.clearSavedConfig();
+    });
+    onStorageCategoryReset('settings', () => {
+      this.dismissedUnifiedOtaSig = '';
+      this.dismissedNodeOtaSig = '';
+      this.dismissedHubOtaSig = '';
+      this.notify();
+    });
+
+    this.attachNetworkListeners();
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        if (
+          this.autoConnectEnabled &&
+          !this.manuallyDisconnected &&
+          !this.authFailed &&
+          this.isConfigComplete() &&
+          this.connectionState === 'disconnected' &&
+          !this.client
+        ) {
+          this.connect(undefined, { isRetry: false, enableAutoConnect: false });
+        }
+      }, 0);
+    }
   }
 
   private applyHashPrefillFromUrl() {
@@ -350,13 +439,9 @@ class MqttCloudService {
       // Explicitly NEVER import username or password from URL hash
       if (!appliedAny) return;
 
-      try {
-        localStorage.setItem(LS_HOST, this.config.host);
-        localStorage.setItem(LS_PORT, String(this.config.wsPort));
-        localStorage.setItem(LS_PREFIX, this.config.prefix);
-      } catch {
-        // ignore storage errors
-      }
+      safeSetItem(LS_HOST, this.config.host);
+      safeSetItem(LS_PORT, String(this.config.wsPort));
+      safeSetItem(LS_PREFIX, this.config.prefix);
       this.pendingHashPrefill = prefill;
       this.hashPrefillNoticeActive = true;
     } catch {
@@ -385,6 +470,10 @@ class MqttCloudService {
     this.listeners.forEach((fn) => fn());
   }
 
+  private otaTargetKey(target: 'hub' | 'node', nodeId: number): string {
+    return target === 'hub' ? 'hub:1' : `node:${nodeId}`;
+  }
+
   public startOptimisticOta(
     target: 'hub' | 'node',
     nodeId: number,
@@ -394,6 +483,8 @@ class MqttCloudService {
     this.dismissedUnifiedOtaSig = '';
     this.dismissedHubOtaSig = '';
     this.dismissedNodeOtaSig = '';
+    otaAttemptHistory.clearDismissedBanner();
+    this.sessionOtaTargets.add(this.otaTargetKey(target, nodeId));
     const now = Date.now();
     const resolvedName =
       nodeName ||
@@ -413,6 +504,8 @@ class MqttCloudService {
       version: expectedVersion,
       expectedVersion,
       ts: Math.floor(now / 1000),
+      hasValidTs: true,
+      startedInSession: true,
       updatedAt: now,
       source: 'optimistic',
     };
@@ -441,7 +534,10 @@ class MqttCloudService {
   ) {
     const now = Date.now();
     const prev = this.unifiedOtaStatus;
+    const ver = prev?.target === target && prev?.nodeId === nodeId ? prev.version : undefined;
     this.dismissedUnifiedOtaSig = '';
+    otaAttemptHistory.clearDismissedBanner();
+    this.sessionOtaTargets.add(this.otaTargetKey(target, nodeId));
     this.unifiedOtaStatus = {
       target,
       nodeId,
@@ -451,12 +547,22 @@ class MqttCloudService {
       bytesDone: prev?.target === target && prev?.nodeId === nodeId ? prev.bytesDone : 0,
       bytesTotal: prev?.target === target && prev?.nodeId === nodeId ? prev.bytesTotal : 0,
       error: errorCode,
-      version: prev?.target === target && prev?.nodeId === nodeId ? prev.version : undefined,
+      version: ver,
       expectedVersion: prev?.target === target && prev?.nodeId === nodeId ? prev.expectedVersion : undefined,
       ts: Math.floor(now / 1000),
+      hasValidTs: true,
+      startedInSession: true,
       updatedAt: now,
       source: 'mqtt',
     };
+    otaAttemptHistory.recordAttempt({
+      target,
+      nodeId,
+      status: 'error',
+      error: errorCode,
+      version: ver,
+      timestampMs: now,
+    });
     if (target === 'node') {
       this.nodeOtaStatus = {
         active: false,
@@ -476,7 +582,9 @@ class MqttCloudService {
   public dismissUnifiedOta() {
     if (this.unifiedOtaStatus) {
       const s = this.unifiedOtaStatus;
-      this.dismissedUnifiedOtaSig = `${s.target}:${s.nodeId}:${s.phase}:${s.error || ''}:${s.version || ''}`;
+      const sig = `${s.target}:${s.nodeId}:${s.phase}:${s.error || ''}:${s.version || ''}`;
+      this.dismissedUnifiedOtaSig = sig;
+      otaAttemptHistory.setDismissedBanner(sig, s.ts || 0);
     }
     if (this.nodeOtaStatus) {
       const n = this.nodeOtaStatus;
@@ -497,32 +605,133 @@ class MqttCloudService {
     if (s.target === 'hub') {
       if (this.hubStatus === 'online' && this.fwVersion) {
         if (!s.expectedVersion || this.fwVersion === s.expectedVersion) {
+          const now = Date.now();
           this.unifiedOtaStatus = {
             ...s,
             phase: 'done',
             progress: 100,
             bytesDone: s.bytesTotal || s.bytesDone,
             version: this.fwVersion,
-            updatedAt: Date.now(),
+            ts: Math.floor(now / 1000),
+            hasValidTs: true,
+            startedInSession: true,
+            updatedAt: now,
             source: 'mqtt',
           };
+          otaAttemptHistory.recordAttempt({
+            target: 'hub',
+            nodeId: 1,
+            status: 'success',
+            version: this.fwVersion,
+            timestampMs: now,
+          });
           this.otaState = 'idle';
+          this.otaMessage = '';
           this.otaPercent = 100;
         }
       }
     } else {
       const nd = esp32WifiService.nodesList.find((n) => n.id === s.nodeId);
       if (nd?.online && (!s.expectedVersion || nd.version === s.expectedVersion)) {
+        const now = Date.now();
+        const finalVer = nd.version || s.version;
         this.unifiedOtaStatus = {
           ...s,
           phase: 'done',
           progress: 100,
           bytesDone: s.bytesTotal || s.bytesDone,
-          version: nd.version || s.version,
-          updatedAt: Date.now(),
+          version: finalVer,
+          ts: Math.floor(now / 1000),
+          hasValidTs: true,
+          startedInSession: true,
+          updatedAt: now,
           source: 'mqtt',
         };
+        otaAttemptHistory.recordAttempt({
+          target: 'node',
+          nodeId: s.nodeId,
+          status: 'success',
+          version: finalVer,
+          timestampMs: now,
+        });
       }
+    }
+  }
+
+  public isConfigComplete(cfg: Partial<MqttCloudConfig> = this.config): boolean {
+    const host = sanitizeMqttHost(String(cfg.host || ''));
+    const prefix = sanitizeMqttPrefix(String(cfg.prefix || ''));
+    const username = String(cfg.username || '').trim();
+    return Boolean(host && prefix && username);
+  }
+
+  public getStatusSummary(uk: boolean = langManager.lang === 'uk'): MqttStatusSummary {
+    if (!this.isConfigComplete()) {
+      return {
+        kind: 'incomplete',
+        label: uk
+          ? 'Вкажіть host, логін і префікс, щоб додаток підключався до хмари автоматично'
+          : 'Enter host, username, and prefix so the app connects to the cloud automatically',
+      };
+    }
+    if (this.authFailed) {
+      return {
+        kind: 'auth_error',
+        label: uk ? 'Невірний логін або пароль' : 'Invalid username or password',
+      };
+    }
+    if (this.manuallyDisconnected || !this.autoConnectEnabled) {
+      return {
+        kind: 'manual_off',
+        label: uk ? 'Хмара: вимкнено вручну' : 'Cloud: disabled manually',
+      };
+    }
+    if (this.connectionState === 'connected') {
+      return {
+        kind: 'connected',
+        label: uk ? 'Хмара: підключено' : 'Cloud: connected',
+      };
+    }
+    if (this.nextRetryInSec > 0 || this.reconnectTimer !== null) {
+      const sec = Math.max(1, this.nextRetryInSec);
+      return {
+        kind: 'retrying',
+        label: uk
+          ? `Хмара: офлайн, наступна спроба за ${sec} с`
+          : `Cloud: offline, next retry in ${sec} s`,
+      };
+    }
+    if (this.connectionState === 'connecting' || this.isConnectAttemptInFlight) {
+      const attempt = Math.max(1, this.reconnectAttempt || 1);
+      return {
+        kind: 'connecting',
+        label: uk
+          ? `Хмара: підключаюсь… (спроба ${attempt})`
+          : `Cloud: connecting… (attempt ${attempt})`,
+      };
+    }
+    return {
+      kind: 'idle',
+      label: uk ? 'Хмара: не підключено' : 'Cloud: disconnected',
+    };
+  }
+
+  public setAutoConnectEnabled(enabled: boolean) {
+    this.autoConnectEnabled = enabled;
+    safeSetItem(LS_AUTOCONNECT, enabled ? 'true' : 'false');
+    if (enabled) {
+      this.manuallyDisconnected = false;
+      this.authFailed = false;
+      this.backoffIdx = 0;
+      this.reconnectAttempt = 0;
+      this.clearReconnectTimers();
+      if (this.isConfigComplete() && this.connectionState !== 'connected' && !this.isConnectAttemptInFlight) {
+        this.connect(undefined, { isRetry: false, enableAutoConnect: false });
+      } else {
+        this.notify();
+      }
+    } else {
+      this.disconnectManual();
     }
   }
 
@@ -534,23 +743,89 @@ class MqttCloudService {
       prefix: next.prefix !== undefined ? sanitizeMqttPrefix(next.prefix) : this.config.prefix,
       wsPort: next.wsPort !== undefined ? next.wsPort : this.config.wsPort,
     };
-    try {
-      localStorage.setItem(LS_HOST, this.config.host);
-      if (this.config.wsPort >= 1 && this.config.wsPort <= 65535) {
-        localStorage.setItem(LS_PORT, String(this.config.wsPort));
-      } else {
-        localStorage.removeItem(LS_PORT);
-      }
-      localStorage.setItem(LS_USER, this.config.username);
-      localStorage.setItem(LS_PASS, this.config.password);
-      localStorage.setItem(LS_PREFIX, this.config.prefix);
-    } catch {
-      // ignore storage errors
+    safeSetItem(LS_HOST, this.config.host);
+    if (this.config.wsPort >= 1 && this.config.wsPort <= 65535) {
+      safeSetItem(LS_PORT, String(this.config.wsPort));
+    } else {
+      safeRemoveItem(LS_PORT);
     }
+    safeSetItem(LS_USER, this.config.username);
+    safeSetItem(LS_PASS, this.config.password);
+    safeSetItem(LS_PREFIX, this.config.prefix);
     this.notify();
   }
 
+  public updateConfigLive(next: Partial<MqttCloudConfig>) {
+    const prev = this.config;
+    const mergedHost = next.host !== undefined ? sanitizeMqttHost(next.host) : prev.host;
+    const mergedPrefix = next.prefix !== undefined ? sanitizeMqttPrefix(next.prefix) : prev.prefix;
+    const mergedPort = next.wsPort !== undefined ? next.wsPort : prev.wsPort;
+    const mergedUser = next.username !== undefined ? next.username.trim() : prev.username;
+    const mergedPass = next.password !== undefined ? next.password : prev.password;
+
+    const changed =
+      mergedHost !== prev.host ||
+      mergedPrefix !== prev.prefix ||
+      mergedPort !== prev.wsPort ||
+      mergedUser !== prev.username ||
+      mergedPass !== prev.password;
+
+    this.saveConfig({
+      host: mergedHost,
+      wsPort: mergedPort,
+      username: mergedUser,
+      password: mergedPass,
+      prefix: mergedPrefix,
+    });
+
+    if (!changed) return;
+
+    // Reset auth failure and backoff whenever user updates connection settings
+    this.authFailed = false;
+    this.backoffIdx = 0;
+    this.reconnectAttempt = 0;
+    this.clearReconnectTimers();
+
+    if (!this.isConfigComplete(this.config)) {
+      this.teardownClient();
+      this.connectionState = 'disconnected';
+      this.lastError = null;
+      this.notify();
+      return;
+    }
+
+    // If user hasn't explicitly chosen auto-connect yet, default to ON once config is complete
+    if (safeGetItem(LS_AUTOCONNECT) === null && !this.manuallyDisconnected) {
+      this.autoConnectEnabled = true;
+    }
+
+    if (this.manuallyDisconnected || !this.autoConnectEnabled) {
+      this.lastError = null;
+      this.notify();
+      return;
+    }
+
+    const hostErr = validateMqttHostInput(this.config.host);
+    const prefixErr = validateMqttPrefixInput(this.config.prefix);
+    const portErr = validateMqttWsPort(this.config.wsPort || DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT);
+    if (hostErr || prefixErr || portErr) {
+      this.teardownClient();
+      this.connectionState = 'error';
+      this.lastError = hostErr || prefixErr || portErr;
+      this.notify();
+      return;
+    }
+
+    this.connect(undefined, { isRetry: false, enableAutoConnect: false, forceReconnect: true });
+  }
+
   public clearSavedConfig() {
+    this.autoConnectEnabled = false;
+    this.manuallyDisconnected = false;
+    this.authFailed = false;
+    this.backoffIdx = 0;
+    this.reconnectAttempt = 0;
+    this.clearReconnectTimers();
     this.disconnect();
     this.config = {
       host: DEFAULT_MQTT_HOST,
@@ -559,15 +834,12 @@ class MqttCloudService {
       password: '',
       prefix: DEFAULT_MQTT_PREFIX,
     };
-    try {
-      localStorage.removeItem(LS_HOST);
-      localStorage.removeItem(LS_PORT);
-      localStorage.removeItem(LS_USER);
-      localStorage.removeItem(LS_PASS);
-      localStorage.removeItem(LS_PREFIX);
-    } catch {
-      // ignore storage errors
-    }
+    safeRemoveItem(LS_HOST);
+    safeRemoveItem(LS_PORT);
+    safeRemoveItem(LS_USER);
+    safeRemoveItem(LS_PASS);
+    safeRemoveItem(LS_PREFIX);
+    safeSetItem(LS_AUTOCONNECT, 'false');
     this.notify();
   }
 
@@ -584,21 +856,137 @@ class MqttCloudService {
     return buildMqttWssUrl(cfg.host, cfg.wsPort || DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT);
   }
 
-  public connect(overrideCfg?: MqttCloudConfig) {
+  private clearReconnectTimers() {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.countdownTimer !== null) {
+      clearInterval(this.countdownTimer);
+      this.countdownTimer = null;
+    }
+    this.nextRetryAtMs = 0;
+    this.nextRetryInSec = 0;
+  }
+
+  private scheduleReconnect() {
+    if (this.reconnectTimer !== null) return;
+    if (
+      !this.autoConnectEnabled ||
+      this.manuallyDisconnected ||
+      this.authFailed ||
+      !this.isConfigComplete()
+    ) {
+      return;
+    }
+    const delaySec = RECONNECT_DELAYS_SEC[Math.min(this.backoffIdx, RECONNECT_DELAYS_SEC.length - 1)];
+    if (this.backoffIdx < RECONNECT_DELAYS_SEC.length - 1) {
+      this.backoffIdx += 1;
+    }
+    this.nextRetryAtMs = Date.now() + delaySec * 1000;
+    this.nextRetryInSec = delaySec;
+    this.notify();
+
+    this.countdownTimer = setInterval(() => {
+      const rem = Math.max(0, Math.ceil((this.nextRetryAtMs - Date.now()) / 1000));
+      if (rem !== this.nextRetryInSec) {
+        this.nextRetryInSec = rem;
+        this.notify();
+      }
+      if (rem <= 0 && this.countdownTimer !== null) {
+        clearInterval(this.countdownTimer);
+        this.countdownTimer = null;
+      }
+    }, 1000);
+
+    this.reconnectTimer = setTimeout(() => {
+      this.clearReconnectTimers();
+      this.connect(undefined, { isRetry: true, enableAutoConnect: false });
+    }, delaySec * 1000);
+  }
+
+  private tryImmediateReconnect() {
+    if (
+      !this.autoConnectEnabled ||
+      this.manuallyDisconnected ||
+      this.authFailed ||
+      !this.isConfigComplete()
+    ) {
+      return;
+    }
+    if (this.connectionState === 'connected' || this.isConnectAttemptInFlight) {
+      return;
+    }
+    const now = Date.now();
+    if (now - this.lastImmediateReconnectMs < 300) return;
+    this.lastImmediateReconnectMs = now;
+
+    this.clearReconnectTimers();
+    this.connect(undefined, { isRetry: true, enableAutoConnect: false });
+  }
+
+  private attachNetworkListeners() {
+    if (this.networkListenersAttached || typeof window === 'undefined') return;
+    this.networkListenersAttached = true;
+    window.addEventListener('online', () => {
+      this.tryImmediateReconnect();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        this.tryImmediateReconnect();
+      }
+    });
+    window.addEventListener('pageshow', () => {
+      this.tryImmediateReconnect();
+    });
+    window.addEventListener('focus', () => {
+      this.tryImmediateReconnect();
+    });
+  }
+
+  private teardownClient() {
+    this.isConnectAttemptInFlight = false;
+    if (this.client) {
+      const old = this.client;
+      this.client = null;
+      try {
+        old.removeAllListeners();
+        old.end(true);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public connect(
+    overrideCfg?: MqttCloudConfig,
+    opts?: { isRetry?: boolean; enableAutoConnect?: boolean; forceReconnect?: boolean }
+  ) {
+    const isRetry = Boolean(opts?.isRetry);
+    const enableAutoConnect = opts?.enableAutoConnect !== false && !isRetry;
+    const forceReconnect = Boolean(opts?.forceReconnect);
+
+    if (isRetry && (!this.autoConnectEnabled || this.manuallyDisconnected || this.authFailed)) {
+      return;
+    }
+
     const rawCfg = overrideCfg || this.config;
     const uk = langManager.lang === 'uk';
-    const missing = getMissingMqttFieldsMessage(rawCfg, uk);
-    if (missing) {
-      this.disconnect();
-      this.connectionState = 'error';
-      this.lastError = missing.message;
+
+    // Incomplete config: do not connect and do not show error
+    if (!this.isConfigComplete(rawCfg)) {
+      this.clearReconnectTimers();
+      this.teardownClient();
+      this.connectionState = 'disconnected';
+      this.lastError = null;
       this.notify();
       return;
     }
 
     const hostErr = validateMqttHostInput(rawCfg.host, uk);
     if (hostErr) {
-      this.disconnect();
+      this.clearReconnectTimers();
+      this.teardownClient();
       this.connectionState = 'error';
       this.lastError = hostErr;
       this.notify();
@@ -607,9 +995,21 @@ class MqttCloudService {
 
     const prefixErr = validateMqttPrefixInput(rawCfg.prefix, uk);
     if (prefixErr) {
-      this.disconnect();
+      this.clearReconnectTimers();
+      this.teardownClient();
       this.connectionState = 'error';
       this.lastError = prefixErr;
+      this.notify();
+      return;
+    }
+
+    const targetPort = rawCfg.wsPort || DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT;
+    const wsPortErr = validateMqttWsPort(targetPort, uk);
+    if (wsPortErr) {
+      this.clearReconnectTimers();
+      this.teardownClient();
+      this.connectionState = 'error';
+      this.lastError = wsPortErr;
       this.notify();
       return;
     }
@@ -617,23 +1017,36 @@ class MqttCloudService {
     if (overrideCfg) {
       this.saveConfig(overrideCfg);
     }
-    this.disconnect();
+
+    if (enableAutoConnect) {
+      this.autoConnectEnabled = true;
+      this.manuallyDisconnected = false;
+      this.authFailed = false;
+      this.backoffIdx = 0;
+      this.reconnectAttempt = 0;
+      safeSetItem(LS_AUTOCONNECT, 'true');
+    } else if (!isRetry && forceReconnect) {
+      this.authFailed = false;
+      this.backoffIdx = 0;
+      this.reconnectAttempt = 0;
+    }
+
+    // Prevent opening duplicate simultaneous MQTT clients
+    if (this.client && !overrideCfg && !forceReconnect && (this.isConnectAttemptInFlight || this.client.connected)) {
+      return;
+    }
+
+    this.clearReconnectTimers();
+    this.teardownClient();
 
     const cfg = this.config;
     const prefix = sanitizeMqttPrefix(cfg.prefix);
     const host = sanitizeMqttHost(cfg.host);
 
-    const wsPortErr = validateMqttWsPort(cfg.wsPort || DEFAULT_MQTT_WS_PORT || SUGGESTED_MQTT_WS_PORT);
-    if (wsPortErr) {
-      this.connectionState = 'error';
-      this.lastError = wsPortErr;
-      this.notify();
-      return;
-    }
-
+    this.reconnectAttempt = isRetry ? this.reconnectAttempt + 1 : 1;
+    this.isConnectAttemptInFlight = true;
     this.connectionState = 'connecting';
     this.lastError = null;
-    this.hubStatus = 'unknown';
     this.notify();
 
     const url = this.buildUrl({ ...cfg, host, prefix });
@@ -642,18 +1055,24 @@ class MqttCloudService {
       password: cfg.password || undefined,
       clientId: `jbd-web-${Math.random().toString(16).slice(2, 10)}`,
       clean: true,
-      reconnectPeriod: 5000,
+      reconnectPeriod: 0, // Managed by our escalating backoff scheduler
       connectTimeout: 10000,
     });
     this.client = client;
 
     client.on('connect', () => {
       if (this.client !== client) return;
+      this.isConnectAttemptInFlight = false;
+      this.backoffIdx = 0;
+      this.reconnectAttempt = 0;
+      this.authFailed = false;
+      this.clearReconnectTimers();
       this.connectionState = 'connected';
       this.lastError = null;
       const filter = `${prefix}/#`;
       this.subscribedFilter = filter;
       client.subscribe(filter, { qos: 0 }, (err, granted) => {
+        if (this.client !== client) return;
         if (err) {
           this.lastError = err.message;
         } else if (Array.isArray(granted) && granted.some((g) => g.qos === 128)) {
@@ -678,28 +1097,59 @@ class MqttCloudService {
 
     client.on('error', (err) => {
       if (this.client !== client) return;
+      this.isConnectAttemptInFlight = false;
+      if (isMqttAuthError(err)) {
+        this.authFailed = true;
+        this.clearReconnectTimers();
+        this.teardownClient();
+        this.connectionState = 'error';
+        this.lastError =
+          langManager.lang === 'uk'
+            ? 'Невірний логін або пароль'
+            : 'Invalid username or password';
+        this.notify();
+        return;
+      }
       this.connectionState = 'error';
-      this.lastError = err.message || 'MQTT connection error';
-      this.notify();
+      this.lastError = err?.message || 'MQTT connection error';
+      this.teardownClient();
+      if (this.autoConnectEnabled && !this.manuallyDisconnected && !this.authFailed && this.isConfigComplete()) {
+        this.scheduleReconnect();
+      } else {
+        this.notify();
+      }
     });
 
     client.on('close', () => {
-      if (this.client === client && this.connectionState === 'connected') {
-        this.connectionState = 'disconnected';
+      if (this.client !== client) return;
+      this.client = null;
+      this.isConnectAttemptInFlight = false;
+      this.connectionState = 'disconnected';
+      if (this.hubStatus === 'online') {
+        this.hubStatus = 'unknown';
+      }
+      if (this.autoConnectEnabled && !this.manuallyDisconnected && !this.authFailed && this.isConfigComplete()) {
+        this.scheduleReconnect();
+      } else {
         this.notify();
       }
     });
   }
 
+  public disconnectManual() {
+    this.autoConnectEnabled = false;
+    this.manuallyDisconnected = true;
+    this.authFailed = false;
+    this.backoffIdx = 0;
+    this.reconnectAttempt = 0;
+    safeSetItem(LS_AUTOCONNECT, 'false');
+    this.clearReconnectTimers();
+    this.disconnect();
+  }
+
   public disconnect() {
-    if (this.client) {
-      try {
-        this.client.end(true);
-      } catch {
-        // ignore
-      }
-      this.client = null;
-    }
+    this.clearReconnectTimers();
+    this.teardownClient();
     this.connectionState = 'disconnected';
     this.hubStatus = 'unknown';
     this.lastUpdateMs = 0;
@@ -847,14 +1297,12 @@ class MqttCloudService {
     if (topic === `${prefix}/ota`) {
       try {
         const d = JSON.parse(text);
-        if (typeof d.state === 'string') this.otaState = d.state;
         if (typeof d.version === 'string') this.fwVersion = d.version;
-        if (typeof d.message === 'string') this.otaMessage = d.message;
-        if (typeof d.percent === 'number') this.otaPercent = d.percent;
         if (typeof d.allowOta === 'boolean') this.allowOta = d.allowOta;
 
         const target: 'hub' | 'node' = d.target === 'node' ? 'node' : 'hub';
         const nodeId = Number(d.nodeId || (target === 'hub' ? 1 : 0));
+        const tKey = this.otaTargetKey(target, nodeId);
         let phase = normalizeUnifiedOtaPhase(d.phase, d.state);
         const errStr = typeof d.error === 'string' && d.error.trim()
           ? d.error.trim()
@@ -865,75 +1313,126 @@ class MqttCloudService {
 
         const now = Date.now();
         const nowSec = Math.floor(now / 1000);
-        const msgTs = typeof d.ts === 'number' ? d.ts : nowSec;
+        const rawTs = typeof d.ts === 'number' && d.ts > 1700000000 ? d.ts : 0;
+        const hasValidTs = rawTs > 0;
         const prev = this.unifiedOtaStatus;
+        const sameTarget = prev && prev.target === target && prev.nodeId === nodeId;
+        const ver = typeof d.version === 'string' && d.version ? d.version : (sameTarget ? prev.version : undefined);
 
-        // Ignore stale retained 'done' from >10 min ago on connect
-        const isStaleRetainedDone =
-          isRetained &&
-          phase === 'done' &&
-          msgTs > 1700000000 &&
-          Math.abs(nowSec - msgTs) > 600;
+        // Retained messages without UTC ts on subscribe are stale: ignore error/status
+        if (isRetained && !hasValidTs) {
+          this.notify();
+          return;
+        }
+
+        const isActive = isUnifiedOtaActivePhase(phase);
+        const isFinished = phase === 'done' || phase === 'error';
+
+        // Record terminal attempt in per-device history when valid UTC ts or live session event
+        if (isFinished && (hasValidTs || !isRetained)) {
+          otaAttemptHistory.recordAttempt({
+            target,
+            nodeId,
+            status: phase === 'done' ? 'success' : 'error',
+            error: errStr,
+            version: ver,
+            timestampMs: hasValidTs ? rawTs * 1000 : now,
+          });
+        }
 
         if (phase === 'idle') {
+          this.otaState = 'idle';
+          this.otaMessage = '';
+          this.otaPercent = 0;
           // If Hub rebooted and reconnected publishing idle /ota, verify version completion
           if (prev?.target === 'hub' && prev.phase === 'rebooting') {
-            const ver = typeof d.version === 'string' ? d.version : this.fwVersion;
-            if (!prev.expectedVersion || (ver && ver === prev.expectedVersion)) {
+            const verNow = typeof d.version === 'string' ? d.version : this.fwVersion;
+            if (!prev.expectedVersion || (verNow && verNow === prev.expectedVersion)) {
+              const finalVer = verNow || prev.version;
               this.unifiedOtaStatus = {
                 ...prev,
                 phase: 'done',
                 progress: 100,
                 bytesDone: prev.bytesTotal || prev.bytesDone,
-                version: ver || prev.version,
+                version: finalVer,
+                ts: hasValidTs ? rawTs : nowSec,
+                hasValidTs,
+                startedInSession: true,
                 updatedAt: now,
                 source: 'mqtt',
               };
+              otaAttemptHistory.recordAttempt({
+                target: 'hub',
+                nodeId: 1,
+                status: 'success',
+                version: finalVer,
+                timestampMs: hasValidTs ? rawTs * 1000 : now,
+              });
             }
           }
-          // Never wipe fresh optimistic state or existing error/done card on idle packet
-        } else if (!isStaleRetainedDone) {
-          const sameTarget = prev && prev.target === target && prev.nodeId === nodeId;
-          const ver = typeof d.version === 'string' && d.version ? d.version : (sameTarget ? prev.version : undefined);
-          const sig = `${target}:${nodeId}:${phase}:${errStr || ''}:${ver || ''}`;
-          const isFinished = phase === 'done' || phase === 'error';
+          this.notify();
+          return;
+        }
 
-          if (!(isFinished && sig === this.dismissedUnifiedOtaSig)) {
-            const lookupNode = target === 'node' ? esp32WifiService.nodesList.find((x) => x.id === nodeId) : undefined;
-            const nodeName =
-              sameTarget && prev.nodeName
-                ? prev.nodeName
-                : target === 'hub'
-                ? langManager.lang === 'uk'
-                  ? 'Хаб (батарея №1)'
-                  : 'Hub (Battery #1)'
-                : lookupNode
-                ? getBatteryDisplayName(nodeId, lookupNode.name, lookupNode.bmsName, langManager.lang === 'uk')
-                : undefined;
-
-            this.unifiedOtaStatus = {
-              target,
-              nodeId,
-              nodeName,
-              phase,
-              progress: Math.max(0, Math.min(100, Number(d.progress ?? d.percent ?? 0))),
-              bytesDone: Number(d.bytesDone || 0),
-              bytesTotal: Number(d.bytesTotal || 0),
-              error: errStr,
-              message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : undefined,
-              version: ver,
-              expectedVersion: sameTarget ? prev.expectedVersion : undefined,
-              ts: msgTs,
-              updatedAt: now,
-              rebootStartedAt:
-                phase === 'rebooting'
-                  ? sameTarget && prev.phase === 'rebooting'
-                    ? prev.rebootStartedAt || now
-                    : now
-                  : undefined,
-              source: 'mqtt',
-            };
+        // Freshness gating: active phases fresh for 3 min; success/error fresh for 2 min after ts AND only if started/active in this session
+        if (isActive) {
+          if (hasValidTs && nowSec - rawTs > 180) {
+            this.notify();
+            return;
           }
+          this.sessionOtaTargets.add(tKey);
+        } else if (isFinished) {
+          const inSession = this.sessionOtaTargets.has(tKey);
+          const within2Min = !hasValidTs || Math.max(0, nowSec - rawTs) <= 120;
+          if (!inSession || !within2Min) {
+            this.notify();
+            return;
+          }
+        }
+
+        if (typeof d.state === 'string') this.otaState = d.state;
+        if (typeof d.message === 'string') this.otaMessage = d.message;
+        if (typeof d.percent === 'number') this.otaPercent = d.percent;
+
+        const sig = `${target}:${nodeId}:${phase}:${errStr || ''}:${ver || ''}`;
+        const msgTs = hasValidTs ? rawTs : nowSec;
+        if (!(isFinished && (sig === this.dismissedUnifiedOtaSig || otaAttemptHistory.isBannerDismissed(sig, msgTs)))) {
+          const lookupNode = target === 'node' ? esp32WifiService.nodesList.find((x) => x.id === nodeId) : undefined;
+          const nodeName =
+            sameTarget && prev.nodeName
+              ? prev.nodeName
+              : target === 'hub'
+              ? langManager.lang === 'uk'
+                ? 'Хаб (батарея №1)'
+                : 'Hub (Battery #1)'
+              : lookupNode
+              ? getBatteryDisplayName(nodeId, lookupNode.name, lookupNode.bmsName, langManager.lang === 'uk')
+              : undefined;
+
+          this.unifiedOtaStatus = {
+            target,
+            nodeId,
+            nodeName,
+            phase,
+            progress: Math.max(0, Math.min(100, Number(d.progress ?? d.percent ?? 0))),
+            bytesDone: Number(d.bytesDone || 0),
+            bytesTotal: Number(d.bytesTotal || 0),
+            error: errStr,
+            message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : undefined,
+            version: ver,
+            expectedVersion: sameTarget ? prev.expectedVersion : undefined,
+            ts: msgTs,
+            hasValidTs,
+            startedInSession: this.sessionOtaTargets.has(tKey),
+            updatedAt: now,
+            rebootStartedAt:
+              phase === 'rebooting'
+                ? sameTarget && prev.phase === 'rebooting'
+                  ? prev.rebootStartedAt || now
+                  : now
+                : undefined,
+            source: 'mqtt',
+          };
         }
       } catch {
         // ignore malformed json
@@ -948,25 +1447,80 @@ class MqttCloudService {
         const nodeNum = Number(d.node || 0);
         const rawState = String(d.state || 'idle');
         const nextErr = typeof d.error === 'string' && d.error.trim() ? d.error.trim() : undefined;
+        const verStr = typeof d.version === 'string' ? d.version : undefined;
+        const now = Date.now();
+        const nowSec = Math.floor(now / 1000);
+        const rawTs = typeof d.ts === 'number' && d.ts > 1700000000 ? d.ts : 0;
+        const hasValidTs = rawTs > 0;
+
+        // Retained messages without UTC ts are stale: ignore
+        if (isRetained && !hasValidTs) {
+          this.notify();
+          return;
+        }
+
+        let phase = normalizeUnifiedOtaPhase(d.phase, rawState);
+        if (nextErr) phase = 'error';
+        const isActive = isUnifiedOtaActivePhase(phase);
+        const isFinished = phase === 'done' || phase === 'error';
+        const tKey = this.otaTargetKey('node', nodeNum);
+
+        if (nodeNum > 0 && isFinished && (hasValidTs || !isRetained)) {
+          otaAttemptHistory.recordAttempt({
+            target: 'node',
+            nodeId: nodeNum,
+            status: phase === 'done' ? 'success' : 'error',
+            error: nextErr,
+            version: verStr,
+            timestampMs: hasValidTs ? rawTs * 1000 : now,
+          });
+        }
+
+        if (rawState === 'idle' || phase === 'idle') {
+          this.nodeOtaStatus = {
+            active: false,
+            node: nodeNum,
+            state: 'idle',
+            percent: 0,
+            version: verStr,
+            updatedAt: now,
+          };
+          this.notify();
+          return;
+        }
+
+        if (isActive) {
+          if (hasValidTs && nowSec - rawTs > 180) {
+            this.notify();
+            return;
+          }
+          if (nodeNum > 0) this.sessionOtaTargets.add(tKey);
+        } else if (isFinished) {
+          const inSession = this.sessionOtaTargets.has(tKey);
+          const within2Min = !hasValidTs || Math.max(0, nowSec - rawTs) <= 120;
+          if (!inSession || !within2Min) {
+            this.notify();
+            return;
+          }
+        }
+
         this.nodeOtaStatus = {
           active: typeof d.active === 'boolean' ? d.active : undefined,
           node: nodeNum,
           state: rawState,
           percent: Number(d.percent || 0),
-          version: typeof d.version === 'string' ? d.version : undefined,
+          version: verStr,
           error: nextErr,
           elapsedSec: typeof d.elapsedSec === 'number' ? d.elapsedSec : undefined,
-          updatedAt: Date.now(),
+          updatedAt: now,
         };
-        if (nodeNum > 0 && rawState !== 'idle') {
-          let phase = normalizeUnifiedOtaPhase(d.phase, rawState);
-          if (nextErr) phase = 'error';
+        if (nodeNum > 0) {
           const prev = this.unifiedOtaStatus;
           const sameTarget = prev && prev.target === 'node' && prev.nodeId === nodeNum;
-          const now = Date.now();
-          const sig = `node:${nodeNum}:${phase}:${nextErr || ''}:${this.nodeOtaStatus.version || ''}`;
-          const isFinished = phase === 'done' || phase === 'error';
-          if (!(isFinished && sig === this.dismissedUnifiedOtaSig)) {
+          const effVer = verStr || (sameTarget ? prev.version : undefined);
+          const sig = `node:${nodeNum}:${phase}:${nextErr || ''}:${effVer || ''}`;
+          const msgTs = hasValidTs ? rawTs : nowSec;
+          if (!(isFinished && (sig === this.dismissedUnifiedOtaSig || otaAttemptHistory.isBannerDismissed(sig, msgTs)))) {
             this.unifiedOtaStatus = {
               target: 'node',
               nodeId: nodeNum,
@@ -982,9 +1536,11 @@ class MqttCloudService {
                   : typeof this.otaMessage === 'string' && this.otaMessage.trim()
                   ? this.otaMessage.trim()
                   : undefined,
-              version: this.nodeOtaStatus.version || (sameTarget ? prev.version : undefined),
+              version: effVer,
               expectedVersion: sameTarget ? prev.expectedVersion : undefined,
-              ts: Math.floor(now / 1000),
+              ts: msgTs,
+              hasValidTs,
+              startedInSession: this.sessionOtaTargets.has(tKey),
               updatedAt: now,
               rebootStartedAt:
                 phase === 'rebooting'
@@ -1078,9 +1634,16 @@ class MqttCloudService {
         if (typeof d.allowMosfet === 'boolean') this.allowMosfet = d.allowMosfet;
         if (typeof d.allowOta === 'boolean') this.allowOta = d.allowOta;
         if (typeof d.allowEeprom === 'boolean') this.allowEeprom = d.allowEeprom;
-        if (typeof d.otaState === 'string') this.otaState = d.otaState;
-        if (typeof d.otaMessage === 'string') this.otaMessage = d.otaMessage;
-        if (typeof d.otaPercent === 'number') this.otaPercent = d.otaPercent;
+        if (typeof d.otaState === 'string') {
+          const st = String(d.otaState);
+          const hubActive = isUnifiedOtaActivePhase(normalizeUnifiedOtaPhase(undefined, st));
+          if (hubActive && isFreshLiveState) this.sessionOtaTargets.add('hub:1');
+          if (st === 'idle' || (isFreshLiveState && (hubActive || this.sessionOtaTargets.has('hub:1')))) {
+            this.otaState = st;
+            if (typeof d.otaMessage === 'string') this.otaMessage = d.otaMessage;
+            if (typeof d.otaPercent === 'number') this.otaPercent = d.otaPercent;
+          }
+        }
         if (d.nodeOta && typeof d.nodeOta === 'object' && d.nodeOta.node && d.nodeOta.state) {
           const nextState = String(d.nodeOta.state || 'idle');
           const nextNode = Number(d.nodeOta.node || 0);
@@ -1088,7 +1651,16 @@ class MqttCloudService {
           const nextErr = typeof d.nodeOta.error === 'string' ? d.nodeOta.error : undefined;
           const nextSig = `node:${nextNode}:${nextState}:${nextErr || ''}:${nextVer || ''}`;
           const isFinished = nextState === 'ok' || nextState === 'error';
-          if (!(isFinished && nextSig === this.dismissedNodeOtaSig)) {
+          const nextKey = this.otaTargetKey('node', nextNode);
+          const nextActive = isUnifiedOtaActivePhase(normalizeUnifiedOtaPhase(undefined, nextState));
+          if (nextActive && isFreshLiveState) this.sessionOtaTargets.add(nextKey);
+          const allowedInState =
+            nextState === 'idle' ||
+            (isFreshLiveState && (nextActive || this.sessionOtaTargets.has(nextKey)));
+          if (
+            allowedInState &&
+            !(isFinished && (nextSig === this.dismissedNodeOtaSig || otaAttemptHistory.isBannerDismissed(nextSig, pktTs || nowSec)))
+          ) {
             this.nodeOtaStatus = {
               active: typeof d.nodeOta.active === 'boolean' ? d.nodeOta.active : undefined,
               node: nextNode,

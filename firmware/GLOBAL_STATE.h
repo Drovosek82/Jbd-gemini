@@ -334,6 +334,7 @@ inline bool isEEPROMBusy = false;
 inline bool autoPolling = true;
 
 // Unified OTA Progress State (shared across MQTT, WebServer & Mesh)
+inline bool otaInProgress = false;
 inline String otaStatusTarget = "hub";       // "hub" | "node"
 inline uint8_t otaStatusNodeId = 0;          // 1 for hub, 2..10 for node
 inline String otaStatusPhase = "idle";       // "idle" | "manifest" | "downloading" | "flashing" | "ap_transfer" | "node_flashing" | "rebooting" | "done" | "error"
@@ -596,6 +597,7 @@ IPAddress getSTAIP();
 // config_backup.h
 bool saveBackupSettingsToNvs(bool markDirtyIfUnstable = true);
 void restoreSettingsFromBackupIfNeeded();
+void resetBoardToNew();
 #if !defined(FW_ROLE_REPEATER)
 bool saveBMSConfig(int slotIdx, const String& mac, const String& name, uint8_t virtualNodeId, uint8_t addrType = 0);
 bool saveBMSConfig(const String& mac);
@@ -610,6 +612,7 @@ bool saveMeshConfig(uint8_t id, const String& name, uint8_t channel);
 void initMesh();
 void handleMesh();
 void handleBootButtonAndPower();
+bool isAnyOtaActive();
 void startLocalWebAndAP();
 void stopLocalWebAndAP();
 void markWebActivity();
@@ -652,6 +655,9 @@ bool saveDisplayConfig(const DisplayConfig& cfg);
 bool validateDisplayPins(const DisplayConfig& cfg, String& outError);
 void markDisplayBootStable();
 bool hwDisplaySupported();
+void displayResetCountdown(int secLeft);
+void displayResetCancel();
+void displayResettingNotice();
 
 // web_server.h
 void initWebServer();
@@ -688,6 +694,7 @@ void handleApiOtaStatus();
 void handleApiDiag();
 void handleApiDiagEvents();
 void handleApiDiagLog();
+void handleApiBoardReset();
 #if !defined(FW_ROLE_REPEATER)
 bool validateEepromJson(const JsonDocument& doc, String& outError);
 void eepromRegsToJson(const uint16_t regs[MESH_EEPROM_REGS], const uint16_t errs[MESH_ERROR_CNTS], JsonDocument& doc);
