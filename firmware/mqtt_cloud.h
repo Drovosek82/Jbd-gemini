@@ -39,6 +39,9 @@ inline bool mqttOtaRequested = false;
 inline bool mqttNtpStarted = false;
 inline unsigned long mqttHubOtaErrorAtMs = 0;
 inline unsigned long hubNodeOtaErrorAtMs = 0;
+inline bool hubNodeOtaUsedSta = false;
+inline bool hubNodeOtaFallbackDone = false;
+inline unsigned long hubNodeOtaFallbackSendAtMs = 0;
 
 inline String defaultMqttPrefix() {
   return String(DEFAULT_MQTT_PREFIX);
@@ -836,6 +839,9 @@ inline void endHubNodeOta(bool success, const char* finalErr = "", const char* d
   hubNodeOtaConfirmed = false;
   hubNodeOtaReqAttempts = 0;
   hubNodeOtaLastReqTxMs = 0;
+  hubNodeOtaUsedSta = false;
+  hubNodeOtaFallbackDone = false;
+  hubNodeOtaFallbackSendAtMs = 0;
   hubNodeOtaActive = false;
   if (!success && finalErr && strlen(finalErr) > 0) {
     diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_ERR, "N%u OTA err:%s", (unsigned)hubNodeOtaTargetNode, finalErr);
@@ -914,6 +920,9 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   hubNodeOtaVersion = "";
   hubNodeOtaBytesSent = 0;
   hubNodeOtaStatusPending = false;
+  hubNodeOtaUsedSta = false;
+  hubNodeOtaFallbackDone = false;
+  hubNodeOtaFallbackSendAtMs = 0;
 
   mqttPublishNodeOtaStatus(targetNode, "downloading_hub", 0, "", "", "manifest", 0, 0, true);
   diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "Hub->N%u OTA start", (unsigned)targetNode);
@@ -1146,6 +1155,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   strncpy(req.expectedVersion, hubNodeOtaVersion.c_str(), sizeof(req.expectedVersion) - 1);
 
   if (useLanSta) {
+    hubNodeOtaUsedSta = true;
     hubTempApPassword = "";
     req.apSsid[0] = '\0';
     req.apPass[0] = '\0';
@@ -1157,6 +1167,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
                   hubStaIp.toString().c_str(), (unsigned)req.port, req.path,
                   (unsigned)targetNode, IPAddress(nodeSt.staIp).toString().c_str());
   } else {
+    hubNodeOtaUsedSta = false;
     hubTempApPassword = generateRandomApPass();
     if (!WiFi.softAP(getRoleAPName().c_str(), hubTempApPassword.c_str(), hubChannel, 0, 4)) {
       Serial.println("[Hub-Node-OTA] Failed to start temporary SoftAP");
@@ -1239,15 +1250,102 @@ inline void handleHubNodeOtaLoop() {
       return;
     } else if (st == OTA_NODE_ST_ERROR) {
       String err = (errMsg && strlen(errMsg) > 0) ? String(errMsg) : ("node_err_" + String(errCode));
+      if (err == "node_ap_connect_failed" && hubNodeOtaUsedSta && !hubNodeOtaFallbackDone) {
+        hubNodeOtaFallbackDone = true;
+        hubNodeOtaUsedSta = false;
+        hubNodeOtaConfirmed = false;
+        hubNodeOtaReqAttempts = 0;
+        hubNodeOtaLastReqTxMs = 0;
+        hubNodeOtaStatusPending = false;
+        hubNodeOtaBytesSent = 0;
+
+        hubTempApPassword = generateRandomApPass();
+        if (!WiFi.softAP(getRoleAPName().c_str(), hubTempApPassword.c_str(), hubChannel, 0, 4)) {
+          Serial.println("[Hub-Node-OTA] Fallback SoftAP start failed");
+          endHubNodeOta(false, "softap_start_failed");
+          return;
+        }
+        delay(400);
+
+        uint32_t oldOtaId = hubNodeOtaId;
+        uint32_t newOtaId = (uint32_t)random(100000, 999999);
+        while (newOtaId == oldOtaId) {
+          newOtaId = (uint32_t)random(100000, 999999);
+        }
+        hubNodeOtaId = newOtaId;
+
+        MeshOtaRequestPayload req;
+        memset(&req, 0, sizeof(req));
+        req.otaId = hubNodeOtaId;
+        strncpy(req.imageKey, hubNodeOtaLastReq.imageKey, sizeof(req.imageKey) - 1);
+        strncpy(req.apSsid, getRoleAPName().c_str(), sizeof(req.apSsid) - 1);
+        strncpy(req.apPass, hubTempApPassword.c_str(), sizeof(req.apPass) - 1);
+        req.channel = hubChannel;
+        req.hubIp = (uint32_t)WiFi.softAPIP();
+        req.port = 80;
+        strncpy(req.path, "/ota/node.bin", sizeof(req.path) - 1);
+        req.fileSize = hubNodeOtaLastReq.fileSize;
+        strncpy(req.md5, hubNodeOtaLastReq.md5, sizeof(req.md5) - 1);
+        strncpy(req.expectedVersion, hubNodeOtaLastReq.expectedVersion, sizeof(req.expectedVersion) - 1);
+        hubNodeOtaLastReq = req;
+
+        unsigned long fbNow = millis();
+        hubNodeOtaStartMs = fbNow;
+        hubNodeOtaLastProgressMs = fbNow;
+        hubNodeOtaFallbackSendAtMs = fbNow + 2500UL;
+
+        Serial.printf("[Hub-Node-OTA] Legacy node rejected empty STA SSID (node_ap_connect_failed); retrying via SoftAP '%s' ch=%d\n",
+                      getRoleAPName().c_str(), hubChannel);
+        mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "connecting", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
+        return;
+      }
       mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "error", pct, hubNodeOtaVersion.c_str(), err.c_str(), "error", sentNow, totBytes, true);
       endHubNodeOta(false, err.c_str());
       return;
     }
   }
 
+  // Non-blocking delay before first fallback OTA_REQUEST so a rebooting legacy Node can come up and catch MSG_HEARTBEAT
+  if (hubNodeOtaFallbackSendAtMs != 0) {
+    if ((long)(now - hubNodeOtaFallbackSendAtMs) < 0) {
+      return;
+    }
+    hubNodeOtaFallbackSendAtMs = 0;
+    hubNodeOtaStartMs = now;
+    hubNodeOtaLastProgressMs = now;
+
+    MeshHeartbeatPayload hb;
+    memset(&hb, 0, sizeof(hb));
+    hb.wifiChannel = hubChannel;
+    hb.hubTimestamp = (uint32_t)(now / 1000UL);
+    if (wifiConnected) {
+      hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
+    }
+    sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+    delay(40);
+
+    bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq);
+    hubNodeOtaReqAttempts = 1;
+    hubNodeOtaLastReqTxMs = now;
+    Serial.printf("[Hub-Node-OTA] Fallback OTA_REQUEST attempt %u/6 tx=%d (SoftAP ch=%u, node=%u)\n",
+                  (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0,
+                  (unsigned)hubNodeOtaLastReq.channel, (unsigned)hubNodeOtaTargetNode);
+  }
+
   // Retry broadcast OTA_REQUEST every 500 ms (up to 6 attempts) until Node confirms receipt
   if (!hubNodeOtaConfirmed && hubNodeOtaReqAttempts < 6 &&
       (now - hubNodeOtaLastReqTxMs >= 500UL)) {
+    if (hubNodeOtaFallbackDone && hubNodeOtaReqAttempts == 3) {
+      MeshHeartbeatPayload hb;
+      memset(&hb, 0, sizeof(hb));
+      hb.wifiChannel = hubChannel;
+      hb.hubTimestamp = (uint32_t)(now / 1000UL);
+      if (wifiConnected) {
+        hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
+      }
+      sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+      delay(40);
+    }
     bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq);
     hubNodeOtaReqAttempts++;
     hubNodeOtaLastReqTxMs = now;
