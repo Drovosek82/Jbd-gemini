@@ -256,6 +256,15 @@ inline bool isMacNonZero(const uint8_t mac[6]) {
   return false;
 }
 
+inline void _getLocalStaMac(uint8_t outMac[6]) {
+  if (!outMac) return;
+  memset(outMac, 0, 6);
+  if (esp_wifi_get_mac(WIFI_IF_STA, outMac) != ESP_OK) {
+    uint64_t ef = ESP.getEfuseMac();
+    for (int i = 0; i < 6; i++) outMac[i] = (uint8_t)((ef >> (i * 8)) & 0xFF);
+  }
+}
+
 inline void recordDiscoveredPeer(const uint8_t* srcMac, uint8_t peerNodeId, uint8_t roleGuess, uint8_t channel, uint8_t ttl, int8_t rssi = 0) {
   espnowHeardTotal++;
   unsigned long now = millis();
@@ -601,14 +610,6 @@ inline bool unbindHubNodeMac(uint8_t nodeId) {
 }
 
 inline HubDeviceEntry hubDevices[HUB_DEVICES_MAX];
-
-inline void _getLocalStaMac(uint8_t outMac[6]) {
-  memset(outMac, 0, 6);
-  if (esp_wifi_get_mac(WIFI_IF_STA, outMac) != ESP_OK) {
-    uint64_t ef = ESP.getEfuseMac();
-    for (int i = 0; i < 6; i++) outMac[i] = (uint8_t)((ef >> (i * 8)) & 0xFF);
-  }
-}
 
 inline bool isHubDeviceOnline(const unsigned long lastSeenMs) {
   if (lastSeenMs == 0) return false;
