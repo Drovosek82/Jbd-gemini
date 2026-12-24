@@ -114,6 +114,29 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   const isCtrlConn = mqttCloudService.ctrlState === 'connected';
   const allowMosfet = mqttCloudService.allowMosfet;
   const allowEeprom = mqttCloudService.allowEeprom;
+  const isLegacyMqtt = mqttCloudService.legacyOnlyDetected;
+
+  const formatCmdError = (err?: string) => {
+    if (!err) return '';
+    if (
+      err === 'legacy_mqtt_format' ||
+      err === 'no_hub_selected' ||
+      err === 'hub_version_unknown'
+    ) {
+      const block = mqttCloudService.getCommandTargetBlockError(uk);
+      if (block && block.code === err) return block.message;
+      if (err === 'legacy_mqtt_format') return mqttCloudService.getLegacyMqttMessage(uk);
+      if (err === 'no_hub_selected') {
+        return uk
+          ? 'Не обрано конкретний хаб. Дочекайтеся появи хаба у списку та виберіть його вгорі.'
+          : 'No specific Hub is selected. Wait for a Hub to appear and select it in the header.';
+      }
+      return uk
+        ? 'Версія прошивки обраного хаба ще не відома. Зачекайте оновлення статусу хаба перед відправкою команди.'
+        : 'The firmware version of the selected Hub is not known yet. Wait for the Hub status update before sending a command.';
+    }
+    return err;
+  };
 
   const knownNodes = esp32WifiService.nodesList.filter(isNodeKnown);
   const nodeInfo = knownNodes.find((n) => n.id === selectedNode) || knownNodes[0];
@@ -164,7 +187,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   };
 
   const handleMosfetToggle = (nextChg: boolean, nextDsg: boolean) => {
-    if (!allowMosfet || !nodeOnline) return;
+    if (isLegacyMqtt || !allowMosfet || !nodeOnline) return;
     if (!isCtrlConn) {
       mqttCloudService.runWithControlAuth(
         () => runMosfetCommand(nextChg, nextDsg),
@@ -210,7 +233,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   };
 
   const handleReadEeprom = () => {
-    if (!nodeOnline) return;
+    if (isLegacyMqtt || !nodeOnline) return;
     mqttCloudService.runWithControlAuth(
       () => runReadEeprom(),
       uk ? `Читання EEPROM (вузол ${selectedNode})` : `Read EEPROM (node ${selectedNode})`
@@ -263,6 +286,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   };
 
   const handlePrepareWrite = () => {
+    if (isLegacyMqtt) return;
     const err = validateChanges();
     if (err) {
       setValidationError(err);
@@ -288,7 +312,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   };
 
   const handleConfirmWrite = () => {
-    if (!allowEeprom || !nodeOnline || changes.length === 0) return;
+    if (isLegacyMqtt || !allowEeprom || !nodeOnline || changes.length === 0) return;
     mqttCloudService.runWithControlAuth(
       () => runWriteEeprom(),
       uk ? `Запис EEPROM (вузол ${selectedNode})` : `Write EEPROM (node ${selectedNode})`
@@ -505,7 +529,12 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           )}
         </div>
 
-        {!allowMosfet && (
+        {isLegacyMqtt ? (
+          <p className="text-xs text-amber-400 flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>{mqttCloudService.getLegacyMqttMessage(uk)}</span>
+          </p>
+        ) : !allowMosfet ? (
           <p className="text-xs text-amber-400 flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>
@@ -514,12 +543,12 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
                 : 'Remote charge/discharge switch control is disabled on the hub — buttons are disabled.'}
             </span>
           </p>
-        )}
+        ) : null}
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={!allowMosfet || !nodeOnline || mosBusy}
+            disabled={isLegacyMqtt || !allowMosfet || !nodeOnline || mosBusy}
             onClick={() => handleMosfetToggle(!curChgOn, curDsgOn)}
             className="px-3.5 py-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
           >
@@ -527,7 +556,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           </button>
           <button
             type="button"
-            disabled={!allowMosfet || !nodeOnline || mosBusy}
+            disabled={isLegacyMqtt || !allowMosfet || !nodeOnline || mosBusy}
             onClick={() => handleMosfetToggle(curChgOn, !curDsgOn)}
             className="px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
           >
@@ -539,12 +568,12 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             {mqttCloudService.getControlStatusLabel(uk)}
           </span>
         </div>
-        {allowMosfet && !nodeOnline && (
+        {!isLegacyMqtt && allowMosfet && !nodeOnline && (
           <p className="text-[11px] text-amber-400">
             {uk ? 'Причина: вузол офлайн або BMS не підключено.' : 'Reason: node is offline or BMS is disconnected.'}
           </p>
         )}
-        {allowMosfet && nodeOnline && !isCtrlConn && (
+        {!isLegacyMqtt && allowMosfet && nodeOnline && !isCtrlConn && (
           <p className="text-[11px] opacity-75">
             {uk
               ? 'Керування не підключено — натискання відкриє вікно входу і виконає команду автоматично.'
@@ -575,7 +604,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
                 ? (uk ? 'Ключі заряду/розряду перемкнено й підтверджено телеметрією.' : 'Switches updated and confirmed by telemetry.')
                 : mosResult.ok
                 ? (uk ? `Команду виконано, але стан ще не підтверджено (${mosResult.error || 'unconfirmed'}).` : `Command sent, state not yet confirmed (${mosResult.error || 'unconfirmed'}).`)
-                : (uk ? `Помилка: ${mosResult.error}` : `Error: ${mosResult.error}`)}
+                : (uk ? `Помилка: ${formatCmdError(mosResult.error)}` : `Error: ${formatCmdError(mosResult.error)}`)}
             </span>
           </div>
         )}
@@ -594,7 +623,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             </span>
             <button
               type="button"
-              disabled={!nodeOnline || eepromBusy}
+              disabled={isLegacyMqtt || !nodeOnline || eepromBusy}
               onClick={handleReadEeprom}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
             >
@@ -603,13 +632,19 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             </button>
           </div>
         </div>
-        {!nodeOnline && (
+        {isLegacyMqtt && (
+          <p className="text-xs text-amber-400 flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>{mqttCloudService.getLegacyMqttMessage(uk)}</span>
+          </p>
+        )}
+        {!isLegacyMqtt && !nodeOnline && (
           <p className="text-[11px] text-amber-400">
             {uk ? 'Причина: вузол офлайн або BMS не підключено.' : 'Reason: node is offline or BMS is disconnected.'}
           </p>
         )}
 
-        {!allowEeprom && (
+        {!isLegacyMqtt && !allowEeprom && (
           <p className="text-xs text-amber-400 flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>
@@ -657,7 +692,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
-                disabled={!allowEeprom || !nodeOnline || eepromBusy || changes.length === 0}
+                disabled={isLegacyMqtt || !allowEeprom || !nodeOnline || eepromBusy || changes.length === 0}
                 onClick={handlePrepareWrite}
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
               >
@@ -666,7 +701,9 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
                   : `Write changes (${changes.length})`}
               </button>
               <span className="text-[11px] opacity-65">
-                {!allowEeprom
+                {isLegacyMqtt
+                  ? mqttCloudService.getLegacyMqttMessage(uk)
+                  : !allowEeprom
                   ? (uk ? 'Причина: запис EEPROM вимкнено на платі.' : 'Reason: EEPROM write is disabled on board.')
                   : !nodeOnline
                   ? (uk ? 'Причина: вузол офлайн або BMS не підключено.' : 'Reason: node is offline or BMS disconnected.')
@@ -724,12 +761,12 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             {eepromResult.ok && eepromResult.verified ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
             <span>
               {eepromResult.cmd === 'eeprom_read'
-                ? (eepromResult.ok ? (uk ? 'EEPROM зчитано.' : 'EEPROM read successfully.') : (uk ? `Помилка читання: ${eepromResult.error}` : `Read failed: ${eepromResult.error}`))
+                ? (eepromResult.ok ? (uk ? 'EEPROM зчитано.' : 'EEPROM read successfully.') : (uk ? `Помилка читання: ${formatCmdError(eepromResult.error)}` : `Read failed: ${formatCmdError(eepromResult.error)}`))
                 : (eepromResult.ok && eepromResult.verified
                     ? (uk ? 'Записано й перевірено (зворотне зчитування збіглося).' : 'Written and verified (readback matched).')
                     : eepromResult.ok
-                    ? (uk ? `Записано, але перевірка не пройшла (${eepromResult.error}).` : `Written, but verification failed (${eepromResult.error}).`)
-                    : (uk ? `Помилка: ${eepromResult.error}` : `Error: ${eepromResult.error}`))}
+                    ? (uk ? `Записано, але перевірка не пройшла (${formatCmdError(eepromResult.error)}).` : `Written, but verification failed (${formatCmdError(eepromResult.error)}).`)
+                    : (uk ? `Помилка: ${formatCmdError(eepromResult.error)}` : `Error: ${formatCmdError(eepromResult.error)}`))}
             </span>
           </div>
         )}

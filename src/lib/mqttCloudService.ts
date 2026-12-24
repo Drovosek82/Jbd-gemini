@@ -346,6 +346,12 @@ class MqttCloudService {
   private userSelectedHubInSession: boolean = false;
   private hubCaches: Map<string, HubCachedData> = new Map();
 
+  // Legacy MQTT topic format detection (<prefix>/status, <prefix>/state)
+  public legacyTopicRxCount: number = 0;
+  public modernTopicRxCount: number = 0;
+  public legacyOnlyDetected: boolean = false;
+  private legacyDetectTimer: ReturnType<typeof setTimeout> | null = null;
+
   public pendingHashPrefill: MqttHashPrefill | null = null;
   public hashPrefillNoticeActive: boolean = false;
 
@@ -380,6 +386,7 @@ class MqttCloudService {
   private sessionOtaTargets: Set<string> = new Set();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
+  private optimisticOtaTimer: ReturnType<typeof setTimeout> | null = null;
   private nextRetryAtMs: number = 0;
   private backoffIdx: number = 0;
   private isConnectAttemptInFlight: boolean = false;
@@ -547,12 +554,21 @@ class MqttCloudService {
     return target === 'hub' ? 'hub:1' : `node:${nodeId}`;
   }
 
+  private clearOptimisticOtaTimer() {
+    if (this.optimisticOtaTimer !== null) {
+      clearTimeout(this.optimisticOtaTimer);
+      this.optimisticOtaTimer = null;
+    }
+  }
+
   public startOptimisticOta(
     target: 'hub' | 'node',
     nodeId: number,
     expectedVersion?: string,
-    nodeName?: string
+    nodeName?: string,
+    cmdId?: string
   ) {
+    this.clearOptimisticOtaTimer();
     this.dismissedUnifiedOtaSig = '';
     this.dismissedHubOtaSig = '';
     this.dismissedNodeOtaSig = '';
@@ -580,22 +596,31 @@ class MqttCloudService {
       hasValidTs: true,
       startedInSession: true,
       updatedAt: now,
+      cmdId,
       source: 'optimistic',
     };
-    if (target === 'node' && nodeId >= 2) {
-      this.nodeOtaStatus = {
-        active: true,
-        node: nodeId,
-        state: 'downloading_hub',
-        percent: 0,
-        version: expectedVersion,
-        updatedAt: now,
-      };
-    } else if (target === 'hub') {
-      this.otaState = 'downloading';
-      this.otaPercent = 0;
-      this.otaMessage = '';
-    }
+    this.optimisticOtaTimer = setTimeout(() => {
+      this.optimisticOtaTimer = null;
+      const cur = this.unifiedOtaStatus;
+      if (
+        cur &&
+        cur.source === 'optimistic' &&
+        isUnifiedOtaActivePhase(cur.phase) &&
+        cur.target === target &&
+        cur.nodeId === nodeId &&
+        cur.updatedAt === now
+      ) {
+        this.unifiedOtaStatus = {
+          ...cur,
+          phase: 'error',
+          progress: 0,
+          error: 'hub_no_response',
+          startedInSession: true,
+          updatedAt: Date.now(),
+        };
+        this.notify();
+      }
+    }, 15_000);
     this.notify();
   }
 
@@ -605,6 +630,7 @@ class MqttCloudService {
     errorCode: string,
     nodeName?: string
   ) {
+    this.clearOptimisticOtaTimer();
     const now = Date.now();
     const prev = this.unifiedOtaStatus;
     const ver = prev?.target === target && prev?.nodeId === nodeId ? prev.version : undefined;
@@ -653,6 +679,7 @@ class MqttCloudService {
   }
 
   public dismissUnifiedOta() {
+    this.clearOptimisticOtaTimer();
     if (this.unifiedOtaStatus) {
       const s = this.unifiedOtaStatus;
       const sig = `${s.target}:${s.nodeId}:${s.phase}:${s.error || ''}:${s.version || ''}`;
@@ -1024,6 +1051,7 @@ class MqttCloudService {
 
   private teardownClient() {
     this.isConnectAttemptInFlight = false;
+    this.clearLegacyDetectTimer();
     if (this.client) {
       const old = this.client;
       this.client = null;
@@ -1128,14 +1156,29 @@ class MqttCloudService {
     this.notify();
 
     const url = this.buildUrl({ ...cfg, host, prefix });
-    const client = mqtt.connect(url, {
-      username: cfg.username || undefined,
-      password: cfg.password || undefined,
-      clientId: `jbd-web-${Math.random().toString(16).slice(2, 10)}`,
-      clean: true,
-      reconnectPeriod: 0, // Managed by our escalating backoff scheduler
-      connectTimeout: 10000,
-    });
+    let client: MqttClient;
+    try {
+      client = mqtt.connect(url, {
+        username: cfg.username || undefined,
+        password: cfg.password || undefined,
+        clientId: `jbd-web-${Math.random().toString(16).slice(2, 10)}`,
+        clean: true,
+        reconnectPeriod: 0, // Managed by our escalating backoff scheduler
+        connectTimeout: 10000,
+      });
+    } catch (err: any) {
+      this.isConnectAttemptInFlight = false;
+      this.connectionState = 'error';
+      this.lastError = err?.message
+        ? `${err.message} (${url})`
+        : (uk ? `Помилка ініціалізації MQTT (${url})` : `MQTT init error (${url})`);
+      if (this.autoConnectEnabled && !this.manuallyDisconnected && !this.authFailed && this.isConfigComplete()) {
+        this.scheduleReconnect();
+      } else {
+        this.notify();
+      }
+      return;
+    }
     this.client = client;
 
     client.on('connect', () => {
@@ -1155,8 +1198,25 @@ class MqttCloudService {
         `${prefix}/hubs/+/ota`,
         `${prefix}/hubs/+/audit`,
         `${prefix}/hubs/+/result`,
+        `${prefix}/status`,
+        `${prefix}/state`,
       ];
-      this.subscribedFilter = `${prefix}/hubs/+/{presence,state,ota/status,ota/node,ota,audit,result}`;
+      this.subscribedFilter = `${prefix}/hubs/+/{presence,state,ota/status,ota/node,ota,audit,result} + ${prefix}/{status,state}`;
+      this.clearLegacyDetectTimer();
+      this.legacyTopicRxCount = 0;
+      this.modernTopicRxCount = 0;
+      this.legacyOnlyDetected = false;
+      this.legacyDetectTimer = setTimeout(() => {
+        this.legacyDetectTimer = null;
+        if (
+          this.connectionState === 'connected' &&
+          this.legacyTopicRxCount > 0 &&
+          this.modernTopicRxCount === 0
+        ) {
+          this.legacyOnlyDetected = true;
+          this.notify();
+        }
+      }, 30_000);
       client.subscribe(filters, { qos: 0 }, (err, granted) => {
         if (this.client !== client) return;
         if (err) {
@@ -1202,7 +1262,12 @@ class MqttCloudService {
         return;
       }
       this.connectionState = 'error';
-      this.lastError = err?.message || 'MQTT connection error';
+      const detail = err?.message?.trim();
+      this.lastError = detail
+        ? `${detail} (${url})`
+        : (langManager.lang === 'uk'
+            ? `Помилка з'єднання WSS (${url})`
+            : `WSS connection error (${url})`);
       this.teardownClient();
       if (this.autoConnectEnabled && !this.manuallyDisconnected && !this.authFailed && this.isConfigComplete()) {
         this.scheduleReconnect();
@@ -1213,9 +1278,17 @@ class MqttCloudService {
 
     client.on('close', () => {
       if (this.client !== client) return;
+      this.clearLegacyDetectTimer();
+      const wasConnecting = this.isConnectAttemptInFlight;
       this.client = null;
       this.isConnectAttemptInFlight = false;
       this.connectionState = 'disconnected';
+      if (wasConnecting && !this.lastError) {
+        this.lastError =
+          langManager.lang === 'uk'
+            ? `Не вдалося підключитися до ${url} (з'єднання закрито брокером або заблоковано мережею)`
+            : `Could not connect to ${url} (closed by broker or blocked by network)`;
+      }
       if (this.hubStatus === 'online') {
         this.hubStatus = 'unknown';
       }
@@ -1289,7 +1362,51 @@ class MqttCloudService {
     this.notify();
   }
 
+  private clearLegacyDetectTimer() {
+    if (this.legacyDetectTimer !== null) {
+      clearTimeout(this.legacyDetectTimer);
+      this.legacyDetectTimer = null;
+    }
+  }
+
+  public getLegacyMqttMessage(uk: boolean = langManager.lang === 'uk'): string {
+    return uk
+      ? 'Хаб працює на прошивці зі старим форматом MQTT (до 1.0.56). Віддалені команди для нього недоступні: оновіть хаб локально (Оновлення Wi-Fi → відкрити плату) або по USB.'
+      : 'The Hub is running firmware with the legacy MQTT topic format (before 1.0.56). Remote commands are unavailable for it: update the Hub locally (Wi-Fi Update → open board) or via USB.';
+  }
+
+  public getCommandTargetBlockError(
+    uk: boolean = langManager.lang === 'uk'
+  ): { code: string; message: string } | null {
+    if (this.legacyOnlyDetected) {
+      return { code: 'legacy_mqtt_format', message: this.getLegacyMqttMessage(uk) };
+    }
+    if (!this.selectedHubId) {
+      return {
+        code: 'no_hub_selected',
+        message: uk
+          ? 'Не обрано конкретний хаб. Дочекайтеся появи хаба у списку та виберіть його вгорі.'
+          : 'No specific Hub is selected. Wait for a Hub to appear and select it in the header.',
+      };
+    }
+    const fw = (this.fwVersion || this.hubs.get(this.selectedHubId)?.fw || '').trim();
+    if (!fw) {
+      return {
+        code: 'hub_version_unknown',
+        message: uk
+          ? 'Версія прошивки обраного хаба ще не відома. Зачекайте оновлення статусу хаба перед відправкою команди.'
+          : 'The firmware version of the selected Hub is not known yet. Wait for the Hub status update before sending a command.',
+      };
+    }
+    return null;
+  }
+
   private clearHubsRegistry() {
+    this.clearOptimisticOtaTimer();
+    this.clearLegacyDetectTimer();
+    this.legacyTopicRxCount = 0;
+    this.modernTopicRxCount = 0;
+    this.legacyOnlyDetected = false;
     this.hubs.clear();
     this.hubCaches.clear();
     this.userSelectedHubInSession = false;
@@ -1638,6 +1755,13 @@ class MqttCloudService {
     this.rxCount += 1;
     this.lastRxTopic = topic;
 
+    // Read-only detection of legacy MQTT topics (<prefix>/status, <prefix>/state)
+    if (topic === `${prefix}/status` || topic === `${prefix}/state`) {
+      this.legacyTopicRxCount += 1;
+      this.notify();
+      return;
+    }
+
     const hubsBase = `${prefix}/hubs/`;
     if (!topic.startsWith(hubsBase)) return;
     const rest = topic.slice(hubsBase.length);
@@ -1645,6 +1769,12 @@ class MqttCloudService {
     if (slashIdx <= 0) return;
     const hubId = rest.slice(0, slashIdx);
     const subTopic = rest.slice(slashIdx + 1);
+
+    this.modernTopicRxCount += 1;
+    if (this.legacyOnlyDetected) {
+      this.legacyOnlyDetected = false;
+      this.clearLegacyDetectTimer();
+    }
 
     const nowMs = Date.now();
     this.upsertHub(hubId, { lastSeenMs: nowMs });
@@ -1895,6 +2025,7 @@ class MqttCloudService {
             this.otaTrace = nextTrace;
           }
 
+          this.clearOptimisticOtaTimer();
           this.unifiedOtaStatus = {
             target,
             nodeId,
@@ -2040,6 +2171,7 @@ class MqttCloudService {
           const sig = `node:${nodeNum}:${phase}:${nextErr || ''}:${effVer || ''}`;
           const msgTs = hasValidTs ? rawTs : nowSec;
           if (!(isFinished && (sig === this.dismissedUnifiedOtaSig || otaAttemptHistory.isBannerDismissed(sig, msgTs)))) {
+            this.clearOptimisticOtaTimer();
             this.unifiedOtaStatus = {
               target: 'node',
               nodeId: nodeNum,
@@ -2105,10 +2237,18 @@ class MqttCloudService {
         }
         if (isSelected) {
           this.lastResult = d;
-          if (!d.ok && (d.cmd === 'ota' || d.cmd === 'ota_node')) {
-            const target: 'hub' | 'node' = d.cmd === 'ota_node' ? 'node' : 'hub';
-            const nid = d.cmd === 'ota_node' ? Number(d.node || 0) : 1;
+          const opt = this.unifiedOtaStatus?.source === 'optimistic' ? this.unifiedOtaStatus : null;
+          const isSameCmdId = Boolean(opt?.cmdId && d.id && d.id === opt.cmdId);
+          const isOtaCmd = d.cmd === 'ota' || d.cmd === 'ota_node';
+          if (!d.ok && (isSameCmdId || isOtaCmd)) {
+            const target: 'hub' | 'node' =
+              d.cmd === 'ota_node' ? 'node' : d.cmd === 'ota' ? 'hub' : (opt?.target || 'hub');
+            const nid =
+              d.cmd === 'ota_node' ? Number(d.node || opt?.nodeId || 0) : target === 'hub' ? 1 : (opt?.nodeId || 0);
             this.setUnifiedOtaError(target, nid, d.error || 'ota_failed');
+          } else if (d.ok && opt && (isSameCmdId || (!opt.cmdId && isOtaCmd))) {
+            this.clearOptimisticOtaTimer();
+            this.unifiedOtaStatus = null;
           }
         }
         const waiter = d.id ? this.pendingWaiters.get(d.id) : undefined;
@@ -2687,6 +2827,19 @@ class MqttCloudService {
         return;
       }
 
+      const targetBlock = this.getCommandTargetBlockError();
+      if (targetBlock) {
+        resolve({
+          id,
+          cmd: cmdLabel,
+          node: Number(payload.node || 0),
+          ok: false,
+          verified: false,
+          error: targetBlock.code,
+        });
+        return;
+      }
+
       const timer = setTimeout(() => {
         this.pendingWaiters.delete(id);
         resolve({
@@ -2766,9 +2919,18 @@ class MqttCloudService {
     }, 25000);
   }
 
-  public sendNodeOtaCommand(node: number): Promise<MqttCommandResult> {
+  public sendNodeOtaCommand(node: number, cmdId?: string): Promise<MqttCommandResult> {
+    const id = cmdId || this.nextCmdId('nota');
+    if (
+      this.unifiedOtaStatus &&
+      this.unifiedOtaStatus.source === 'optimistic' &&
+      this.unifiedOtaStatus.target === 'node' &&
+      this.unifiedOtaStatus.nodeId === node
+    ) {
+      this.unifiedOtaStatus = { ...this.unifiedOtaStatus, cmdId: id };
+    }
     return this.sendCommandAndWait({
-      id: this.nextCmdId('nota'),
+      id,
       node,
       ota: 'node',
     }, 60000);
@@ -2792,7 +2954,7 @@ class MqttCloudService {
 
   public publishMosfet(node: number, mask: number): boolean {
     const pub = this.ctrlClient?.connected ? this.ctrlClient : (this.client?.connected ? this.client : null);
-    if (!pub || !this.allowMosfet) return false;
+    if (!pub || !this.allowMosfet || this.getCommandTargetBlockError()) return false;
     if (node < 1 || node > 10 || mask < 0 || mask > 3) return false;
     const cmdTopic = this.getSelectedCmdTopic(sanitizeMqttPrefix(this.config.prefix));
     if (!cmdTopic) return false;
@@ -2803,14 +2965,22 @@ class MqttCloudService {
     return true;
   }
 
-  public publishOtaUpdate(): boolean {
+  public publishOtaUpdate(cmdId?: string): boolean {
     const pub = this.ctrlClient?.connected ? this.ctrlClient : null;
-    if (!pub || !this.allowOta) return false;
+    if (!pub || !this.allowOta || this.getCommandTargetBlockError()) return false;
     const cmdTopic = this.getSelectedCmdTopic(sanitizeMqttPrefix(this.config.prefix));
     if (!cmdTopic) return false;
+    const id = cmdId || this.nextCmdId('ota');
+    if (
+      this.unifiedOtaStatus &&
+      this.unifiedOtaStatus.source === 'optimistic' &&
+      this.unifiedOtaStatus.target === 'hub'
+    ) {
+      this.unifiedOtaStatus = { ...this.unifiedOtaStatus, cmdId: id };
+    }
     pub.publish(
       cmdTopic,
-      JSON.stringify({ id: this.nextCmdId('ota'), ts: Math.floor(Date.now() / 1000), ota: 'update' })
+      JSON.stringify({ id, ts: Math.floor(Date.now() / 1000), ota: 'update' })
     );
     return true;
   }

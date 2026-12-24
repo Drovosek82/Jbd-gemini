@@ -21,6 +21,7 @@ import { BatteryIcon } from './BatteryIcon';
 import { CurrentLimitBar } from './CurrentLimitBar';
 import { PowerChart } from './PowerChart';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
+import { LegacyMqttBanner } from './LegacyMqttBanner';
 import { InfoTip } from './InfoTip';
 import {
   Zap,
@@ -858,6 +859,9 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
               </div>
             );
           })()}
+
+          {/* Legacy MQTT Format Warning Banner */}
+          <LegacyMqttBanner />
 
           {/* Live Hub / Node OTA Status Banner */}
           <HubOtaStatusBanner />

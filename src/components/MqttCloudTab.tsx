@@ -29,6 +29,7 @@ import {
 } from '../lib/mqttCloudService';
 import { langManager } from '../lib/i18n';
 import { HubOtaStatusBanner, formatHubOtaStateLabel } from './HubOtaStatusBanner';
+import { LegacyMqttBanner } from './LegacyMqttBanner';
 import { MqttCloudControlPanel } from './MqttCloudControlPanel';
 import { EmqxSetupGuide } from './EmqxSetupGuide';
 
@@ -281,6 +282,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   return (
     <div className="space-y-4">
       {/* Live Cloud Status */}
+      <LegacyMqttBanner />
       <div className={`rounded-2xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardClass}`}>
         <div className="space-y-1">
           <h2 className="text-base font-bold flex items-center gap-2">
@@ -660,14 +662,20 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
                 type="button"
                 onClick={() => {
                   setConfirmHubOta(false);
+                  const targetBlock = mqttCloudService.getCommandTargetBlockError(uk);
+                  if (targetBlock) {
+                    mqttCloudService.setUnifiedOtaError('hub', 1, targetBlock.code);
+                    return;
+                  }
                   mqttCloudService.runWithControlAuth(() => {
                     mqttCloudService.startOptimisticOta('hub', 1);
                     const sent = mqttCloudService.publishOtaUpdate();
                     if (!sent) {
+                      const block = mqttCloudService.getCommandTargetBlockError(uk);
                       mqttCloudService.setUnifiedOtaError(
                         'hub',
                         1,
-                        mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'
+                        block?.code || (mqttCloudService.allowOta ? 'control_not_connected' : 'disabled')
                       );
                     }
                   }, uk ? 'Оновлення прошивки хаба' : 'Hub firmware update');
@@ -688,9 +696,14 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             <div className="space-y-1.5">
               <button
                 type="button"
-                disabled={!mqttCloudService.allowOta}
+                disabled={mqttCloudService.legacyOnlyDetected || !mqttCloudService.allowOta}
                 onClick={() => {
-                  if (!mqttCloudService.allowOta) return;
+                  if (mqttCloudService.legacyOnlyDetected || !mqttCloudService.allowOta) return;
+                  const targetBlock = mqttCloudService.getCommandTargetBlockError(uk);
+                  if (targetBlock) {
+                    mqttCloudService.setUnifiedOtaError('hub', 1, targetBlock.code);
+                    return;
+                  }
                   mqttCloudService.runWithControlAuth(
                     () => setConfirmHubOta(true),
                     uk ? 'Оновлення прошивки хаба' : 'Hub firmware update'
@@ -700,7 +713,11 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
               >
                 {uk ? 'Оновити прошивку хаба' : 'Update hub firmware'}
               </button>
-              {!mqttCloudService.allowOta ? (
+              {mqttCloudService.legacyOnlyDetected ? (
+                <p className="text-[11px] text-amber-400">
+                  {mqttCloudService.getLegacyMqttMessage(uk)}
+                </p>
+              ) : !mqttCloudService.allowOta ? (
                 <p className="text-[11px] text-amber-400">
                   {uk
                     ? 'Причина: вимкнено на платі. Увімкніть на веб-сторінці хаба: «Мережа та Хмара» → «Дозволити віддалене оновлення хаба».'

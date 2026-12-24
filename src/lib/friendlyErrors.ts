@@ -209,15 +209,99 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       techDetail,
     };
   }
+  if (low.includes('legacy_mqtt_format')) {
+    return {
+      title: uk ? 'Старий формат MQTT (до 1.0.56)' : 'Legacy MQTT format (before 1.0.56)',
+      whatHappened: uk
+        ? 'Хаб працює на прошивці зі старим форматом MQTT (до 1.0.56).'
+        : 'The Hub is running firmware with the legacy MQTT topic format (before 1.0.56).',
+      whatToDo: uk
+        ? 'Віддалені команди для нього недоступні: оновіть хаб локально (Оновлення Wi-Fi → відкрити плату) або по USB.'
+        : 'Remote commands are unavailable for it: update the Hub locally (Wi-Fi Update → open board) or via USB.',
+      techDetail,
+    };
+  }
+  if (low.includes('no_hub_selected')) {
+    return {
+      title: uk ? 'Не обрано конкретний хаб' : 'No specific Hub selected',
+      whatHappened: uk
+        ? 'Не можна відправити команду, поки не вибрано цільовий хаб.'
+        : 'Cannot send a command until a target Hub is selected.',
+      whatToDo: uk
+        ? 'Дочекайтеся появи хаба у верхньому списку та виберіть його.'
+        : 'Wait for a Hub to appear in the header selector and choose it.',
+      techDetail,
+    };
+  }
+  if (low.includes('hub_version_unknown')) {
+    return {
+      title: uk ? 'Версія прошивки хаба ще не відома' : 'Hub firmware version unknown',
+      whatHappened: uk
+        ? 'Додаток ще не отримав версію прошивки обраного хаба.'
+        : 'The app has not received the firmware version of the selected Hub yet.',
+      whatToDo: uk
+        ? 'Зачекайте оновлення статусу хаба (кілька секунд) і повторіть спробу.'
+        : 'Wait a few seconds for the Hub status update and try again.',
+      techDetail,
+    };
+  }
+  if (low.includes('hub_no_response')) {
+    return {
+      title: uk ? 'Хаб не відповів на команду оновлення' : 'The Hub did not respond to the update command',
+      whatHappened: uk
+        ? 'За 15 секунд не надійшов ні реальний статус оновлення, ні відповідь на команду від хаба.'
+        : 'No real update status or command reply was received from the Hub within 15 seconds.',
+      whatToDo: uk
+        ? 'Перевірте: дозвіл віддаленого оновлення на сторінці хаба, права акаунта керування (публікація в <prefix>/cmd), що хаб онлайн.'
+        : 'Check: remote update permission on the Hub page, control account permissions (publish to <prefix>/cmd), and that the Hub is online.',
+      techDetail,
+    };
+  }
   if (low.includes('allowota') || low === 'disabled' || low.includes('disabled')) {
     return {
-      title: uk ? 'Віддалене оновлення вимкнено' : 'Remote updates are disabled',
+      title: uk ? 'Хаб не дозволяє віддалене оновлення' : 'The Hub does not allow remote updates',
       whatHappened: uk
         ? 'На хабі вимкнено дозвіл на прийом команд оновлення з хмари (allowOta=false).'
         : 'Remote update permission is turned off on the Hub (allowOta=false).',
       whatToDo: uk
         ? 'Відкрийте веб-інтерфейс хаба → «Хмара (MQTT)» і увімкніть дозвіл на віддалене OTA.'
         : 'Open the Hub web interface → "MQTT Cloud" and enable remote OTA updates.',
+      techDetail,
+    };
+  }
+  if (low.includes('clock_not_synced')) {
+    return {
+      title: uk ? 'Годинник хаба ще не синхронізований' : 'The Hub clock is not synced yet',
+      whatHappened: uk
+        ? 'Хаб ще не отримав точний час (NTP), тому відхилив команду оновлення.'
+        : 'The Hub has not synced its clock (NTP) yet, so it rejected the update command.',
+      whatToDo: uk
+        ? 'Перевірте доступ хаба до інтернету, зачекайте кілька секунд і спробуйте ще раз.'
+        : 'Check the Hub internet access, wait a few seconds, and try again.',
+      techDetail,
+    };
+  }
+  if (low.includes('expired')) {
+    return {
+      title: uk ? 'Команда застаріла (перевірте час на телефоні)' : 'Command expired (check the time on your phone)',
+      whatHappened: uk
+        ? 'Мітка часу команди відрізняється від годинника хаба.'
+        : 'The command timestamp differs too much from the Hub clock.',
+      whatToDo: uk
+        ? 'Увімкніть автоматичний час на телефоні/ПК і повторіть спробу.'
+        : 'Enable automatic date & time on your phone/PC and try again.',
+      techDetail,
+    };
+  }
+  if (low.includes('missing_id') || low.includes('missing_ts')) {
+    return {
+      title: uk ? 'Некоректна команда' : 'Invalid command',
+      whatHappened: uk
+        ? 'Команда оновлення не містила обов’язкового ідентифікатора або мітки часу.'
+        : 'The update command was missing a required id or timestamp.',
+      whatToDo: uk
+        ? 'Оновіть сторінку додатка і спробуйте ще раз.'
+        : 'Refresh the app and try again.',
       techDetail,
     };
   }
@@ -235,7 +319,7 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
   }
   if (low.includes('ota_in_progress')) {
     return {
-      title: uk ? 'Інше оновлення вже триває' : 'Another OTA update is already running',
+      title: uk ? 'Оновлення вже триває' : 'Update is already in progress',
       whatHappened: uk
         ? 'Хаб зараз завантажує або передає іншу прошивку.'
         : 'The Hub is currently busy downloading or transferring another firmware.',

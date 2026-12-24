@@ -1,10 +1,7 @@
-const CACHE_NAME = 'jbd-bms-monitor-v2';
+const CACHE_NAME = 'jbd-bms-monitor-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
-  event.waitUntil(
-    caches.open(CACHE_NAME).catch(() => undefined)
-  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -36,18 +33,19 @@ self.addEventListener('fetch', (event) => {
 
   if (!isHtmlRequest) return;
 
-  // Network-first for index.html / navigation so new builds are picked up immediately
+  // Network-first for index.html / navigation without overriding navigate Request mode
   event.respondWith(
-    fetch(request, { cache: 'no-store' })
+    fetch(request)
       .then((response) => {
-        if (response && response.ok) {
+        if (response && response.ok && response.type === 'basic' && !response.redirected) {
           const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+          caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone)).catch(() => undefined);
         }
         return response;
       })
-      .catch(() =>
-        caches.match(request).then((cached) => cached || caches.match('/index.html'))
-      )
+      .catch(async () => {
+        const cached = (await caches.match(request)) || (await caches.match('/index.html'));
+        return cached || Response.error();
+      })
   );
 });

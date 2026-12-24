@@ -49,6 +49,7 @@ import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
+import { LegacyMqttBanner } from './LegacyMqttBanner';
 import { MqttCloudTab } from './MqttCloudTab';
 import { NodesOtaTab } from './NodesOtaTab';
 import { OnboardingWizard } from './OnboardingWizard';
@@ -1426,6 +1427,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
 
           if (
             device.role === 'hub' &&
+            !mqttCloudService.legacyOnlyDetected &&
             mqttCloudService.isConfigComplete() &&
             (mqttCloudService.connectionState !== 'connected' || mqttCloudService.allowOta)
           ) {
@@ -1440,31 +1442,40 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
         };
 
         const handleStartHubMqttOta = () => {
+          const uk = lang === 'uk';
           const expectedVer =
             availableVersion || manifest?.images?.[target.key]?.version;
           setConfirmHubOta(false);
+          const targetBlock = mqttCloudService.getCommandTargetBlockError(uk);
+          if (targetBlock) {
+            mqttCloudService.setUnifiedOtaError('hub', 1, targetBlock.code);
+            setHubOtaNotice(targetBlock.message);
+            return;
+          }
           mqttCloudService.runWithControlAuth(() => {
             mqttCloudService.startOptimisticOta('hub', 1, expectedVer);
             const sent = mqttCloudService.publishOtaUpdate();
             if (sent) {
               setHubOtaNotice(
-                lang === 'uk'
+                uk
                   ? 'Команду віддаленого OTA надіслано на Хаб по MQTT.'
                   : 'Remote OTA command sent to Hub via MQTT.'
               );
             } else {
+              const block = mqttCloudService.getCommandTargetBlockError(uk);
               mqttCloudService.setUnifiedOtaError(
                 'hub',
                 1,
-                mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'
+                block?.code || (mqttCloudService.allowOta ? 'control_not_connected' : 'disabled')
               );
               setHubOtaNotice(
-                lang === 'uk'
-                  ? 'Не вдалося надіслати команду OTA (перевірте дозвіл allowOta та права керування).'
-                  : 'Could not send OTA command (check allowOta and control permissions).'
+                block?.message ||
+                  (uk
+                    ? 'Не вдалося надіслати команду OTA (перевірте дозвіл allowOta та права керування).'
+                    : 'Could not send OTA command (check allowOta and control permissions).')
               );
             }
-          }, lang === 'uk' ? 'Оновлення прошивки хаба' : 'Hub firmware update');
+          }, uk ? 'Оновлення прошивки хаба' : 'Hub firmware update');
         };
 
         const isRemoteOtaDisabled =
@@ -1579,6 +1590,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
               </div>
             )}
 
+            <LegacyMqttBanner />
             <HubOtaStatusBanner />
 
             {/* Beginner 1-2-3 Update Guide */}
@@ -1725,7 +1737,11 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                             <ArrowUpCircle className="w-3.5 h-3.5" />
                             <span>{t.nodeUpdateBtn}</span>
                           </button>
-                          {showAllowOtaHint ? (
+                          {mqttCloudService.legacyOnlyDetected ? (
+                            <p className="text-[11px] text-amber-400 max-w-xs sm:text-right leading-snug">
+                              {mqttCloudService.getLegacyMqttMessage(lang === 'uk')}
+                            </p>
+                          ) : showAllowOtaHint ? (
                             <p className="text-[11px] text-amber-400 max-w-xs sm:text-right leading-snug">
                               {t.allowOtaDisabledHint}
                             </p>

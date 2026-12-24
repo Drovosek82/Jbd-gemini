@@ -211,6 +211,7 @@ export interface UnifiedOtaStatus {
   startedInSession?: boolean;
   updatedAt: number;
   rebootStartedAt?: number;
+  cmdId?: string;
   source: 'mqtt' | 'wifi' | 'optimistic';
 }
 

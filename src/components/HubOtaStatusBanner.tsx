@@ -17,6 +17,7 @@ import {
   UnifiedOtaStatus,
   isUnifiedOtaActivePhase,
   normalizeUnifiedOtaPhase,
+  sanitizeMqttPrefix,
 } from '../lib/mqttCloudService';
 import { esp32WifiService, getBatteryDisplayName } from '../lib/esp32WifiService';
 import { langManager } from '../lib/i18n';
@@ -296,7 +297,24 @@ function resolveDisplayedUnifiedOta(filterNodeId?: number): UnifiedOtaStatus | n
     }
   }
 
-  if (!candidate || !isCandidateFresh(candidate, nowMs)) return null;
+  if (!candidate) return null;
+
+  const OPTIMISTIC_OTA_TIMEOUT_MS = 15_000;
+  if (
+    candidate.source === 'optimistic' &&
+    isUnifiedOtaActivePhase(candidate.phase) &&
+    nowMs - candidate.updatedAt >= OPTIMISTIC_OTA_TIMEOUT_MS
+  ) {
+    candidate = {
+      ...candidate,
+      phase: 'error',
+      progress: 0,
+      error: 'hub_no_response',
+      startedInSession: true,
+    };
+  }
+
+  if (!isCandidateFresh(candidate, nowMs)) return null;
   if (filterNodeId && (candidate.target !== 'node' || candidate.nodeId !== filterNodeId)) {
     return null;
   }
@@ -596,6 +614,62 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
           }
         };
 
+        const isNoResponseErr = status.error === 'hub_no_response';
+        const mqttPrefixLabel = sanitizeMqttPrefix(mqttCloudService.config.prefix) || '<prefix>';
+        const noResponseText = uk
+          ? `Хаб не відповів на команду оновлення. Перевірте: дозвіл віддаленого оновлення на сторінці хаба, права акаунта керування (публікація в ${mqttPrefixLabel}/cmd), що хаб онлайн.`
+          : `The Hub did not respond to the update command. Check: remote update permission on the Hub page, control account permissions (publish to ${mqttPrefixLabel}/cmd), and that the Hub is online.`;
+
+        const handleRetryOta = () => {
+          const expectedVer = status.expectedVersion || status.version;
+          const label = status.target === 'hub'
+            ? (uk ? 'Оновлення прошивки хаба' : 'Hub firmware update')
+            : (uk ? `Оновлення вузла #${status.nodeId}` : `Node #${status.nodeId} update`);
+          const targetBlock = mqttCloudService.getCommandTargetBlockError(uk);
+          if (targetBlock) {
+            mqttCloudService.setUnifiedOtaError(
+              status.target,
+              status.nodeId,
+              targetBlock.code,
+              status.nodeName
+            );
+            return;
+          }
+          mqttCloudService.runWithControlAuth(() => {
+            mqttCloudService.startOptimisticOta(status.target, status.nodeId, expectedVer, status.nodeName);
+            if (status.target === 'hub') {
+              const sent = mqttCloudService.publishOtaUpdate();
+              if (!sent) {
+                const block = mqttCloudService.getCommandTargetBlockError(uk);
+                mqttCloudService.setUnifiedOtaError(
+                  'hub',
+                  1,
+                  block?.code || (mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'),
+                  status.nodeName
+                );
+              }
+            } else {
+              mqttCloudService.sendNodeOtaCommand(status.nodeId).then((res) => {
+                if (!res.ok) {
+                  mqttCloudService.setUnifiedOtaError(
+                    'node',
+                    status.nodeId,
+                    res.error || 'node_ota_failed',
+                    status.nodeName
+                  );
+                }
+              }).catch((err: any) => {
+                mqttCloudService.setUnifiedOtaError(
+                  'node',
+                  status.nodeId,
+                  err?.message || String(err),
+                  status.nodeName
+                );
+              });
+            }
+          }, label);
+        };
+
         return (
           <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -606,11 +680,17 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                 </code>
               )}
             </div>
-            <p className="text-rose-100/90 leading-relaxed">{hint.whatHappened}</p>
-            <p className="text-rose-200/90 leading-relaxed">
-              <strong>{uk ? 'Що робити: ' : 'What to do: '}</strong>
-              {hint.whatToDo}
-            </p>
+            {isNoResponseErr ? (
+              <p className="text-rose-100/95 leading-relaxed">{noResponseText}</p>
+            ) : (
+              <>
+                <p className="text-rose-100/90 leading-relaxed">{hint.whatHappened}</p>
+                <p className="text-rose-200/90 leading-relaxed">
+                  <strong>{uk ? 'Що робити: ' : 'What to do: '}</strong>
+                  {hint.whatToDo}
+                </p>
+              </>
+            )}
             {status.message && status.message !== status.error && (
               <div className="rounded-lg bg-black/25 border border-rose-500/25 px-2.5 py-1.5 font-mono text-[11px] text-rose-100/85 break-all">
                 {status.message}
@@ -619,6 +699,16 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
 
             <div className="pt-1 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
+                {isNoResponseErr && (
+                  <button
+                    type="button"
+                    onClick={handleRetryOta}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/45 text-[11px] font-bold text-rose-100 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{uk ? 'Спробувати ще раз' : 'Try again'}</span>
+                  </button>
+                )}
                 {status.source === 'mqtt' && (
                   <button
                     type="button"

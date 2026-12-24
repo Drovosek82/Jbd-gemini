@@ -293,10 +293,15 @@ export function useEnergySource() {
     canControlMosfet = false;
     mosfetDisabledReason = t.controls.disabledOffline;
   } else if (sourceKind === 'mqtt_online') {
-    canControlMosfet =
-      mqttCloudService.ctrlState === 'connected' && mqttCloudService.allowMosfet === true;
-    if (!canControlMosfet) {
-      mosfetDisabledReason = t.controls.disabledMqtt;
+    if (mqttCloudService.legacyOnlyDetected) {
+      canControlMosfet = false;
+      mosfetDisabledReason = mqttCloudService.getLegacyMqttMessage(lang === 'uk');
+    } else {
+      canControlMosfet =
+        mqttCloudService.ctrlState === 'connected' && mqttCloudService.allowMosfet === true;
+      if (!canControlMosfet) {
+        mosfetDisabledReason = t.controls.disabledMqtt;
+      }
     }
   } else {
     // Local Wi-Fi HTTP, BLE, or Demo
