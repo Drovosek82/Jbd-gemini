@@ -470,7 +470,19 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       techDetail,
     };
   }
-  if (low.includes('http_drop') || low.includes('bytes=') || low.includes('download_truncated') || low.includes('size_mismatch') || low.includes('invalid_firmware_size') || low.includes('firmware_download_failed') || low.includes('firmware_https_begin_failed')) {
+  if (low.includes('firmware_https_begin_failed')) {
+    return {
+      title: uk ? 'Хаб не зміг підключитися до GitHub по HTTPS' : 'Hub could not connect to GitHub over HTTPS',
+      whatHappened: uk
+        ? 'Це помилка HTTPS-підключення самого хаба до raw.githubusercontent.com (TLS, DNS або брак суцільної RAM на платі), а не слабкий Wi-Fi біля вузла.'
+        : 'The Hub failed to open an HTTPS connection to raw.githubusercontent.com (TLS, DNS, or low contiguous RAM on the Hub), not weak Wi-Fi near the node.',
+      whatToDo: uk
+        ? 'Перевірте інтернет/DNS на хабі та діагностичний лог OTA (heap/max/tls), перезавантажте хаб і повторіть спробу або оновіть локально (Wi-Fi/USB).'
+        : 'Check internet/DNS on the Hub and the OTA diagnostic log (heap/max/tls), reboot the Hub and retry, or update locally (Wi-Fi/USB).',
+      techDetail,
+    };
+  }
+  if (low.includes('http_drop') || low.includes('bytes=') || low.includes('download_truncated') || low.includes('size_mismatch') || low.includes('invalid_firmware_size') || low.includes('firmware_download_failed')) {
     return {
       title: uk ? 'Передача прошивки обірвалася' : 'Firmware transfer interrupted',
       whatHappened: uk

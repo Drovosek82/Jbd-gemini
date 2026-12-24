@@ -583,6 +583,78 @@ inline String otaAppendCacheBuster(const String& url) {
   return url + ((url.indexOf('?') >= 0) ? "&t=" : "?t=") + String(tsBuf);
 }
 
+inline bool otaIsValidHttpsUrl(const String& url) {
+  if (!url.startsWith("https://")) return false;
+  for (size_t i = 0; i < url.length(); i++) {
+    char c = url.charAt(i);
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') return false;
+  }
+  return true;
+}
+
+inline void otaTraceUrlAndHeap(const char* tag, const String& url) {
+  const size_t kChunk = 68;
+  size_t len = url.length();
+  if (len <= kChunk) {
+    otaTracePush("%s url=%s", tag, url.c_str());
+  } else {
+    otaTracePush("%s url=%.68s", tag, url.c_str());
+    otaTracePush("%s url2=%.68s", tag, url.c_str() + kChunk);
+  }
+  otaTracePush("%s heap=%u max=%u psram=%u",
+               tag,
+               (unsigned)ESP.getFreeHeap(),
+               (unsigned)ESP.getMaxAllocHeap(),
+               (unsigned)ESP.getFreePsram());
+}
+
+inline void otaTraceHttpTlsError(const char* tag, int httpCode, WiFiClientSecure& secureClient) {
+  String httpErr = HTTPClient::errorToString(httpCode);
+  char errBuf[96];
+  errBuf[0] = '\0';
+  int tlsErr = secureClient.lastError(errBuf, sizeof(errBuf));
+  if (tlsErr != 0 && errBuf[0] == '\0') {
+    mbedtls_strerror(tlsErr, errBuf, sizeof(errBuf));
+  }
+  Serial.printf("[OTA-HTTPS] %s failed: code=%d (%s) tls=%d (%s)\n",
+                tag, httpCode, httpErr.c_str(), tlsErr, errBuf[0] ? errBuf : "-");
+  otaTracePush("%s err=%d (%s)", tag, httpCode, httpErr.c_str());
+  otaTracePush("%s tls=%d %s", tag, tlsErr, errBuf[0] ? errBuf : "-");
+}
+
+inline bool otaPauseBleIfLowHeap(bool& pausedOut) {
+  if (pausedOut) return false;
+  if (ESP.getMaxAllocHeap() >= 45000U) return false;
+  pausedOut = true;
+  stopBleProvisioning();
+#if !defined(FW_ROLE_REPEATER)
+  if (NimBLEDevice::getInitialized()) {
+    NimBLEScan* pScan = NimBLEDevice::getScan();
+    if (pScan != nullptr) {
+      if (pScan->isScanning()) {
+        pScan->stop();
+      }
+      pScan->clearResults();
+    }
+    isScanning = false;
+  }
+#endif
+  delay(80);
+  yield();
+  Serial.printf("[OTA-HTTPS] Low maxAlloc -> BLE scan paused (heap=%u max=%u)\n",
+                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+  otaTracePush("ble pause heap=%u max=%u",
+               (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+  return true;
+}
+
+inline void otaResumeBleIfPaused(bool& paused) {
+  if (!paused) return;
+  paused = false;
+  resumeBleProvisioning();
+  otaTracePush("ble resume heap=%u", (unsigned)ESP.getFreeHeap());
+}
+
 inline void performRemoteHubOta() {
   mqttHubOtaErrorAtMs = 0;
   hubNodeOtaErrorAtMs = 0;
@@ -592,7 +664,11 @@ inline void performRemoteHubOta() {
     return;
   }
 
+  otaTraceClear();
+  bool blePaused = false;
+
   String manifestUrl = otaAppendCacheBuster(String(FIRMWARE_MANIFEST_URL));
+  manifestUrl.trim();
   Serial.printf("[OTA-HTTPS] Fetching manifest for key '%s' from %s\n", FW_IMAGE_KEY, manifestUrl.c_str());
   mqttOtaPercent = 0;
   otaSetUnifiedState("hub", 1, "manifest", 0, 0, 0, "", FW_VERSION);
@@ -601,30 +677,50 @@ inline void performRemoteHubOta() {
   mqttPublishUnifiedOtaStatus(true);
   mqttClient.loop();
 
-  WiFiClientSecure manifestClient;
-  manifestClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
-
-  HTTPClient http;
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  http.setTimeout(10000);
-  if (!http.begin(manifestClient, manifestUrl)) {
+  if (!otaIsValidHttpsUrl(manifestUrl)) {
+    otaTracePush("hub man bad_url=%s", manifestUrl.c_str());
     otaSetUnifiedState("hub", 1, "error", 0, 0, 0, "manifest_fetch_failed");
     mqttPublishOtaStatus("error", "manifest_fetch_failed");
     return;
   }
 
-  int httpCode = http.GET();
-  if (httpCode != HTTP_CODE_OK) {
-    Serial.printf("[OTA-HTTPS] Manifest GET failed: HTTP %d\n", httpCode);
-    http.end();
-    String errCode = (httpCode > 0) ? (String("http_status_") + String(httpCode)) : String("manifest_fetch_failed");
-    otaSetUnifiedState("hub", 1, "error", 0, 0, 0, errCode.c_str());
-    mqttPublishOtaStatus("error", errCode);
-    return;
-  }
+  otaPauseBleIfLowHeap(blePaused);
+  otaTraceUrlAndHeap("hub man", manifestUrl);
 
-  String body = http.getString();
-  http.end();
+  String body = "";
+  {
+    WiFiClientSecure manifestClient;
+    manifestClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
+
+    HTTPClient manifestHttp;
+    manifestHttp.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    manifestHttp.setTimeout(10000);
+    if (!manifestHttp.begin(manifestClient, manifestUrl)) {
+      otaTraceHttpTlsError("hub man begin", -1, manifestClient);
+      manifestHttp.end();
+      manifestClient.stop();
+      otaResumeBleIfPaused(blePaused);
+      otaSetUnifiedState("hub", 1, "error", 0, 0, 0, "manifest_fetch_failed");
+      mqttPublishOtaStatus("error", "manifest_fetch_failed");
+      return;
+    }
+
+    int httpCode = manifestHttp.GET();
+    if (httpCode != HTTP_CODE_OK) {
+      otaTraceHttpTlsError("hub man GET", httpCode, manifestClient);
+      manifestHttp.end();
+      manifestClient.stop();
+      otaResumeBleIfPaused(blePaused);
+      String errCode = (httpCode > 0) ? (String("http_status_") + String(httpCode)) : String("manifest_fetch_failed");
+      otaSetUnifiedState("hub", 1, "error", 0, 0, 0, errCode.c_str());
+      mqttPublishOtaStatus("error", errCode);
+      return;
+    }
+
+    body = manifestHttp.getString();
+    manifestHttp.end();
+    manifestClient.stop();
+  }
 
   StaticJsonDocument<256> filter;
   filter[FW_IMAGE_KEY]["latest"]["version"] = true;
@@ -637,6 +733,7 @@ inline void performRemoteHubOta() {
   DeserializationError jErr = deserializeJson(manifestDoc, body, DeserializationOption::Filter(filter));
   if (jErr) {
     Serial.printf("[OTA-HTTPS] Manifest parse failed: %s\n", jErr.c_str());
+    otaResumeBleIfPaused(blePaused);
     otaSetUnifiedState("hub", 1, "error", 0, 0, 0, "manifest_json_error");
     mqttPublishOtaStatus("error", String("manifest_json_error: ") + jErr.c_str());
     return;
@@ -647,8 +744,9 @@ inline void performRemoteHubOta() {
   uint32_t expectedSize = manifestDoc[FW_IMAGE_KEY]["latest"]["sizeApp"] |
                           (manifestDoc[FW_IMAGE_KEY]["latest"]["appSize"] | 0);
   otaUrl.trim();
-  if (!otaUrl.startsWith("https://")) {
+  if (!otaIsValidHttpsUrl(otaUrl)) {
     Serial.printf("[OTA-HTTPS] Missing valid latest.appUrl for %s\n", FW_IMAGE_KEY);
+    otaResumeBleIfPaused(blePaused);
     otaSetUnifiedState("hub", 1, "error", 0, 0, 0, "manifest_missing_url");
     mqttPublishOtaStatus("error", String("manifest_missing_url for ") + FW_IMAGE_KEY);
     return;
@@ -656,6 +754,7 @@ inline void performRemoteHubOta() {
 
   if (latestVer.length() > 0 && latestVer == String(FW_VERSION)) {
     Serial.printf("[OTA-HTTPS] Already at latest version v%s\n", FW_VERSION);
+    otaResumeBleIfPaused(blePaused);
     otaSetUnifiedState("hub", 1, "done", 100, expectedSize, expectedSize, "", FW_VERSION);
     mqttPublishOtaStatus("idle", String("Already at latest version v") + FW_VERSION);
     return;
@@ -664,6 +763,7 @@ inline void performRemoteHubOta() {
   String targetVer = latestVer.length() > 0 ? latestVer : String("latest");
   String verTag = "v" + targetVer;
   String otaBinUrl = otaAppendCacheBuster(otaUrl);
+  otaBinUrl.trim();
   Serial.printf("[OTA-HTTPS] Installing %s from %s\n", verTag.c_str(), otaBinUrl.c_str());
   diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "Hub OTA start %s", verTag.c_str());
   otaSetUnifiedState("hub", 1, "downloading", 0, 0, expectedSize, "", targetVer.c_str());
@@ -671,6 +771,11 @@ inline void performRemoteHubOta() {
   mqttOtaMessage = "Downloading " + verTag + "...";
   mqttPublishUnifiedOtaStatus(true);
   mqttClient.loop();
+
+  stopBleProvisioning();
+  otaPauseBleIfLowHeap(blePaused);
+  blePaused = true;
+  otaTraceUrlAndHeap("hub bin", otaBinUrl);
 
   WiFiClientSecure otaClient;
   otaClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
@@ -691,12 +796,13 @@ inline void performRemoteHubOta() {
     mqttClient.loop();
   });
 
-  stopBleProvisioning();
   t_httpUpdate_return ret = httpUpdate.update(otaClient, otaBinUrl);
   switch (ret) {
     case HTTP_UPDATE_FAILED: {
       String rawErr = httpUpdate.getLastErrorString();
       int errNum = httpUpdate.getLastError();
+      otaTraceHttpTlsError("hub bin", errNum, otaClient);
+      otaClient.stop();
       Serial.printf("[OTA-HTTPS] Failed (%d): %s\n", errNum, rawErr.c_str());
       String errCode = "firmware_download_failed";
       String lowErr = rawErr;
@@ -708,16 +814,18 @@ inline void performRemoteHubOta() {
       diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_ERR, "Hub OTA err:%s", errCode.c_str());
       otaSetUnifiedState("hub", 1, "error", mqttOtaPercent, otaStatusBytesDone, otaStatusBytesTotal, errCode.c_str(), targetVer.c_str());
       mqttPublishOtaStatus("error", errCode);
-      resumeBleProvisioning();
+      otaResumeBleIfPaused(blePaused);
       break;
     }
     case HTTP_UPDATE_NO_UPDATES:
+      otaClient.stop();
       Serial.println("[OTA-HTTPS] No updates available");
       otaSetUnifiedState("hub", 1, "done", 100, otaStatusBytesTotal, otaStatusBytesTotal, "", FW_VERSION);
       mqttPublishOtaStatus("idle", "No updates available");
-      resumeBleProvisioning();
+      otaResumeBleIfPaused(blePaused);
       break;
     case HTTP_UPDATE_OK:
+      otaClient.stop();
       Serial.println("[OTA-HTTPS] Update OK! Restarting...");
       diagLogEvent(DIAG_EVT_OTA, DIAG_LVL_INFO, "Hub OTA success");
       mqttOtaPercent = 100;
@@ -1031,30 +1139,53 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   mqttPublishCmdResult(cmdId, "ota_node", targetNode, true, false, "started");
   mqttClient.loop();
 
-  // 1. Fetch manifest
+  // 1. Fetch manifest (scoped so manifestClient mbedTLS RAM is fully freed before binClient)
+  bool blePaused = false;
   String manifestUrl = otaAppendCacheBuster(String(FIRMWARE_MANIFEST_URL));
+  manifestUrl.trim();
   Serial.printf("[Hub-Node-OTA] Fetching manifest for key '%s' from %s\n", imgKey.c_str(), manifestUrl.c_str());
-  WiFiClientSecure manifestClient;
-  manifestClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
 
-  HTTPClient http;
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  http.setTimeout(12000);
-  if (!http.begin(manifestClient, manifestUrl)) {
+  if (!otaIsValidHttpsUrl(manifestUrl)) {
+    otaTracePush("man bad_url=%s", manifestUrl.c_str());
     endHubNodeOta(false, "manifest_fetch_failed");
     return false;
   }
 
-  int httpCode = http.GET();
-  if (httpCode != HTTP_CODE_OK) {
-    http.end();
-    String errCode = (httpCode > 0) ? ("http_status_" + String(httpCode)) : String("manifest_fetch_failed");
-    endHubNodeOta(false, errCode.c_str());
-    return false;
-  }
+  otaPauseBleIfLowHeap(blePaused);
+  otaTraceUrlAndHeap("man", manifestUrl);
 
-  String body = http.getString();
-  http.end();
+  String body = "";
+  {
+    WiFiClientSecure manifestClient;
+    manifestClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
+
+    HTTPClient manifestHttp;
+    manifestHttp.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    manifestHttp.setTimeout(12000);
+    if (!manifestHttp.begin(manifestClient, manifestUrl)) {
+      otaTraceHttpTlsError("man begin", -1, manifestClient);
+      manifestHttp.end();
+      manifestClient.stop();
+      otaResumeBleIfPaused(blePaused);
+      endHubNodeOta(false, "manifest_fetch_failed");
+      return false;
+    }
+
+    int httpCode = manifestHttp.GET();
+    if (httpCode != HTTP_CODE_OK) {
+      otaTraceHttpTlsError("man GET", httpCode, manifestClient);
+      manifestHttp.end();
+      manifestClient.stop();
+      otaResumeBleIfPaused(blePaused);
+      String errCode = (httpCode > 0) ? ("http_status_" + String(httpCode)) : String("manifest_fetch_failed");
+      endHubNodeOta(false, errCode.c_str());
+      return false;
+    }
+
+    body = manifestHttp.getString();
+    manifestHttp.end();
+    manifestClient.stop();
+  }
 
   StaticJsonDocument<384> filter;
   filter["images"][imgKey]["version"] = true;
@@ -1073,6 +1204,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   PSRAM_JSON_DOC(manifestDoc, 3072);
   DeserializationError jErr = deserializeJson(manifestDoc, body, DeserializationOption::Filter(filter));
   if (jErr) {
+    otaResumeBleIfPaused(blePaused);
     endHubNodeOta(false, "manifest_json_error");
     return false;
   }
@@ -1099,20 +1231,33 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   if (appUrl.length() == 0) {
     appUrl = "https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/firmware-bin/" + imgKey + ".app.bin";
   }
+  appUrl.trim();
 
   hubNodeOtaVersion = latestVer.length() > 0 ? latestVer : "latest";
 
   // Check if version is already latest
   if (latestVer.length() > 0 && String(nodeSt.fwVersion) == latestVer) {
+    otaResumeBleIfPaused(blePaused);
     endHubNodeOta(false, "already_latest");
     return false;
   }
 
   // 2. Download firmware binary from appUrl into PSRAM
   String binUrl = otaAppendCacheBuster(appUrl);
+  binUrl.trim();
   Serial.printf("[Hub-Node-OTA] Downloading firmware binary from: %s\n", binUrl.c_str());
   mqttPublishNodeOtaStatus(targetNode, "downloading_hub", 0, hubNodeOtaVersion.c_str(), "", "downloading", 0, (uint32_t)expectedSize, true);
   mqttClient.loop();
+
+  if (!otaIsValidHttpsUrl(binUrl)) {
+    otaTracePush("bin bad_url=%s", binUrl.c_str());
+    otaResumeBleIfPaused(blePaused);
+    endHubNodeOta(false, "firmware_https_begin_failed");
+    return false;
+  }
+
+  otaPauseBleIfLowHeap(blePaused);
+  otaTraceUrlAndHeap("bin", binUrl);
 
   WiFiClientSecure binClient;
   binClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
@@ -1121,13 +1266,20 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   binHttp.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   binHttp.setTimeout(30000);
   if (!binHttp.begin(binClient, binUrl)) {
+    otaTraceHttpTlsError("bin begin", -1, binClient);
+    binHttp.end();
+    binClient.stop();
+    otaResumeBleIfPaused(blePaused);
     endHubNodeOta(false, "firmware_https_begin_failed");
     return false;
   }
 
   int binCode = binHttp.GET();
   if (binCode != HTTP_CODE_OK) {
+    otaTraceHttpTlsError("bin GET", binCode, binClient);
     binHttp.end();
+    binClient.stop();
+    otaResumeBleIfPaused(blePaused);
     String errCode = (binCode > 0) ? ("http_status_" + String(binCode)) : String("firmware_https_begin_failed");
     endHubNodeOta(false, errCode.c_str());
     return false;
@@ -1136,12 +1288,16 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   int len = binHttp.getSize();
   if (len <= 0) {
     binHttp.end();
+    binClient.stop();
+    otaResumeBleIfPaused(blePaused);
     endHubNodeOta(false, "invalid_firmware_size");
     return false;
   }
 
   if (expectedSize > 0 && (size_t)len != expectedSize) {
     binHttp.end();
+    binClient.stop();
+    otaResumeBleIfPaused(blePaused);
     endHubNodeOta(false, "size_mismatch");
     return false;
   }
@@ -1154,6 +1310,8 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   if (!psramFound()) {
     Serial.printf("[Hub-Node-OTA] PSRAM not available (need=%d B)\n", len);
     binHttp.end();
+    binClient.stop();
+    otaResumeBleIfPaused(blePaused);
     endHubNodeOta(false, "psram_not_available");
     return false;
   }
@@ -1163,6 +1321,8 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     Serial.printf("[Hub-Node-OTA] Insufficient PSRAM: need=%d B, free=%u B\n",
                   len, (unsigned)freePsram);
     binHttp.end();
+    binClient.stop();
+    otaResumeBleIfPaused(blePaused);
     endHubNodeOta(false, "out_of_psram");
     return false;
   }
@@ -1172,6 +1332,8 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     Serial.printf("[Hub-Node-OTA] Failed to allocate %d B in PSRAM (free=%u B)\n",
                   len, (unsigned)ESP.getFreePsram());
     binHttp.end();
+    binClient.stop();
+    otaResumeBleIfPaused(blePaused);
     endHubNodeOta(false, "out_of_psram");
     return false;
   }
@@ -1207,6 +1369,8 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     }
   }
   binHttp.end();
+  binClient.stop();
+  otaResumeBleIfPaused(blePaused);
 
   if (downloaded != (size_t)len) {
     Serial.printf("[Hub-Node-OTA] Download truncated: %u / %u bytes\n", downloaded, len);
