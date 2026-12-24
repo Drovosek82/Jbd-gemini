@@ -14,6 +14,7 @@ import {
   X,
   Lock,
   Unlock,
+  RotateCcw,
 } from 'lucide-react';
 import {
   mqttCloudService,
@@ -91,6 +92,46 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   const [localError, setLocalError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [expandedNotesIds, setExpandedNotesIds] = useState<Record<string, boolean>>({});
+  const [confirmRebootNodeId, setConfirmRebootNodeId] = useState<number | null>(null);
+  const [rebootingNodeId, setRebootingNodeId] = useState<number | null>(null);
+  const [rebootNodeMsg, setRebootNodeMsg] = useState<Record<number, { ok: boolean; text: string }>>({});
+
+  const handleRebootNode = async (nodeId: number) => {
+    setRebootingNodeId(nodeId);
+    setRebootNodeMsg((prev) => {
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+    try {
+      const res = await mqttCloudService.sendRebootNodeCommand(nodeId);
+      if (res.ok) {
+        setConfirmRebootNodeId(null);
+        setRebootNodeMsg((prev) => ({
+          ...prev,
+          [nodeId]: {
+            ok: true,
+            text: lang === 'uk' ? 'Команду перезавантаження надіслано' : 'Reboot command sent',
+          },
+        }));
+      } else {
+        setRebootNodeMsg((prev) => ({
+          ...prev,
+          [nodeId]: {
+            ok: false,
+            text:
+              res.error === 'control_not_connected'
+                ? lang === 'uk'
+                  ? 'Підключіть акаунт керування MQTT'
+                  : 'Connect MQTT control account'
+                : res.error || (lang === 'uk' ? 'Помилка команди' : 'Command failed'),
+          },
+        }));
+      }
+    } finally {
+      setRebootingNodeId(null);
+    }
+  };
 
   const updatingAllRef = useRef(isUpdatingAll);
   updatingAllRef.current = isUpdatingAll;
@@ -980,6 +1021,51 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                               {mqttCloudService.getControlStatusLabel(lang === 'uk')}
                             </span>
                           ) : null}
+
+                          {node.id >= 2 && node.id <= 10 && mqttCloudService.isConfigComplete() && (
+                            <div className="pt-1 flex flex-col items-end gap-1">
+                              {confirmRebootNodeId !== node.id ? (
+                                <button
+                                  type="button"
+                                  disabled={rebootingNodeId === node.id}
+                                  onClick={() => setConfirmRebootNodeId(node.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-semibold text-amber-400 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>{lang === 'uk' ? 'Перезавантажити вузол' : 'Reboot node'}</span>
+                                </button>
+                              ) : (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={rebootingNodeId === node.id}
+                                    onClick={() => handleRebootNode(node.id)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-[11px] font-bold text-white disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <RotateCcw className={`w-3 h-3 ${rebootingNodeId === node.id ? 'animate-spin' : ''}`} />
+                                    <span>{lang === 'uk' ? 'Підтвердити' : 'Confirm'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={rebootingNodeId === node.id}
+                                    onClick={() => setConfirmRebootNodeId(null)}
+                                    className="px-2 py-1 rounded-lg bg-slate-700/70 hover:bg-slate-600 text-[11px] font-semibold text-slate-200 cursor-pointer"
+                                  >
+                                    {lang === 'uk' ? 'Скасувати' : 'Cancel'}
+                                  </button>
+                                </div>
+                              )}
+                              {rebootNodeMsg[node.id] && (
+                                <span
+                                  className={`text-[11px] max-w-[230px] text-right leading-snug ${
+                                    rebootNodeMsg[node.id].ok ? 'text-emerald-400' : 'text-amber-400'
+                                  }`}
+                                >
+                                  {rebootNodeMsg[node.id].text}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </td>
                     </tr>

@@ -1567,6 +1567,29 @@ inline void processPendingMqttCommand() {
     return;
   }
 
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "reboot_node") {
+    if (!checkControlEnvelope("reboot_node", n)) return;
+    rememberMqttCmdId(cmdId);
+    if (n < 2 || n > MESH_MAX_NODES) {
+      mqttPublishCmdResult(cmdId, "reboot_node", n, false, false, "invalid_node");
+      return;
+    }
+    MeshHeartbeatPayload hb;
+    memset(&hb, 0, sizeof(hb));
+    hb.wifiChannel = hubChannel;
+    hb.hubTimestamp = (uint32_t)(millis() / 1000UL);
+    if (wifiConnected) {
+      hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
+    }
+    sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+    delay(40);
+    bool txOk = sendMeshNodeReboot((uint8_t)n);
+    otaTracePush("tx reboot n=%u ok=%d", (unsigned)n, txOk ? 1 : 0);
+    Serial.printf("[Hub] Sent MSG_NODE_REBOOT to node=%d ok=%d\n", n, txOk ? 1 : 0);
+    mqttPublishCmdResult(cmdId, "reboot_node", n, txOk, false, txOk ? "reboot_sent" : "espnow_tx_failed");
+    return;
+  }
+
   bool isMosfet = doc.containsKey("mosfet") || (doc.containsKey("node") && doc.containsKey("mask"));
   if (isMosfet) {
     if (!checkControlEnvelope("mosfet", n)) return;

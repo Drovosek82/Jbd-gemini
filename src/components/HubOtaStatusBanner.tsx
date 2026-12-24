@@ -9,6 +9,7 @@ import {
   Copy,
   Check,
   RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
 import {
   mqttCloudService,
@@ -330,6 +331,9 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
   const [traceCopied, setTraceCopied] = useState(false);
   const [traceRefreshing, setTraceRefreshing] = useState(false);
   const [traceRefreshErr, setTraceRefreshErr] = useState<string | null>(null);
+  const [confirmReboot, setConfirmReboot] = useState(false);
+  const [rebootSending, setRebootSending] = useState(false);
+  const [rebootMsg, setRebootMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     const bump = () => setTick((v) => v + 1);
@@ -565,6 +569,33 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
           }
         };
 
+        const handleRebootNode = async () => {
+          setRebootSending(true);
+          setRebootMsg(null);
+          try {
+            const res = await mqttCloudService.sendRebootNodeCommand(status.nodeId);
+            if (res.ok) {
+              setConfirmReboot(false);
+              setRebootMsg({
+                ok: true,
+                text: uk ? 'Команду перезавантаження надіслано' : 'Reboot command sent',
+              });
+            } else {
+              setRebootMsg({
+                ok: false,
+                text:
+                  res.error === 'control_not_connected'
+                    ? uk
+                      ? 'Підключіть акаунт керування MQTT'
+                      : 'Connect MQTT control account'
+                    : res.error || (uk ? 'Помилка команди' : 'Command failed'),
+              });
+            }
+          } finally {
+            setRebootSending(false);
+          }
+        };
+
         return (
           <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -599,8 +630,49 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                     <span>{uk ? 'Оновити лог' : 'Refresh log'}</span>
                   </button>
                 )}
+                {status.source === 'mqtt' && status.target === 'node' && status.nodeId >= 2 && status.nodeId <= 10 && (
+                  !confirmReboot ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmReboot(true);
+                        setRebootMsg(null);
+                      }}
+                      disabled={rebootSending}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-[11px] font-semibold text-amber-200 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{uk ? 'Перезавантажити вузол' : 'Reboot node'}</span>
+                    </button>
+                  ) : (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleRebootNode}
+                        disabled={rebootSending}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-[11px] font-bold text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        <RotateCcw className={`w-3 h-3 ${rebootSending ? 'animate-spin' : ''}`} />
+                        <span>{uk ? 'Підтвердити' : 'Confirm'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReboot(false)}
+                        disabled={rebootSending}
+                        className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-rose-100 cursor-pointer"
+                      >
+                        {uk ? 'Скасувати' : 'Cancel'}
+                      </button>
+                    </div>
+                  )
+                )}
                 {traceRefreshErr && (
                   <span className="text-[11px] text-amber-300">{traceRefreshErr}</span>
+                )}
+                {rebootMsg && (
+                  <span className={`text-[11px] font-medium ${rebootMsg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>
+                    {rebootMsg.text}
+                  </span>
                 )}
               </div>
 

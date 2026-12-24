@@ -2269,6 +2269,14 @@ class MqttCloudService {
     }, 12000);
   }
 
+  public sendRebootNodeCommand(node: number): Promise<MqttCommandResult> {
+    return this.sendCommandAndWait({
+      id: this.nextCmdId('rbt'),
+      cmd: 'reboot_node',
+      node,
+    }, 12000);
+  }
+
   public publishMosfet(node: number, mask: number): boolean {
     const pub = this.ctrlClient?.connected ? this.ctrlClient : (this.client?.connected ? this.client : null);
     if (!pub || !this.allowMosfet) return false;

@@ -90,6 +90,7 @@ struct MeshBasicInfoPayload {
 static_assert(sizeof(MeshHeader) + sizeof(MeshBasicInfoPayload) <= 250, "MeshBasicInfoPayload exceeds ESP-NOW 250B limit");
 
 #define MSG_OTA_REQUEST   0x15
+#define MSG_NODE_REBOOT   0x16  // Hub -> Node: Remote reboot
 #define MSG_OTA_STATUS    0x26
 
 #define OTA_NODE_ST_ACCEPTED    0
@@ -122,6 +123,12 @@ struct MeshOtaStatusPayload {
   char     versionStr[16];
   char     errorMsg[32];
 };
+
+struct MeshNodeRebootPayload {
+  uint32_t token;
+  uint8_t  reason;
+};
+static_assert(sizeof(MeshHeader) + sizeof(MeshNodeRebootPayload) <= 250, "MeshNodeRebootPayload exceeds ESP-NOW 250B limit");
 
 struct MeshCells1To16Payload {
   uint8_t  cellCount;
@@ -783,6 +790,9 @@ inline size_t hubNodeOtaBinSize = 0;
 inline bool pendingOtaReady = false;
 inline uint8_t pendingOtaTargetNodeId = 0;
 inline MeshOtaRequestPayload pendingOtaReq;
+inline uint32_t activeOtaRequestId = 0;
+inline volatile bool pendingRemoteReboot = false;
+inline unsigned long pendingRemoteRebootAtMs = 0;
 inline uint8_t knownHubMac[6] = {0};
 inline bool hasKnownHubMac = false;
 #endif
@@ -1126,7 +1136,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   uint8_t roleGuess = 0;
   if (hdr.ttl < MESH_MAX_TTL) {
     roleGuess = ROLE_REPEATER;
-  } else if (hdr.msgType == MSG_HEARTBEAT || hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM || hdr.msgType == MSG_OTA_REQUEST) {
+  } else if (hdr.msgType == MSG_HEARTBEAT || hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM || hdr.msgType == MSG_OTA_REQUEST || hdr.msgType == MSG_NODE_REBOOT) {
     roleGuess = ROLE_WIFI_HUB;
   } else if (hdr.msgType == MSG_BASIC_INFO || hdr.msgType == MSG_CELLS_1_16 || hdr.msgType == MSG_CELLS_17_24 || hdr.msgType == MSG_ACK_RESP) {
     roleGuess = ROLE_BMS_NODE;
@@ -1158,7 +1168,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       if (hip != 0) knownHubIp = hip;
     }
   }
-  if (hdr.ttl > 0 && hdr.msgType != MSG_OTA_REQUEST) {
+  if (hdr.ttl > 0 && hdr.msgType != MSG_OTA_REQUEST && hdr.msgType != MSG_NODE_REBOOT) {
     uint8_t nextIdx = (relayWriteIdx + 1) % RELAY_QUEUE_SIZE;
     if (nextIdx != relayReadIdx) {
       RelaySlot& slot = relayQueue[relayWriteIdx];
@@ -1197,6 +1207,19 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   if (hdr.nodeId == 1) return; // Reserved ID=1: ignore directed OTA/commands
   bool matchesOtaId = (hdr.nodeId >= 2 && hdr.nodeId <= MESH_MAX_NODES) &&
                       (hdr.nodeId == nodeId || findSlotByVirtualNodeId(hdr.nodeId) >= 0);
+  if (hdr.msgType == MSG_NODE_REBOOT && payloadLen >= sizeof(MeshNodeRebootPayload)) {
+    if (!matchesOtaId) return;
+    if (!hasKnownHubMac || srcMac == nullptr || memcmp(srcMac, knownHubMac, 6) != 0 || hdr.ttl != MESH_MAX_TTL) {
+      Serial.printf("[Node] Ignored untrusted MSG_NODE_REBOOT (ttl=%d, hasKnownHubMac=%d)\n",
+                    hdr.ttl, hasKnownHubMac ? 1 : 0);
+      return;
+    }
+    Serial.printf("[Node] Remote reboot requested for nid=%u; restarting in 250 ms\n",
+                  (unsigned)hdr.nodeId);
+    pendingRemoteReboot = true;
+    pendingRemoteRebootAtMs = millis() + 250UL;
+    return;
+  }
   if (hdr.msgType == MSG_OTA_REQUEST && payloadLen >= sizeof(MeshOtaRequestPayload)) {
     MeshOtaRequestPayload req;
     memcpy(&req, payload, sizeof(req));
@@ -1242,6 +1265,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     if (!nodeOtaInProgress && !pendingOtaReady) {
       pendingOtaReq = req;
       pendingOtaTargetNodeId = hdr.nodeId;
+      activeOtaRequestId = req.otaId;
       pendingOtaReady = true;
       Serial.printf("[Node-OTA] Accepted OTA request id=%u for key=%s (nid=%u, mode=%s)\n",
                     req.otaId, req.imageKey, (unsigned)hdr.nodeId,
@@ -1251,6 +1275,10 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       st.otaId = req.otaId;
       st.state = OTA_NODE_ST_ACCEPTED;
       sendMeshPacket(MSG_OTA_STATUS, hdr.nodeId, MESH_MAX_TTL, &st, sizeof(st));
+    } else if (req.otaId != activeOtaRequestId) {
+      Serial.printf("[Node-OTA] Rejected: busy_ota (reqId=%u, activeId=%u)\n",
+                    (unsigned)req.otaId, (unsigned)activeOtaRequestId);
+      sendOtaReject(hdr.nodeId, 1, "busy_ota");
     }
     return;
   }
@@ -1688,12 +1716,12 @@ inline void processNodeOta() {
       yield();
     }
     WiFi.disconnect(false);
+    pendingOtaReady = false;
     nodeOtaInProgress = false;
-    if (bleDeinitialized) {
-      Serial.println("[Node-OTA] Rebooting to restore BLE stack after deinit(true)...");
-      delay(400);
-      ESP.restart();
-    }
+    activeOtaRequestId = 0;
+    Serial.println("[Node-OTA] Resetting OTA state and rebooting in 400 ms...");
+    delay(400);
+    ESP.restart();
   };
 
   // Repeat OTA_NODE_ST_ACCEPTED 3x with 60 ms spacing before BLE deinit (broadcast has no ACK)
@@ -1748,6 +1776,9 @@ inline void processNodeOta() {
 
     unsigned long startConn = millis();
     while (WiFi.status() != WL_CONNECTED && (millis() - startConn) < 20000UL) {
+      if (pendingRemoteReboot && (long)(millis() - pendingRemoteRebootAtMs) >= 0) {
+        ESP.restart();
+      }
       delay(150);
       yield();
     }
@@ -1855,6 +1886,9 @@ inline void processNodeOta() {
     } else if (!stream->connected()) {
       break;
     } else {
+      if (pendingRemoteReboot && (long)(millis() - pendingRemoteRebootAtMs) >= 0) {
+        ESP.restart();
+      }
       delay(10);
       yield();
     }
@@ -1954,6 +1988,9 @@ inline void processNodeOta() {
       readTimedOut = true;
       break;
     } else {
+      if (pendingRemoteReboot && (long)(millis() - pendingRemoteRebootAtMs) >= 0) {
+        ESP.restart();
+      }
       delay(5);
       yield();
     }
@@ -2243,6 +2280,26 @@ inline bool sendMeshOtaRequest(uint8_t targetNode, const MeshOtaRequestPayload& 
   uint16_t reqId = nextPacketId();
   return sendMeshPacket(MSG_OTA_REQUEST, targetNode, MESH_MAX_TTL, &req, sizeof(req), reqId);
 }
+
+inline bool sendMeshNodeReboot(uint8_t targetNode, uint8_t reason = 1) {
+  if (!meshInitialized || meshRadioScanLocked) return false;
+  if (targetNode < 2 || targetNode > MESH_MAX_NODES) return false;
+  MeshNodeRebootPayload p;
+  p.token = (uint32_t)millis() ^ (uint32_t)random(1000, 999999);
+  p.reason = reason;
+  bool anyOk = false;
+  for (int i = 0; i < 3; i++) {
+    uint16_t reqId = nextPacketId();
+    if (sendMeshPacket(MSG_NODE_REBOOT, targetNode, MESH_MAX_TTL, &p, sizeof(p), reqId)) {
+      anyOk = true;
+    }
+    if (i < 2) {
+      delay(80);
+      yield();
+    }
+  }
+  return anyOk;
+}
 #endif
 
 // ─── BOOT Button & Auto-Sleep Controller ──────────────────
@@ -2425,6 +2482,10 @@ inline void handleMesh() {
   sendDeviceInfoIfDue(now);
   return;
 #elif defined(FW_ROLE_NODE)
+  if (pendingRemoteReboot && (long)(millis() - pendingRemoteRebootAtMs) >= 0) {
+    Serial.println("[Node] Executing pending remote reboot...");
+    ESP.restart();
+  }
   processNodeOta();
   processPendingNodeCommand();
   sendDeviceInfoIfDue(now);
