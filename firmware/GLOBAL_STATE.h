@@ -709,13 +709,15 @@ inline void getBleSetupDeviceName(char* buf, size_t len) {
   uint32_t chip = (uint32_t)(ESP.getEfuseMac() & 0xFFFF);
   snprintf(buf, len, "JBD-Setup-%04X", (unsigned int)chip);
 }
+#endif
+
+// ble_provision.h (Repeater provides USB Serial ping/pong + inline no-op stubs)
 void initBleProvisioning();
 void stopBleProvisioning();
 void resumeBleProvisioning();
 void resetBleProvisioningStateForDeinit();
 void ensureBleProvisioningAdvertising();
 void handleBleProvisioning();
-#endif
 
 // wifi_manager.h
 bool startSTAConnection();

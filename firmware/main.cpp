@@ -9,9 +9,7 @@
 #endif
 #include "espnow_mesh.h"
 #include "mqtt_cloud.h"
-#if !defined(FW_ROLE_REPEATER)
 #include "ble_provision.h"
-#endif
 #include "display.h"
 #include "config_backup.h"
 #include "web_server.h"
