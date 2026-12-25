@@ -440,6 +440,17 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
     setTick((v) => v + 1);
   };
 
+  const handleResetError = () => {
+    mqttCloudService.dismissUnifiedOta({ clearRemote: true, clearAttempt: true });
+    if (status.source === 'wifi' && esp32WifiService.isConnected()) {
+      void fetch(`${esp32WifiService.getBaseUrl()}/api/ota/clear`, {
+        method: 'POST',
+        headers: esp32WifiService.getHeaders(),
+      }).catch(() => {});
+    }
+    setTick((v) => v + 1);
+  };
+
   return (
     <div
       role="status"
@@ -777,6 +788,14 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                     </div>
                   )
                 )}
+                <button
+                  type="button"
+                  onClick={handleResetError}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-[11px] font-semibold text-rose-100 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                  <span>{uk ? 'Скинути / Закрити' : 'Reset / Dismiss'}</span>
+                </button>
                 {traceRefreshErr && (
                   <span className="text-[11px] text-amber-300">{traceRefreshErr}</span>
                 )}

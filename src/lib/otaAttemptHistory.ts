@@ -162,6 +162,15 @@ class OtaAttemptHistoryManager {
     this.notify();
   }
 
+  public clearAttempt(target: 'hub' | 'node', nodeId: number) {
+    const deviceId = target === 'hub' || nodeId <= 1 ? 'hub' : `node_${nodeId}`;
+    if (this.attempts[deviceId]) {
+      delete this.attempts[deviceId];
+      this.saveAttempts();
+      this.notify();
+    }
+  }
+
   public setDismissedBanner(sig: string, tsSec: number) {
     this.dismissedBanner = {
       sig,

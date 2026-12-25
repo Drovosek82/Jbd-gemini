@@ -1515,15 +1515,21 @@ class Esp32WifiService {
             this.knownCount = typeof data.knownCount === 'number'
               ? Number(data.knownCount)
               : this.nodesList.filter(isNodeKnown).length;
-            if (this.wifiOtaStatus?.phase === 'rebooting') {
+            const canRecoverTimeout =
+              this.wifiOtaStatus?.phase === 'error' &&
+              this.wifiOtaStatus?.error === 'node_ota_timeout';
+            if (this.wifiOtaStatus && (this.wifiOtaStatus.phase === 'rebooting' || canRecoverTimeout)) {
               const s = this.wifiOtaStatus;
+              const targetVer = s.expectedVersion || (canRecoverTimeout ? s.version : undefined);
               if (s.target === 'hub') {
                 const ver = String(data.fwVersion || '');
-                if (!s.expectedVersion || ver === s.expectedVersion) {
+                if ((!canRecoverTimeout && !targetVer) || (targetVer && ver === targetVer)) {
                   const finalVer = ver || s.version;
                   this.wifiOtaStatus = {
                     ...s,
                     phase: 'done',
+                    error: undefined,
+                    message: undefined,
                     progress: 100,
                     bytesDone: s.bytesTotal || s.bytesDone,
                     version: finalVer,
@@ -1532,6 +1538,9 @@ class Esp32WifiService {
                     startedInSession: true,
                     updatedAt: Date.now(),
                   };
+                  this.hubOtaState = 'idle';
+                  this.hubOtaMessage = '';
+                  this.hubOtaPercent = 100;
                   otaAttemptHistory.recordAttempt({
                     target: 'hub',
                     nodeId: 1,
@@ -1542,11 +1551,13 @@ class Esp32WifiService {
                 }
               } else {
                 const nd = this.nodesList.find((x) => x.id === s.nodeId);
-                if (nd?.online && (!s.expectedVersion || nd.version === s.expectedVersion)) {
+                if (nd?.online && ((!canRecoverTimeout && !targetVer) || (targetVer && nd.version === targetVer))) {
                   const finalVer = nd.version || s.version;
                   this.wifiOtaStatus = {
                     ...s,
                     phase: 'done',
+                    error: undefined,
+                    message: undefined,
                     progress: 100,
                     bytesDone: s.bytesTotal || s.bytesDone,
                     version: finalVer,
@@ -1555,6 +1566,16 @@ class Esp32WifiService {
                     startedInSession: true,
                     updatedAt: Date.now(),
                   };
+                  if (this.nodeOtaStatus && this.nodeOtaStatus.node === s.nodeId) {
+                    this.nodeOtaStatus = {
+                      active: false,
+                      node: s.nodeId,
+                      state: 'ok',
+                      percent: 100,
+                      version: finalVer,
+                      updatedAt: Date.now(),
+                    };
+                  }
                   otaAttemptHistory.recordAttempt({
                     target: 'node',
                     nodeId: s.nodeId,

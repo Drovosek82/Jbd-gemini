@@ -1110,6 +1110,27 @@ inline void endHubNodeOta(bool success, const char* finalErr = "", const char* d
   }
 }
 
+inline bool clearHubOtaErrorState() {
+  if (hubNodeOtaActive || mqttOtaRequested) return false;
+  hubNodeOtaErrorAtMs = 0;
+  mqttHubOtaErrorAtMs = 0;
+  hubNodeOtaStateStr = "idle";
+  hubNodeOtaError = "";
+  hubNodeOtaPercent = 0;
+  mqttOtaState = "idle";
+  mqttOtaMessage = "";
+  mqttOtaPercent = 0;
+  otaStatusPhase = "idle";
+  otaStatusError = "";
+  otaSetUnifiedState("hub", 1, "idle", 0, 0, 0, "");
+  mqttPublishUnifiedOtaStatus(true);
+  if (hubNodeOtaTargetNode > 0) {
+    mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "idle", 0, hubNodeOtaVersion.c_str(), "", "idle", 0, 0, true, "");
+  }
+  mqttPublishState();
+  return true;
+}
+
 inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   auto failPrecheck = [&](const char* errCode) {
     hubNodeOtaTargetNode = targetNode;
@@ -1715,7 +1736,11 @@ inline void handleHubNodeOtaLoop() {
   }
 
   // 2. Reboot wait check: 3 min
-  if (hubNodeOtaRebootWaitStartMs > 0) {
+  // Also recover if s=4 (REBOOTING) was lost in ESP-NOW broadcast while node was verifying/rebooting
+  bool canVerifyVersionOnline =
+    (hubNodeOtaRebootWaitStartMs > 0) ||
+    (hubNodeOtaStateStr == "verifying" && hubNodeOtaBytesSent > 0 && hubNodeOtaBytesSent >= hubNodeOtaBinSize);
+  if (canVerifyVersionOnline) {
     if (hubNodes != nullptr && hubNodeOtaTargetNode >= 1 && hubNodeOtaTargetNode <= MESH_MAX_NODES) {
       HubNodeState& nodeSt = hubNodes[hubNodeOtaTargetNode - 1];
       if (isHubNodeOnline(hubNodeOtaTargetNode - 1)) {
@@ -1728,7 +1753,7 @@ inline void handleHubNodeOtaLoop() {
         }
       }
     }
-    if ((curNow >= hubNodeOtaRebootWaitStartMs) && (curNow - hubNodeOtaRebootWaitStartMs > 180000UL)) {
+    if (hubNodeOtaRebootWaitStartMs > 0 && (curNow >= hubNodeOtaRebootWaitStartMs) && (curNow - hubNodeOtaRebootWaitStartMs > 180000UL)) {
       unsigned long dtRbt = curNow - hubNodeOtaRebootWaitStartMs;
       otaTracePush("timeout reboot dtR=%lu dtS=%lu dtP=%lu st=%s",
                    dtRbt, dtStart, dtProg, hubNodeOtaStateStr.c_str());
@@ -1737,7 +1762,7 @@ inline void handleHubNodeOtaLoop() {
       endHubNodeOta(false, "node_ota_timeout");
       return;
     }
-    return;
+    if (hubNodeOtaRebootWaitStartMs > 0) return;
   }
 
   // 3. Node did not answer in 20s (node_connecting / accepted clear this via hubNodeOtaConfirmed)
@@ -1883,6 +1908,14 @@ inline void processPendingMqttCommand() {
       return;
     }
     startHubNodeOta((uint8_t)n, cmdId);
+    return;
+  }
+
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "clear_ota") {
+    if (!checkControlEnvelope("clear_ota", n)) return;
+    rememberMqttCmdId(cmdId);
+    bool cleared = clearHubOtaErrorState();
+    mqttPublishCmdResult(cmdId, "clear_ota", n, cleared, cleared, cleared ? "" : "ota_in_progress");
     return;
   }
 
@@ -2406,6 +2439,20 @@ inline void handleMqttCloud() {
     mqttStartCmdSubProbe();
   }
   if (!hubNodeOtaActive && !mqttOtaRequested) {
+    if (hubNodeOtaErrorAtMs > 0 && hubNodeOtaError == "node_ota_timeout" &&
+        hubNodes != nullptr && hubNodeOtaTargetNode >= 2 && hubNodeOtaTargetNode <= MESH_MAX_NODES &&
+        hubNodeOtaVersion.length() > 0 && isHubNodeOnline(hubNodeOtaTargetNode - 1) &&
+        String(hubNodes[hubNodeOtaTargetNode - 1].fwVersion) == hubNodeOtaVersion) {
+      hubNodeOtaErrorAtMs = 0;
+      otaTracePush("late online n=%u v=%s -> ok", (unsigned)hubNodeOtaTargetNode, hubNodeOtaVersion.c_str());
+      diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "N%u OTA late ok v=%s", (unsigned)hubNodeOtaTargetNode, hubNodeOtaVersion.c_str());
+      mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "ok", 100, hubNodeOtaVersion.c_str(), "", "done", otaStatusBytesTotal, otaStatusBytesTotal, true);
+      otaSetUnifiedState("node", hubNodeOtaTargetNode, "done", 100, otaStatusBytesTotal, otaStatusBytesTotal, "", hubNodeOtaVersion.c_str());
+      mqttOtaState = "success";
+      mqttOtaMessage = "ok";
+      mqttPublishUnifiedOtaStatus(true);
+      mqttPublishState();
+    }
     if (hubNodeOtaErrorAtMs > 0 && (now - hubNodeOtaErrorAtMs >= 60000UL)) {
       hubNodeOtaErrorAtMs = 0;
       uint8_t errNode = hubNodeOtaTargetNode;

@@ -2922,6 +2922,21 @@ inline void initWebServer() {
   server.on("/update",          HTTP_OPTIONS, handleOptions);
   server.on("/api/ota/status",  HTTP_GET,     handleApiOtaStatus);
   server.on("/api/ota/status",  HTTP_OPTIONS, handleOptions);
+  server.on("/api/ota/clear",   HTTP_POST, []() {
+    markWebActivity();
+    sendCorsHeaders();
+#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
+    bool ok = clearHubOtaErrorState();
+    server.send(ok ? 200 : 409, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"ota_in_progress\"}");
+#else
+    otaStatusPhase = "idle";
+    otaStatusError = "";
+    mqttOtaState = "idle";
+    mqttOtaMessage = "";
+    server.send(200, "application/json", "{\"ok\":true}");
+#endif
+  });
+  server.on("/api/ota/clear",   HTTP_OPTIONS, handleOptions);
   server.on("/api/diag",        HTTP_GET,     handleApiDiag);
   server.on("/api/diag",        HTTP_OPTIONS, handleOptions);
   server.on("/api/diag/events", HTTP_GET,     handleApiDiagEvents);

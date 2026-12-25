@@ -680,13 +680,17 @@ class MqttCloudService {
     this.notify();
   }
 
-  public dismissUnifiedOta() {
+  public dismissUnifiedOta(options?: { clearRemote?: boolean; clearAttempt?: boolean }) {
     this.clearOptimisticOtaTimer();
-    if (this.unifiedOtaStatus) {
-      const s = this.unifiedOtaStatus;
+    const prevTarget = this.unifiedOtaStatus;
+    if (prevTarget) {
+      const s = prevTarget;
       const sig = `${s.target}:${s.nodeId}:${s.phase}:${s.error || ''}:${s.version || ''}`;
       this.dismissedUnifiedOtaSig = sig;
       otaAttemptHistory.setDismissedBanner(sig, s.ts || 0);
+      if (options?.clearAttempt) {
+        otaAttemptHistory.clearAttempt(s.target, s.nodeId);
+      }
     }
     if (this.nodeOtaStatus) {
       const n = this.nodeOtaStatus;
@@ -697,20 +701,51 @@ class MqttCloudService {
     if (this.nodeOtaStatus && (this.nodeOtaStatus.state === 'ok' || this.nodeOtaStatus.state === 'error')) {
       this.nodeOtaStatus = null;
     }
+    if (this.otaState === 'error' || this.otaState === 'success') {
+      this.otaState = 'idle';
+      this.otaMessage = '';
+      this.otaPercent = 0;
+    }
+    if (this.selectedHubId) {
+      this.syncSelectedToCache(this.selectedHubId);
+    }
     esp32WifiService.dismissWifiOta();
+    if (
+      options?.clearRemote &&
+      this.ctrlState === 'connected' &&
+      this.ctrlClient?.connected &&
+      !this.isCmdSubBlocked &&
+      !this.legacyOnlyDetected
+    ) {
+      const prefix = sanitizeMqttPrefix(this.config.prefix);
+      const cmdTopic = this.getSelectedCmdTopic(prefix);
+      if (cmdTopic) {
+        const body = JSON.stringify({
+          id: `clr_${Date.now()}`,
+          ts: Math.floor(Date.now() / 1000),
+          cmd: 'clear_ota',
+          node: prevTarget?.nodeId || 0,
+        });
+        this.ctrlClient.publish(cmdTopic, body, { qos: 1, retain: false });
+      }
+    }
     this.notify();
   }
 
   private checkRebootCompletionFromLiveState() {
     const s = this.unifiedOtaStatus;
-    if (!s || s.phase !== 'rebooting') return;
+    const canRecoverTimeout = s?.phase === 'error' && s?.error === 'node_ota_timeout';
+    if (!s || (s.phase !== 'rebooting' && !canRecoverTimeout)) return;
+    const targetVer = s.expectedVersion || (canRecoverTimeout ? s.version : undefined);
     if (s.target === 'hub') {
       if (this.hubStatus === 'online' && this.fwVersion) {
-        if (!s.expectedVersion || this.fwVersion === s.expectedVersion) {
+        if ((!canRecoverTimeout && !targetVer) || (targetVer && this.fwVersion === targetVer)) {
           const now = Date.now();
           this.unifiedOtaStatus = {
             ...s,
             phase: 'done',
+            error: undefined,
+            message: undefined,
             progress: 100,
             bytesDone: s.bytesTotal || s.bytesDone,
             version: this.fwVersion,
@@ -734,12 +769,14 @@ class MqttCloudService {
       }
     } else {
       const nd = esp32WifiService.nodesList.find((n) => n.id === s.nodeId);
-      if (nd?.online && (!s.expectedVersion || nd.version === s.expectedVersion)) {
+      if (nd?.online && ((!canRecoverTimeout && !targetVer) || (targetVer && nd.version === targetVer))) {
         const now = Date.now();
         const finalVer = nd.version || s.version;
         this.unifiedOtaStatus = {
           ...s,
           phase: 'done',
+          error: undefined,
+          message: undefined,
           progress: 100,
           bytesDone: s.bytesTotal || s.bytesDone,
           version: finalVer,
@@ -749,6 +786,16 @@ class MqttCloudService {
           updatedAt: now,
           source: 'mqtt',
         };
+        if (this.nodeOtaStatus && this.nodeOtaStatus.node === s.nodeId) {
+          this.nodeOtaStatus = {
+            active: false,
+            node: s.nodeId,
+            state: 'ok',
+            percent: 100,
+            version: finalVer,
+            updatedAt: now,
+          };
+        }
         otaAttemptHistory.recordAttempt({
           target: 'node',
           nodeId: s.nodeId,
