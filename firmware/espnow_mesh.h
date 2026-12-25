@@ -876,6 +876,44 @@ inline uint16_t getHubReservedSlotsMaskEx(const uint8_t* excludeMac) {
   return mask;
 }
 
+inline const HubDeviceEntry* findOnlineHubDeviceByMac(const uint8_t mac[6]) {
+  if (!mac || !isMacNonZero(mac)) return nullptr;
+  for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+    const HubDeviceEntry& d = hubDevices[i];
+    if (!d.used || d.role != ROLE_BMS_NODE) continue;
+    if (!isHubDeviceOnline(d.lastSeenMs)) continue;
+    if (memcmp(d.mac, mac, 6) == 0) return &d;
+  }
+  return nullptr;
+}
+
+inline bool isHubNodeBoardOnline(uint8_t idx0to9) {
+  if (isHubNodeOnline(idx0to9)) return true;
+  if (!hubNodes || idx0to9 == 0 || idx0to9 >= MESH_MAX_NODES) return false;
+  const HubNodeState& st = hubNodes[idx0to9];
+  return st.hasBoundMac && findOnlineHubDeviceByMac(st.boundMac) != nullptr;
+}
+
+inline void getHubNodeEffectiveFwInfo(uint8_t idx0to9, String& outVersion, String& outImageKey) {
+  outVersion = "";
+  outImageKey = "";
+  if (!hubNodes || idx0to9 >= MESH_MAX_NODES) return;
+  const HubNodeState& st = hubNodes[idx0to9];
+  if (st.fwVersion[0] != '\0' && strcmp(st.fwVersion, "unknown") != 0) {
+    outVersion = String(st.fwVersion);
+  }
+  if (st.imageKey[0] != '\0' && strcmp(st.imageKey, "unknown") != 0) {
+    outImageKey = String(st.imageKey);
+  }
+  if (idx0to9 >= 1 && st.hasBoundMac && (outVersion.length() == 0 || outImageKey.length() == 0)) {
+    const HubDeviceEntry* dev = findOnlineHubDeviceByMac(st.boundMac);
+    if (dev != nullptr) {
+      if (outVersion.length() == 0 && dev->fwVersion[0] != '\0') outVersion = String(dev->fwVersion);
+      if (outImageKey.length() == 0 && dev->imageKey[0] != '\0') outImageKey = String(dev->imageKey);
+    }
+  }
+}
+
 inline void _saveHubDevicesNvs() {
   Preferences p;
   p.begin("hub_devs", false);

@@ -776,6 +776,8 @@ bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, uint8_t& outStatus)
 bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_EEPROM_REGS], uint16_t outErrors[MESH_ERROR_CNTS], uint8_t& outStatus);
 bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs[MESH_EEPROM_REGS], uint64_t writeMask, uint8_t& outStatus);
 bool isHubNodeOnline(uint8_t idx0to9);
+bool isHubNodeBoardOnline(uint8_t idx0to9);
+void getHubNodeEffectiveFwInfo(uint8_t idx0to9, String& outVersion, String& outImageKey);
 void loadHubKnownState();
 bool isHubNodeKnown(uint8_t idx0to9);
 uint8_t getHubKnownCount();

@@ -7,6 +7,7 @@ export interface MeshNodeInfo {
   id: number;
   name: string;
   online: boolean;
+  boardOnline?: boolean;
   bmsConnected: boolean;
   lastSeenSec: number;
   voltage: number;
@@ -1547,6 +1548,7 @@ class Esp32WifiService {
                     reserved: isReserved,
                     reserveReason,
                     online: rawOnline,
+                    boardOnline: isExplicitlyUnboundEmptyRemote ? false : Boolean(n.boardOnline),
                     bmsConnected: isExplicitlyUnboundEmptyRemote ? false : Boolean(n.bmsConnected),
                     lastSeenSec,
                     voltage: Number(n.voltage || 0),
@@ -1614,8 +1616,16 @@ class Esp32WifiService {
                 }
               } else {
                 const nd = this.nodesList.find((x) => x.id === s.nodeId);
-                if (nd?.online && ((!canRecoverTimeout && !targetVer) || (targetVer && nd.version === targetVer))) {
-                  const finalVer = nd.version || s.version;
+                const ndMac = (nd?.boundMac || nd?.mac || '').trim().toUpperCase();
+                const dev = ndMac
+                  ? this.devicesRegistry.list.find(
+                      (d) => d.role === 1 && !d.self && d.online && d.mac.trim().toUpperCase() === ndMac
+                    )
+                  : undefined;
+                const ndBoardOnline = Boolean(nd?.online || nd?.boardOnline || (nd?.bound && dev));
+                const ndVer = (nd?.version && nd.version !== 'unknown' ? nd.version : '') || dev?.version || '';
+                if (ndBoardOnline && ((!canRecoverTimeout && !targetVer) || (targetVer && ndVer === targetVer))) {
+                  const finalVer = ndVer || s.version;
                   this.wifiOtaStatus = {
                     ...s,
                     phase: 'done',

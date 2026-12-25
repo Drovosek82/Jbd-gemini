@@ -472,11 +472,19 @@ inline void mqttPublishState() {
       o["known"] = known;
       o["reserved"] = isReserved;
       o["reserveReason"] = getHubSlotReserveReason(i);
-      o["name"] = String(st.name);
+      const HubDeviceEntry* liveDev = (i >= 1 && st.hasBoundMac) ? findOnlineHubDeviceByMac(st.boundMac) : nullptr;
+      bool boardOnline = online || (liveDev != nullptr);
+      String effName = st.name[0] ? String(st.name) : (liveDev && liveDev->name[0] ? String(liveDev->name) : "");
+      String effImgKey = st.imageKey[0] ? String(st.imageKey) : (liveDev && liveDev->imageKey[0] ? String(liveDev->imageKey) : "");
+      String effVer = (st.fwVersion[0] && strcmp(st.fwVersion, "unknown") != 0)
+        ? String(st.fwVersion)
+        : (liveDev && liveDev->fwVersion[0] ? String(liveDev->fwVersion) : String(st.fwVersion));
+      o["name"] = effName;
       o["bmsName"] = String(st.bmsName);
       o["online"] = online;
+      o["boardOnline"] = boardOnline;
       o["bmsConnected"] = online && st.bmsConnected;
-      o["lastSeenSec"] = (i == 0) ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL);
+      o["lastSeenSec"] = (i == 0) ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : (liveDev ? (unsigned long)((now - liveDev->lastSeenMs) / 1000UL) : 999999UL));
       o["voltage"] = st.totalVoltage;
       o["current"] = st.current;
       o["limitA"] = st.limitA;
@@ -487,10 +495,10 @@ inline void mqttPublishState() {
       o["capacityTotal"] = st.capacityTotal;
       o["cellCount"] = st.cellCount;
       o["fetStatus"] = online && st.bmsConnected ? st.fetStatus : 0;
-      o["imageKey"] = String(st.imageKey);
-      o["version"] = String(st.fwVersion);
+      o["imageKey"] = effImgKey;
+      o["version"] = effVer;
       o["chip"] = String(st.chipCode);
-      o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
+      o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : (liveDev && liveDev->staIp != 0 ? IPAddress(liveDev->staIp).toString() : "");
       uint8_t effChem = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
       o["chem"] = chemCodeToStr(effChem);
       o["covpMv"] = st.covpMv;
@@ -1193,13 +1201,13 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     failPrecheck("invalid_node");
     return false;
   }
-  if (hubNodes == nullptr || !isHubNodeOnline(targetNode - 1)) {
+  if (hubNodes == nullptr || !isHubNodeBoardOnline(targetNode - 1)) {
     failPrecheck("node_offline");
     return false;
   }
 
-  HubNodeState& nodeSt = hubNodes[targetNode - 1];
-  String imgKey = String(nodeSt.imageKey);
+  String effVer, imgKey;
+  getHubNodeEffectiveFwInfo(targetNode - 1, effVer, imgKey);
   imgKey.trim();
   if (imgKey.length() == 0 || imgKey == "unknown") {
     failPrecheck("unknown_image_key");
@@ -1760,11 +1768,12 @@ inline void handleHubNodeOtaLoop() {
     (hubNodeOtaStateStr == "verifying" && hubNodeOtaBytesSent > 0 && hubNodeOtaBytesSent >= hubNodeOtaBinSize);
   if (canVerifyVersionOnline) {
     if (hubNodes != nullptr && hubNodeOtaTargetNode >= 1 && hubNodeOtaTargetNode <= MESH_MAX_NODES) {
-      HubNodeState& nodeSt = hubNodes[hubNodeOtaTargetNode - 1];
-      if (isHubNodeOnline(hubNodeOtaTargetNode - 1)) {
-        if (hubNodeOtaVersion.length() > 0 && String(nodeSt.fwVersion) == hubNodeOtaVersion) {
+      if (isHubNodeBoardOnline(hubNodeOtaTargetNode - 1)) {
+        String liveVer, liveKey;
+        getHubNodeEffectiveFwInfo(hubNodeOtaTargetNode - 1, liveVer, liveKey);
+        if (hubNodeOtaVersion.length() > 0 && liveVer == hubNodeOtaVersion) {
           Serial.printf("[Hub-Node-OTA] Node %d returned with target version %s! OTA SUCCESS\n",
-                        hubNodeOtaTargetNode, nodeSt.fwVersion);
+                        hubNodeOtaTargetNode, liveVer.c_str());
           mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "ok", 100, hubNodeOtaVersion.c_str(), "", "done", (uint32_t)hubNodeOtaBinSize, (uint32_t)hubNodeOtaBinSize, true);
           endHubNodeOta(true);
           return;
@@ -2474,10 +2483,11 @@ inline void handleMqttCloud() {
     mqttStartCmdSubProbe();
   }
   if (!hubNodeOtaActive && !mqttOtaRequested) {
+    String lateVer, lateKey;
     if (hubNodeOtaErrorAtMs > 0 && hubNodeOtaError == "node_ota_timeout" &&
         hubNodes != nullptr && hubNodeOtaTargetNode >= 2 && hubNodeOtaTargetNode <= MESH_MAX_NODES &&
-        hubNodeOtaVersion.length() > 0 && isHubNodeOnline(hubNodeOtaTargetNode - 1) &&
-        String(hubNodes[hubNodeOtaTargetNode - 1].fwVersion) == hubNodeOtaVersion) {
+        hubNodeOtaVersion.length() > 0 && isHubNodeBoardOnline(hubNodeOtaTargetNode - 1) &&
+        (getHubNodeEffectiveFwInfo(hubNodeOtaTargetNode - 1, lateVer, lateKey), lateVer == hubNodeOtaVersion)) {
       hubNodeOtaErrorAtMs = 0;
       otaTracePush("late online n=%u v=%s -> ok", (unsigned)hubNodeOtaTargetNode, hubNodeOtaVersion.c_str());
       diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "N%u OTA late ok v=%s", (unsigned)hubNodeOtaTargetNode, hubNodeOtaVersion.c_str());

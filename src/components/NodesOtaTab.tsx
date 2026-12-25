@@ -27,7 +27,11 @@ import {
   getBatterySubtitle,
 } from '../lib/esp32WifiService';
 import { bleManager } from '../lib/bleManager';
-import { firmwareUpdates, resolveLocalizedNotes } from '../lib/firmwareUpdates';
+import {
+  firmwareUpdates,
+  resolveBoundNodeLiveState,
+  resolveLocalizedNotes,
+} from '../lib/firmwareUpdates';
 import { langManager, translations } from '../lib/i18n';
 import { FirmwareManifest } from '../lib/espWebFlasher';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
@@ -244,18 +248,37 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
       const wn = wifiLive ? wifiNodes.find((n) => n.id === id) : undefined;
       if (mn?.local || wn?.local) continue;
 
-      const rawOnline = mn ? Boolean(mn.online) : wn ? Boolean(wn.online) : false;
-      if (!rawOnline) continue;
+      const activeNode = wn || mn;
+      const live = resolveBoundNodeLiveState(
+        activeNode
+          ? {
+              ...activeNode,
+              bound: Boolean(activeNode.bound ?? mn?.bound ?? wn?.bound),
+              boundMac: activeNode.boundMac || mn?.boundMac || wn?.boundMac || '',
+              mac: activeNode.mac || mn?.mac || wn?.mac || '',
+              boardOnline: Boolean(activeNode.boardOnline || mn?.boardOnline || wn?.boardOnline),
+              online: Boolean(mn ? mn.online : wn?.online),
+              version:
+                (mn?.version && mn.version !== 'unknown' ? mn.version : '') ||
+                (wn?.version && wn.version !== 'unknown' ? wn.version : '') ||
+                activeNode.version ||
+                '',
+              imageKey: mn?.imageKey || wn?.imageKey || '',
+              name: mn?.name || wn?.name || '',
+              chip: mn?.chip || wn?.chip || '',
+            }
+          : undefined
+      );
+      if (!live.online) continue;
 
-      const activeNode = mn || wn;
-      const bmsConnected = Boolean(activeNode?.bmsConnected);
-      const rawName = activeNode?.name || '';
-      const rawBmsName = (activeNode?.bmsName || '').trim();
+      const bmsConnected = Boolean(mn?.bmsConnected ?? wn?.bmsConnected);
+      const rawName = live.name || '';
+      const rawBmsName = (mn?.bmsName || wn?.bmsName || '').trim();
       const name = getBatteryDisplayName(id, rawName, rawBmsName, lang === 'uk');
       const bmsSub = getBatterySubtitle(id, rawName, rawBmsName, lang === 'uk');
-      const imageKey = activeNode?.imageKey || '';
-      const version = activeNode?.version || 'unknown';
-      const chip = activeNode?.chip || (imageKey.includes('c3') ? 'ESP32-C3' : imageKey.includes('s3') ? 'ESP32-S3' : '');
+      const imageKey = live.imageKey;
+      const version = live.version;
+      const chip = live.chip || (imageKey.includes('c3') ? 'ESP32-C3' : imageKey.includes('s3') ? 'ESP32-S3' : '');
 
       const ev = firmwareUpdates.evaluateVersion(imageKey, version);
       const latestVer = ev.latestVersion;
@@ -285,7 +308,7 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     }
 
     return result;
-  }, [manifest, mqttCloudService.lastState, mqttCloudService.hubStatus, mqttCloudService.lastUpdateMs, esp32WifiService.nodesList, esp32WifiService.isDemoMode, esp32WifiService.status.state, esp32WifiService.lastNodesFetchMs, bleManager.isSimulationMode, lang, tick]);
+  }, [manifest, mqttCloudService.lastState, mqttCloudService.hubStatus, mqttCloudService.lastUpdateMs, esp32WifiService.nodesList, esp32WifiService.devicesRegistry.list, esp32WifiService.isDemoMode, esp32WifiService.status.state, esp32WifiService.lastNodesFetchMs, bleManager.isSimulationMode, lang, tick]);
 
   const mqttNodeOta = mqttCloudService.nodeOtaStatus;
   const wifiNodeOta = esp32WifiService.nodeOtaStatus;

@@ -785,9 +785,17 @@ class MqttCloudService {
       }
     } else {
       const nd = esp32WifiService.nodesList.find((n) => n.id === s.nodeId);
-      if (nd?.online && ((!canRecoverTimeout && !targetVer) || (targetVer && nd.version === targetVer))) {
+      const ndMac = (nd?.boundMac || nd?.mac || '').trim().toUpperCase();
+      const dev = ndMac
+        ? esp32WifiService.devicesRegistry.list.find(
+            (d) => d.role === 1 && !d.self && d.online && d.mac.trim().toUpperCase() === ndMac
+          )
+        : undefined;
+      const ndBoardOnline = Boolean(nd?.online || nd?.boardOnline || (nd?.bound && dev));
+      const ndVer = (nd?.version && nd.version !== 'unknown' ? nd.version : '') || dev?.version || '';
+      if (ndBoardOnline && ((!canRecoverTimeout && !targetVer) || (targetVer && ndVer === targetVer))) {
         const now = Date.now();
-        const finalVer = nd.version || s.version;
+        const finalVer = ndVer || s.version;
         this.unifiedOtaStatus = {
           ...s,
           phase: 'done',
@@ -1943,6 +1951,7 @@ class MqttCloudService {
         reserved: isReserved,
         reserveReason,
         online: hubIsOnline ? rawOnline : false,
+        boardOnline: hubIsOnline && !isExplicitlyUnboundEmptyRemote ? Boolean(n.boardOnline) : false,
         bmsConnected: isExplicitlyUnboundEmptyRemote ? false : Boolean(n.bmsConnected),
         lastSeenSec,
         voltage: Number(n.voltage || 0),

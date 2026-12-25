@@ -454,11 +454,19 @@ inline void handleApiNodes() {
       o["known"] = known;
       o["reserved"] = isReserved;
       o["reserveReason"] = getHubSlotReserveReason(i);
-      o["name"] = sanitizeJsonString(String(st.name));
+      const HubDeviceEntry* liveDev = (i >= 1 && st.hasBoundMac) ? findOnlineHubDeviceByMac(st.boundMac) : nullptr;
+      bool boardOnline = online || (liveDev != nullptr);
+      String effName = st.name[0] ? String(st.name) : (liveDev && liveDev->name[0] ? String(liveDev->name) : "");
+      String effImgKey = st.imageKey[0] ? String(st.imageKey) : (liveDev && liveDev->imageKey[0] ? String(liveDev->imageKey) : "");
+      String effVer = (st.fwVersion[0] && strcmp(st.fwVersion, "unknown") != 0)
+        ? String(st.fwVersion)
+        : (liveDev && liveDev->fwVersion[0] ? String(liveDev->fwVersion) : (st.fwVersion[0] ? String(st.fwVersion) : ""));
+      o["name"] = sanitizeJsonString(effName);
       o["bmsName"] = sanitizeJsonString(String(st.bmsName));
       o["online"] = online;
+      o["boardOnline"] = boardOnline;
       o["bmsConnected"] = online && st.bmsConnected;
-      o["lastSeenSec"] = (i == 0) ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : 999999UL);
+      o["lastSeenSec"] = (i == 0) ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : (liveDev ? (unsigned long)((now - liveDev->lastSeenMs) / 1000UL) : 999999UL));
       o["voltage"] = st.totalVoltage;
       o["current"] = st.current;
       o["limitA"] = st.limitA;
@@ -467,10 +475,10 @@ inline void handleApiNodes() {
       o["power"] = pwr;
       o["capacityRemaining"] = st.capacityRemaining;
       o["capacityTotal"] = st.capacityTotal;
-      o["imageKey"] = st.imageKey[0] ? String(st.imageKey) : "";
-      o["version"] = st.fwVersion[0] ? String(st.fwVersion) : "";
+      o["imageKey"] = effImgKey;
+      o["version"] = effVer;
       o["chip"] = st.chipCode[0] ? String(st.chipCode) : "";
-      o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
+      o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : (liveDev && liveDev->staIp != 0 ? IPAddress(liveDev->staIp).toString() : "");
       uint8_t effChem = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
       o["chem"] = chemCodeToStr(effChem);
       o["covpMv"] = st.covpMv;

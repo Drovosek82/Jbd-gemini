@@ -4,7 +4,12 @@ import {
   FirmwareRole,
   ManifestImageEntry,
 } from './espWebFlasher';
-import { esp32WifiService, getBatteryDisplayName } from './esp32WifiService';
+import {
+  esp32WifiService,
+  getBatteryDisplayName,
+  MeshNodeInfo,
+  NetworkDeviceInfo,
+} from './esp32WifiService';
 import { bleManager } from './bleManager';
 import { mqttCloudService } from './mqttCloudService';
 import { langManager } from './i18n';
@@ -690,21 +695,22 @@ class FirmwareUpdatesService {
       source: activeSource,
     });
 
-    // 2. Live online Nodes (#2..#10)
+    // 2. Live online Nodes (#2..#10), including bound boards online without BMS via devicesRegistry
     for (const n of esp32WifiService.nodesList) {
       if (n.local || n.id === 1) continue;
-      if (!n.online) continue;
+      const live = resolveBoundNodeLiveState(n);
+      if (!live.online) continue;
       const devId = `node_${n.id}`;
-      const effectiveKey = n.imageKey || '';
-      const effectiveVer = n.version || 'unknown';
+      const effectiveKey = live.imageKey;
+      const effectiveVer = live.version;
       const ev = this.evaluateVersion(effectiveKey, effectiveVer);
       map.set(devId, {
         id: devId,
         nodeId: n.id,
-        name: getBatteryDisplayName(n.id, n.name, n.bmsName),
+        name: getBatteryDisplayName(n.id, live.name, n.bmsName),
         role: effectiveKey ? inferRoleFromKey(effectiveKey) : 'node',
         imageKey: effectiveKey,
-        chip: n.chip || inferChipFromKey(effectiveKey) || '',
+        chip: live.chip || inferChipFromKey(effectiveKey) || '',
         currentVersion: effectiveVer,
         latestVersion: ev.latestVersion,
         buildDate: ev.buildDate,
@@ -762,6 +768,48 @@ class FirmwareUpdatesService {
     this.saveDismissedToStorage();
     this.notify();
   }
+}
+
+export interface ResolvedBoundNodeLiveState {
+  online: boolean;
+  name: string;
+  version: string;
+  imageKey: string;
+  chip: string;
+  matchedDevice?: NetworkDeviceInfo;
+}
+
+/**
+ * Resolve effective online status & firmware metadata for a remote Node (#2..#10).
+ * Empty bound Nodes without BMS telemetry do not report online in nodes[], so fall
+ * back to the matching online entry in devicesRegistry (by boundMac/mac).
+ */
+export function resolveBoundNodeLiveState(
+  node?: Partial<MeshNodeInfo>
+): ResolvedBoundNodeLiveState {
+  if (!node) {
+    return { online: false, name: '', version: 'unknown', imageKey: '', chip: '' };
+  }
+  const mac = (node.boundMac || node.mac || '').trim().toUpperCase();
+  const matchedDevice: NetworkDeviceInfo | undefined = mac
+    ? esp32WifiService.devicesRegistry.list.find(
+        (d) =>
+          d.role === 1 &&
+          !d.self &&
+          d.online &&
+          (d.mac || '').trim().toUpperCase() === mac
+      )
+    : undefined;
+  const online = Boolean(
+    node.online || node.boardOnline || (node.bound && matchedDevice)
+  );
+  const rawVer =
+    node.version && node.version !== 'unknown' ? node.version : '';
+  const version = rawVer || matchedDevice?.version || 'unknown';
+  const imageKey = node.imageKey || matchedDevice?.imageKey || '';
+  const name = node.name || matchedDevice?.name || '';
+  const chip = node.chip || inferChipFromKey(imageKey) || '';
+  return { online, name, version, imageKey, chip, matchedDevice };
 }
 
 export const firmwareUpdates = new FirmwareUpdatesService();
