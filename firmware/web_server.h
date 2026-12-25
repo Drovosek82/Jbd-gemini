@@ -291,17 +291,15 @@ inline void handleApiEspnow() {
     jo["lastSeenSec"] = ageSec;
     jo["status"] = statusStr;
 #if defined(FW_ROLE_HUB)
-    uint8_t boundSlot = 0;
-    bool isBoundThisHub = isMacBoundToAnyNode(p.mac, &boundSlot);
+    bool isBoundThisHub = isHubDeviceMacBound(p.mac);
     bool slotBoundOther = false;
-    if (hubNodes && p.nodeId >= 2 && p.nodeId <= MESH_MAX_NODES) {
+    if (hubNodes && p.nodeId >= 1 && p.nodeId <= MESH_MAX_NODES) {
       const HubNodeState& bst = hubNodes[p.nodeId - 1];
-      if (bst.hasBoundMac && memcmp(bst.boundMac, p.mac, 6) != 0) {
+      if (bst.hasOwnerMac && memcmp(bst.ownerMac, p.mac, 6) != 0) {
         slotBoundOther = true;
       }
     }
     jo["bound"] = isBoundThisHub;
-    if (isBoundThisHub) jo["boundNodeId"] = boundSlot;
     jo["slotBound"] = slotBoundOther;
     bool isAvail = (p.roleGuess == ROLE_BMS_NODE && !isBoundThisHub && ageSec <= 120);
     jo["available"] = isAvail;
@@ -423,6 +421,7 @@ inline void handleApiNodes() {
   server.send(200, "application/json", res);
   return;
 #elif defined(FW_ROLE_HUB)
+  doc["hubLocalBatEnabled"] = hubLocalBatEnabled;
   float totalPower = 0.0f;
   float totalCap = 0.0f;
   float remCap = 0.0f;
@@ -434,10 +433,11 @@ inline void handleApiNodes() {
     for (int i = 0; i < MESH_MAX_NODES; i++) {
       HubNodeState& st = hubNodes[i];
       st.name[sizeof(st.name) - 1] = '\0';
-      bool isBoundOrLocal = (i == 0) || st.hasBoundMac;
-      bool isReserved = (i == 0) || st.hasBoundMac || isHubNodeKnown(i) || isHubNodeOnline(i);
-      bool online = isBoundOrLocal && isHubNodeOnline(i);
-      bool known = (i == 0) ? isHubNodeKnown(i) : (isHubNodeKnown(i) && st.hasBoundMac);
+      bool isLocalHubSlot = (i == 0 && hubLocalBatEnabled);
+      bool hasRemoteOwner = st.hasOwnerMac || (i >= 1 && st.hasBoundMac);
+      bool isReserved = isLocalHubSlot || hasRemoteOwner || isHubNodeKnown(i) || isHubNodeOnline(i);
+      bool online = (isLocalHubSlot || hasRemoteOwner) && isHubNodeOnline(i);
+      bool known = isLocalHubSlot ? isHubNodeKnown(i) : (isHubNodeKnown(i) && hasRemoteOwner);
       float pwr = st.totalVoltage * st.current;
       if (online) {
         onlineCnt++;
@@ -450,11 +450,12 @@ inline void handleApiNodes() {
 
       JsonObject o = arr.createNestedObject();
       o["id"] = i + 1;
-      if (i == 0) o["local"] = true;
+      if (isLocalHubSlot) o["local"] = true;
       o["known"] = known;
       o["reserved"] = isReserved;
       o["reserveReason"] = getHubSlotReserveReason(i);
-      const HubDeviceEntry* liveDev = (i >= 1 && st.hasBoundMac) ? findOnlineHubDeviceByMac(st.boundMac) : nullptr;
+      const uint8_t* devMacPtr = st.hasOwnerMac ? st.ownerMac : (st.hasBoundMac ? st.boundMac : nullptr);
+      const HubDeviceEntry* liveDev = (!isLocalHubSlot && devMacPtr != nullptr) ? findOnlineHubDeviceByMac(devMacPtr) : nullptr;
       bool boardOnline = online || (liveDev != nullptr);
       String effName = st.name[0] ? String(st.name) : (liveDev && liveDev->name[0] ? String(liveDev->name) : "");
       String effImgKey = st.imageKey[0] ? String(st.imageKey) : (liveDev && liveDev->imageKey[0] ? String(liveDev->imageKey) : "");
@@ -466,7 +467,7 @@ inline void handleApiNodes() {
       o["online"] = online;
       o["boardOnline"] = boardOnline;
       o["bmsConnected"] = online && st.bmsConnected;
-      o["lastSeenSec"] = (i == 0) ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : (liveDev ? (unsigned long)((now - liveDev->lastSeenMs) / 1000UL) : 999999UL));
+      o["lastSeenSec"] = isLocalHubSlot ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : (liveDev ? (unsigned long)((now - liveDev->lastSeenMs) / 1000UL) : 999999UL));
       o["voltage"] = st.totalVoltage;
       o["current"] = st.current;
       o["limitA"] = st.limitA;
@@ -483,10 +484,10 @@ inline void handleApiNodes() {
       o["chem"] = chemCodeToStr(effChem);
       o["covpMv"] = st.covpMv;
       o["cuvpMv"] = st.cuvpMv;
-      o["bound"] = st.hasBoundMac;
-      if (st.hasBoundMac) {
+      o["bound"] = !isLocalHubSlot && hasRemoteOwner;
+      if (!isLocalHubSlot && devMacPtr != nullptr) {
         char bMac[18];
-        formatMacAddress(st.boundMac, bMac, sizeof(bMac));
+        formatMacAddress(devMacPtr, bMac, sizeof(bMac));
         o["boundMac"] = String(bMac);
         o["mac"] = String(bMac);
       } else if (st.hasMac) {
@@ -567,11 +568,11 @@ inline void handleApiNodes() {
   int onlineCnt = 0;
   for (int i = 0; i < MAX_LOCAL_BMS; i++) {
     BmsSlot& sl = bmsSlots[i];
-    bool configured = (sl.mac.length() > 0 || sl.connected || sl.virtualNodeId >= 2);
+    bool configured = (sl.mac.length() > 0 || sl.connected || sl.virtualNodeId >= 1);
     if (!configured && i > 0) continue;
     JsonObject o = arr.createNestedObject();
     o["slot"] = i;
-    o["id"] = (sl.virtualNodeId >= 2) ? sl.virtualNodeId : nodeId;
+    o["id"] = (sl.virtualNodeId >= 1) ? sl.virtualNodeId : nodeId;
     o["virtualNodeId"] = sl.virtualNodeId;
     o["name"] = sanitizeJsonString(sl.name.length() > 0 ? sl.name : (i == 0 && nodeName.length() > 0 ? nodeName : ("Slot-" + String(i + 1))));
     o["bmsName"] = sanitizeJsonString(sl.bmsName);
@@ -679,6 +680,8 @@ inline void handleApiDevices() {
     o["lastSeenSec"] = ageSec;
     o["online"] = isOnl;
     o["self"] = isSelf;
+    o["bound"] = d.bound;
+    o["usedSlotsMask"] = d.usedSlotsMask;
   }
 
   String res;
@@ -720,6 +723,112 @@ inline void handleApiDevicesForget() {
     return;
   }
   server.send(200, "application/json", "{\"status\":\"ok\"}");
+#endif
+}
+
+// ─── handleApiDevicesBind — POST /api/devices/bind {mac} ──
+inline void handleApiDevicesBind() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+#if !defined(FW_ROLE_HUB)
+  server.send(404, "application/json", "{\"status\":\"error\",\"error\":\"Hub only\"}");
+  return;
+#else
+  String macStr = "";
+  if (server.hasArg("plain") && server.arg("plain").length() > 0) {
+    StaticJsonDocument<192> doc;
+    if (deserializeJson(doc, server.arg("plain"))) {
+      server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+      return;
+    }
+    if (doc.containsKey("mac")) macStr = doc["mac"].as<String>();
+  } else if (server.hasArg("mac")) {
+    macStr = server.arg("mac");
+  }
+  macStr.trim();
+  uint8_t targetMac[6];
+  if (!_parseMacStr(macStr, targetMac)) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"invalid_mac\"}");
+    return;
+  }
+  bool wasBound = isHubDeviceMacBound(targetMac);
+  if (!bindHubDeviceMac(targetMac)) {
+    server.send(500, "application/json", "{\"status\":\"error\",\"error\":\"bind_failed\"}");
+    return;
+  }
+  MeshHeartbeatPayload hb;
+  fillHubHeartbeatPayload(hb, millis());
+  sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+  delay(40);
+
+  bool acked = false;
+  uint8_t ackStatus = 255;
+  bool txOk = sendMeshHubBind(0, targetMac, true, acked, ackStatus);
+  if (acked && ackStatus == 2) {
+    if (!wasBound) unbindHubDeviceMac(targetMac);
+    server.send(409, "application/json", "{\"status\":\"error\",\"error\":\"node_bound_to_other_hub\"}");
+    return;
+  }
+  bool verified = acked && (ackStatus == 0);
+  char normMac[18];
+  formatMacAddress(targetMac, normMac, sizeof(normMac));
+  StaticJsonDocument<256> resp;
+  resp["status"] = txOk ? "ok" : "error";
+  resp["mac"] = normMac;
+  resp["bound"] = true;
+  resp["acked"] = acked;
+  resp["verified"] = verified;
+  resp["message"] = verified ? "bound" : (txOk ? "bound_local_unacked" : "espnow_tx_failed");
+  String res;
+  serializeJson(resp, res);
+  server.send(txOk ? 200 : 500, "application/json", res);
+#endif
+}
+
+// ─── handleApiDevicesUnbind — POST /api/devices/unbind {mac} ─
+inline void handleApiDevicesUnbind() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+#if !defined(FW_ROLE_HUB)
+  server.send(404, "application/json", "{\"status\":\"error\",\"error\":\"Hub only\"}");
+  return;
+#else
+  String macStr = "";
+  if (server.hasArg("plain") && server.arg("plain").length() > 0) {
+    StaticJsonDocument<192> doc;
+    if (deserializeJson(doc, server.arg("plain"))) {
+      server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+      return;
+    }
+    if (doc.containsKey("mac")) macStr = doc["mac"].as<String>();
+  } else if (server.hasArg("mac")) {
+    macStr = server.arg("mac");
+  }
+  macStr.trim();
+  uint8_t targetMac[6];
+  if (!_parseMacStr(macStr, targetMac)) {
+    server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"invalid_mac\"}");
+    return;
+  }
+  bool acked = false;
+  uint8_t ackStatus = 255;
+  sendMeshHubBind(0, targetMac, false, acked, ackStatus);
+  unbindHubDeviceMac(targetMac);
+  bool verified = acked && (ackStatus == 0);
+  char normMac[18];
+  formatMacAddress(targetMac, normMac, sizeof(normMac));
+  StaticJsonDocument<256> resp;
+  resp["status"] = "ok";
+  resp["mac"] = normMac;
+  resp["bound"] = false;
+  resp["acked"] = acked;
+  resp["verified"] = verified;
+  resp["message"] = verified ? "unbound" : "unbound_local_unacked";
+  String res;
+  serializeJson(resp, res);
+  server.send(200, "application/json", res);
 #endif
 }
 
@@ -799,11 +908,8 @@ inline void handleApiNodesBind() {
     server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"invalid_mac\"}");
     return;
   }
-  uint8_t prevBoundMac[6] = {0};
-  bool hadPrevBound = (hubNodes && hubNodes[id - 1].hasBoundMac);
-  if (hadPrevBound) memcpy(prevBoundMac, hubNodes[id - 1].boundMac, 6);
-
-  bindHubNodeMac((uint8_t)id, targetMac);
+  bool wasBound = isHubDeviceMacBound(targetMac);
+  bindHubDeviceMac(targetMac);
 
   MeshHeartbeatPayload hb;
   fillHubHeartbeatPayload(hb, millis());
@@ -814,8 +920,7 @@ inline void handleApiNodesBind() {
   uint8_t ackStatus = 255;
   bool txOk = sendMeshHubBind((uint8_t)id, targetMac, true, acked, ackStatus);
   if (acked && ackStatus == 2) {
-    if (hadPrevBound) bindHubNodeMac((uint8_t)id, prevBoundMac);
-    else unbindHubNodeMac((uint8_t)id);
+    if (!wasBound) unbindHubDeviceMac(targetMac);
     server.send(409, "application/json", "{\"status\":\"error\",\"error\":\"node_bound_to_other_hub\"}");
     return;
   }
@@ -860,14 +965,17 @@ inline void handleApiNodesUnbind() {
     server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"invalid_node\"}");
     return;
   }
-  bool hadBound = (hubNodes && hubNodes[id - 1].hasBoundMac);
+  bool hasMac = false;
   uint8_t oldMac[6] = {0};
-  if (hadBound) memcpy(oldMac, hubNodes[id - 1].boundMac, 6);
-
+  if (hubNodes) {
+    if (hubNodes[id - 1].hasOwnerMac) { memcpy(oldMac, hubNodes[id - 1].ownerMac, 6); hasMac = true; }
+    else if (hubNodes[id - 1].hasBoundMac) { memcpy(oldMac, hubNodes[id - 1].boundMac, 6); hasMac = true; }
+  }
   bool acked = false;
   uint8_t ackStatus = 255;
-  if (hadBound) {
+  if (hasMac) {
     sendMeshHubBind((uint8_t)id, oldMac, false, acked, ackStatus);
+    unbindHubDeviceMac(oldMac);
   }
   unbindHubNodeMac((uint8_t)id);
   forgetHubNode((uint8_t)id);
@@ -879,7 +987,7 @@ inline void handleApiNodesUnbind() {
   resp["acked"] = acked;
   resp["verified"] = verified;
   resp["knownCount"] = getHubKnownCount();
-  resp["message"] = verified ? "unbound" : (hadBound ? "unbound_local_unacked" : "not_bound");
+  resp["message"] = verified ? "unbound" : (hasMac ? "unbound_local_unacked" : "not_bound");
   String res;
   serializeJson(resp, res);
   server.send(200, "application/json", res);
@@ -926,7 +1034,7 @@ inline void handleApiBmsLimit() {
     hubNodes[0].loadState = bmsSlots[0].loadState;
   }
 #elif defined(FW_ROLE_NODE)
-  if (bmsSlots[slot].virtualNodeId >= 2 && bmsSlots[slot].virtualNodeId <= MESH_MAX_NODES) {
+  if (bmsSlots[slot].virtualNodeId >= 1 && bmsSlots[slot].virtualNodeId <= MESH_MAX_NODES) {
     meshBroadcastTelemetry(slot);
   }
 #endif
@@ -1118,8 +1226,12 @@ inline void handleData() {
   doc["maxSlots"] = MAX_LOCAL_BMS;
   doc["virtualNodeId"] = sl.virtualNodeId;
   doc["primaryNodeId"] = nodeId;
-  doc["nodeId"] = (sl.virtualNodeId >= 2) ? sl.virtualNodeId : nodeId;
-  doc["idReservedWarning"] = (nodeId == 1 || sl.virtualNodeId == 1);
+  doc["nodeId"] = (sl.virtualNodeId >= 1) ? sl.virtualNodeId : nodeId;
+#if defined(FW_ROLE_NODE)
+  doc["idReservedWarning"] = (nodeId == 1) || (sl.virtualNodeId == 1 && isHubReservedMaskFresh() && (hubReservedSlotsMask & 0x0001u) != 0);
+#else
+  doc["idReservedWarning"] = false;
+#endif
   doc["nodeName"] = sanitizeJsonString(sl.name.length() > 0 ? sl.name : nodeName);
   doc["bmsName"] = sanitizeJsonString(sl.bmsName);
   doc["bmsMac"] = sanitizeJsonString(sl.mac);
@@ -1317,6 +1429,7 @@ inline void handleApiCloud() {
     doc["board"] = FW_BOARD_CODE;
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
     doc["hubAllowed"] = true;
+    doc["hubLocalBatEnabled"] = hubLocalBatEnabled;
 #else
     doc["hubAllowed"] = false;
 #endif
@@ -1412,6 +1525,20 @@ inline void handleApiCloud() {
     if (tp < 0 || tp > 2) tp = 0;
     saveWifiTxPower((uint8_t)tp);
   }
+
+#if defined(FW_ROLE_HUB)
+  if (doc.containsKey("hubLocalBatEnabled")) {
+    bool en = doc["hubLocalBatEnabled"].as<bool>();
+    if (en != hubLocalBatEnabled) {
+      setHubLocalBatEnabled(en);
+      if (meshInitialized && !meshRadioScanLocked) {
+        MeshHeartbeatPayload hb;
+        fillHubHeartbeatPayload(hb, millis());
+        sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+      }
+    }
+  }
+#endif
 
   if (restartRequired) shouldRestart = true;
   server.send(200, "application/json",
@@ -1549,7 +1676,7 @@ inline void handleConnect() {
       server.send(400, "application/json", jsonErr(vErr));
       return;
     }
-    if (nextNid >= 2 && nextNid != prevNid) {
+    if (nextNid >= 1 && nextNid != prevNid) {
       if (isHubReservedMaskFresh() && isNodeSlotReservedByOther(nextNid, slot)) {
         char errBuf[96];
         snprintf(errBuf, sizeof(errBuf), STR_ERR_NODE_ID_TAKEN_HUB_FMT, (unsigned)nextNid);
@@ -1565,8 +1692,8 @@ inline void handleConnect() {
     selectedLocalSlot = (uint8_t)slot;
 #if defined(FW_ROLE_NODE)
     if (nextNid != prevNid) {
-      if (prevNid >= 2) clearNodeOfflineSlotSelected(prevNid);
-      if (nextNid >= 2) {
+      if (prevNid >= 1) clearNodeOfflineSlotSelected(prevNid);
+      if (nextNid >= 1) {
         if (!isHubReservedMaskFresh()) markNodeOfflineSlotSelected(nextNid);
         else clearNodeOfflineSlotSelected(nextNid);
       }
@@ -1633,7 +1760,7 @@ inline void handleApiBmsSlot() {
       return;
     }
 #if defined(FW_ROLE_NODE)
-    if (newNid >= 2 && newNid != sl.virtualNodeId) {
+    if (newNid >= 1 && newNid != sl.virtualNodeId) {
       if (isHubReservedMaskFresh() && isNodeSlotReservedByOther(newNid, slot)) {
         char errBuf[96];
         snprintf(errBuf, sizeof(errBuf), STR_ERR_NODE_ID_TAKEN_HUB_FMT, (unsigned)newNid);
@@ -1653,8 +1780,8 @@ inline void handleApiBmsSlot() {
   }
 #if defined(FW_ROLE_NODE)
   if (doc.containsKey("virtualNodeId") && newNid != oldSlotNid) {
-    if (oldSlotNid >= 2) clearNodeOfflineSlotSelected(oldSlotNid);
-    if (newNid >= 2) {
+    if (oldSlotNid >= 1) clearNodeOfflineSlotSelected(oldSlotNid);
+    if (newNid >= 1) {
       if (!isHubReservedMaskFresh()) markNodeOfflineSlotSelected(newNid);
       else clearNodeOfflineSlotSelected(newNid);
     }
@@ -1701,6 +1828,9 @@ inline void handleResetBMS() {
   int slot = parseSlotArg(selectedLocalSlot);
   disconnectBMS(slot);
   resetBMSConfig(slot);
+#if defined(FW_ROLE_NODE)
+  nodeForceDeviceInfoNow = true;
+#endif
   server.send(200, "application/json", "{\"status\":\"ok\",\"slot\":" + String(slot) + ",\"message\":\"BMS config reset\"}");
 #else
   server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"BMS config reset\"}");
@@ -2989,8 +3119,12 @@ inline void initWebServer() {
   });
   server.on("/api/node/unbind", HTTP_OPTIONS, handleOptions);
 #endif
-  server.on("/api/devices",      HTTP_GET,     handleApiDevices);
-  server.on("/api/devices",      HTTP_OPTIONS, handleOptions);
+  server.on("/api/devices",        HTTP_GET,     handleApiDevices);
+  server.on("/api/devices",        HTTP_OPTIONS, handleOptions);
+  server.on("/api/devices/bind",   HTTP_POST,    handleApiDevicesBind);
+  server.on("/api/devices/bind",   HTTP_OPTIONS, handleOptions);
+  server.on("/api/devices/unbind", HTTP_POST,    handleApiDevicesUnbind);
+  server.on("/api/devices/unbind", HTTP_OPTIONS, handleOptions);
   server.on("/api/devices/forget", HTTP_POST,    handleApiDevicesForget);
   server.on("/api/devices/forget", HTTP_OPTIONS, handleOptions);
   server.on("/api/history",     HTTP_GET,     handleApiHistory);

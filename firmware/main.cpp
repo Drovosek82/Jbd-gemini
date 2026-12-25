@@ -97,7 +97,7 @@ void setup() {
 #endif
 
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
-  if (hubNodes != nullptr) {
+  if (hubNodes != nullptr && hubLocalBatEnabled) {
     hubNodes[0].nodeId = 1;
     hubNodes[0].hasData = true;
     hubNodes[0].lastSeenMs = millis();
@@ -126,7 +126,7 @@ void setup() {
 
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
 static void syncLocalBmsToHubSlot0() {
-  if (hubNodes == nullptr) return;
+  if (hubNodes == nullptr || !hubLocalBatEnabled) return;
   if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
     return;
   }
@@ -213,8 +213,8 @@ void loop() {
 #if !defined(FW_ROLE_REPEATER)
 
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
-  // Hub polls single local BMS (slot 0 -> Node #1)
-  if (!nodeOtaInProgress && (millis() - lastBMSUpdate > BMS_UPDATE_INTERVAL)) {
+  // Hub polls single local BMS (slot 0 -> battery #1) when enabled
+  if (hubLocalBatEnabled && !nodeOtaInProgress && (millis() - lastBMSUpdate > BMS_UPDATE_INTERVAL)) {
     if (bmsSlots[0].connected && autoPolling && !bmsSlots[0].isBusy) {
       updateBMSData(0);
     }
@@ -228,7 +228,7 @@ void loop() {
   }
 
   static unsigned long lastBMSReconnect = 0;
-  if (!nodeOtaInProgress && !isScanning && bmsSlots[0].mac.length() > 0 && !bmsSlots[0].connected &&
+  if (hubLocalBatEnabled && !nodeOtaInProgress && !isScanning && bmsSlots[0].mac.length() > 0 && !bmsSlots[0].connected &&
       millis() - lastBMSReconnect > 25000) {
     lastBMSReconnect = millis();
     Serial.printf("[Main] Reconnecting Hub local BMS %s...\n", bmsSlots[0].mac.c_str());
@@ -248,7 +248,7 @@ void loop() {
       uint8_t s = (rrPollIdx + step) % MAX_LOCAL_BMS;
       BmsSlot& sl = bmsSlots[s];
       bool activeConnected = sl.connected && !sl.isBusy;
-      bool configuredOffline = (!sl.connected && sl.virtualNodeId >= 2 && sl.virtualNodeId <= MESH_MAX_NODES);
+      bool configuredOffline = (!sl.connected && sl.virtualNodeId >= 1 && sl.virtualNodeId <= MESH_MAX_NODES);
       if ((activeConnected || configuredOffline) && (nowMs - sl.lastPollMs >= BMS_UPDATE_INTERVAL)) {
         if (activeConnected && autoPolling) {
           updateBMSData(s);
@@ -257,7 +257,7 @@ void loop() {
         updateLoadState(sl.connected ? fabsf(sl.data.current) : 0.0f,
                         sl.limitA, sl.loadState,
                         sl.loadWarnSinceMs, sl.loadCritSinceMs, sl.lastPollMs);
-        if (sl.virtualNodeId >= 2 && sl.virtualNodeId <= MESH_MAX_NODES) {
+        if (sl.virtualNodeId >= 1 && sl.virtualNodeId <= MESH_MAX_NODES) {
           meshBroadcastTelemetry(s);
         }
         lastRRPollMs = millis();

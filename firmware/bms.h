@@ -114,12 +114,14 @@ inline bool isVirtualNodeIdValid(int slotIdx, uint8_t nid, String& outError) {
   return true;
 #else
   if (nid == 0) return true; // 0 = unassigned / ESP-NOW disabled for this slot
-  if (nid == 1) {
-    outError = STR_ERR_NODE_ID_RESERVED;
+  if (nid < 1 || nid > MESH_MAX_NODES) {
+    outError = STR_ERR_BAD_VIRTUAL_ID;
     return false;
   }
-  if (nid < 2 || nid > MESH_MAX_NODES) {
-    outError = STR_ERR_BAD_VIRTUAL_ID;
+  if (nid == 1 && hubReservedMaskValid && lastHubReservedMaskMs > 0 &&
+      (millis() - lastHubReservedMaskMs) <= 60000UL &&
+      (hubReservedSlotsMask & 0x0001u) != 0) {
+    outError = STR_ERR_NODE_ID_RESERVED;
     return false;
   }
   if (isDuplicateVirtualNodeId(slotIdx, nid)) {

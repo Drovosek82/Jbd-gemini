@@ -452,10 +452,11 @@ inline void mqttPublishState() {
     for (int i = 0; i < MESH_MAX_NODES; i++) {
       HubNodeState& st = hubNodes[i];
       st.name[sizeof(st.name) - 1] = '\0';
-      bool isBoundOrLocal = (i == 0) || st.hasBoundMac;
-      bool isReserved = (i == 0) || st.hasBoundMac || isHubNodeKnown(i) || isHubNodeOnline(i);
-      bool online = isBoundOrLocal && isHubNodeOnline(i);
-      bool known = (i == 0) ? isHubNodeKnown(i) : (isHubNodeKnown(i) && st.hasBoundMac);
+      bool isLocalHubSlot = (i == 0 && hubLocalBatEnabled);
+      bool hasRemoteOwner = st.hasOwnerMac || (i >= 1 && st.hasBoundMac);
+      bool isReserved = isLocalHubSlot || hasRemoteOwner || isHubNodeKnown(i) || isHubNodeOnline(i);
+      bool online = (isLocalHubSlot || hasRemoteOwner) && isHubNodeOnline(i);
+      bool known = isLocalHubSlot ? isHubNodeKnown(i) : (isHubNodeKnown(i) && hasRemoteOwner);
       if (known) knownCnt++;
       float pwr = st.totalVoltage * st.current;
       if (online) {
@@ -468,11 +469,12 @@ inline void mqttPublishState() {
       }
       JsonObject o = arr.createNestedObject();
       o["id"] = i + 1;
-      if (i == 0) o["local"] = true;
+      if (isLocalHubSlot) o["local"] = true;
       o["known"] = known;
       o["reserved"] = isReserved;
       o["reserveReason"] = getHubSlotReserveReason(i);
-      const HubDeviceEntry* liveDev = (i >= 1 && st.hasBoundMac) ? findOnlineHubDeviceByMac(st.boundMac) : nullptr;
+      const uint8_t* devMacPtr = st.hasOwnerMac ? st.ownerMac : (st.hasBoundMac ? st.boundMac : nullptr);
+      const HubDeviceEntry* liveDev = (!isLocalHubSlot && devMacPtr != nullptr) ? findOnlineHubDeviceByMac(devMacPtr) : nullptr;
       bool boardOnline = online || (liveDev != nullptr);
       String effName = st.name[0] ? String(st.name) : (liveDev && liveDev->name[0] ? String(liveDev->name) : "");
       String effImgKey = st.imageKey[0] ? String(st.imageKey) : (liveDev && liveDev->imageKey[0] ? String(liveDev->imageKey) : "");
@@ -484,7 +486,7 @@ inline void mqttPublishState() {
       o["online"] = online;
       o["boardOnline"] = boardOnline;
       o["bmsConnected"] = online && st.bmsConnected;
-      o["lastSeenSec"] = (i == 0) ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : (liveDev ? (unsigned long)((now - liveDev->lastSeenMs) / 1000UL) : 999999UL));
+      o["lastSeenSec"] = isLocalHubSlot ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : (liveDev ? (unsigned long)((now - liveDev->lastSeenMs) / 1000UL) : 999999UL));
       o["voltage"] = st.totalVoltage;
       o["current"] = st.current;
       o["limitA"] = st.limitA;
@@ -503,10 +505,10 @@ inline void mqttPublishState() {
       o["chem"] = chemCodeToStr(effChem);
       o["covpMv"] = st.covpMv;
       o["cuvpMv"] = st.cuvpMv;
-      o["bound"] = st.hasBoundMac;
-      if (st.hasBoundMac) {
+      o["bound"] = !isLocalHubSlot && hasRemoteOwner;
+      if (!isLocalHubSlot && devMacPtr != nullptr) {
         char bMac[18];
-        formatMacAddress(st.boundMac, bMac, sizeof(bMac));
+        formatMacAddress(devMacPtr, bMac, sizeof(bMac));
         o["boundMac"] = String(bMac);
         o["mac"] = String(bMac);
       } else if (st.hasMac) {
@@ -533,6 +535,7 @@ inline void mqttPublishState() {
   doc["breakerTotalA"] = hubBreakerTotalA;
   doc["totalLoadState"] = hubTotalLoadState;
   doc["reservedMask"] = getHubReservedSlotsMask();
+  doc["hubLocalBatEnabled"] = hubLocalBatEnabled;
 
   JsonArray confArr = doc.createNestedArray("idConflicts");
   unsigned long confNow = millis();
@@ -600,6 +603,8 @@ inline void mqttPublishState() {
       o["ip"] = (d.staIp != 0) ? IPAddress(d.staIp).toString() : "";
       o["batt"] = d.bmsCount;
       o["online"] = onl;
+      o["bound"] = d.bound;
+      o["usedSlotsMask"] = d.usedSlotsMask;
     }
     (void)devNow;
   }
@@ -617,7 +622,7 @@ inline void mqttPublishState() {
       unsigned long ageSec = (pNow - dp.lastSeenMs) / 1000UL;
       if (ageSec > 120) continue;
       if (memcmp(dp.mac, selfMac, 6) == 0) continue;
-      if (isMacBoundToAnyNode(dp.mac)) continue;
+      if (isHubDeviceMacBound(dp.mac)) continue;
       char mStr[18];
       formatMacAddress(dp.mac, mStr, sizeof(mStr));
       JsonObject po = ap.createNestedObject();
@@ -1167,7 +1172,7 @@ inline bool clearHubOtaErrorState() {
   return true;
 }
 
-inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
+inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId, const uint8_t* explicitMac = nullptr) {
   auto failPrecheck = [&](const char* errCode) {
     hubNodeOtaTargetNode = targetNode;
     hubNodeOtaStateStr = "error";
@@ -1193,26 +1198,47 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     failPrecheck("hub_offline");
     return false;
   }
-  if (targetNode == 1) {
+  bool hasExplicitMac = (explicitMac != nullptr && isMacNonZero(explicitMac));
+  if (!hasExplicitMac && targetNode == 1 && hubLocalBatEnabled) {
     failPrecheck(STR_ERR_OTA_HUB_BATTERY);
     return false;
   }
-  if (targetNode < 2 || targetNode > MESH_MAX_NODES) {
+  if (!hasExplicitMac && (targetNode < 1 || targetNode > MESH_MAX_NODES)) {
     failPrecheck("invalid_node");
     return false;
   }
-  if (hubNodes == nullptr || !isHubNodeBoardOnline(targetNode - 1)) {
-    failPrecheck("node_offline");
-    return false;
-  }
 
-  HubNodeState& nodeSt = hubNodes[targetNode - 1];
-  String effVer, imgKey;
-  getHubNodeEffectiveFwInfo(targetNode - 1, effVer, imgKey);
-  uint32_t effStaIp = nodeSt.staIp;
-  if (effStaIp == 0 && nodeSt.hasBoundMac) {
-    const HubDeviceEntry* liveDev = findOnlineHubDeviceByMac(nodeSt.boundMac);
-    if (liveDev != nullptr && liveDev->staIp != 0) effStaIp = liveDev->staIp;
+  uint8_t resolvedMac[6] = {0};
+  bool hasTargetMac = false;
+  String effVer = "";
+  String imgKey = "";
+  uint32_t effStaIp = 0;
+
+  if (hasExplicitMac) {
+    memcpy(resolvedMac, explicitMac, 6);
+    hasTargetMac = true;
+    const HubDeviceEntry* liveDev = findOnlineHubDeviceByMac(resolvedMac);
+    if (liveDev == nullptr) {
+      failPrecheck("node_offline");
+      return false;
+    }
+    if (liveDev->fwVersion[0] != '\0') effVer = String(liveDev->fwVersion);
+    if (liveDev->imageKey[0] != '\0') imgKey = String(liveDev->imageKey);
+    effStaIp = liveDev->staIp;
+  } else {
+    if (hubNodes == nullptr || !isHubNodeBoardOnline(targetNode - 1)) {
+      failPrecheck("node_offline");
+      return false;
+    }
+    HubNodeState& nodeSt = hubNodes[targetNode - 1];
+    getHubNodeEffectiveFwInfo(targetNode - 1, effVer, imgKey);
+    effStaIp = nodeSt.staIp;
+    if (nodeSt.hasOwnerMac) { memcpy(resolvedMac, nodeSt.ownerMac, 6); hasTargetMac = true; }
+    else if (nodeSt.hasBoundMac) { memcpy(resolvedMac, nodeSt.boundMac, 6); hasTargetMac = true; }
+    if (effStaIp == 0 && hasTargetMac) {
+      const HubDeviceEntry* liveDev = findOnlineHubDeviceByMac(resolvedMac);
+      if (liveDev != nullptr && liveDev->staIp != 0) effStaIp = liveDev->staIp;
+    }
   }
   imgKey.trim();
   if (imgKey.length() == 0 || imgKey == "unknown") {
@@ -1224,6 +1250,9 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   hubNodeOtaErrorAtMs = 0;
   mqttHubOtaErrorAtMs = 0;
   hubNodeOtaTargetNode = targetNode;
+  hubNodeOtaHasTargetMac = hasTargetMac;
+  if (hasTargetMac) memcpy(hubNodeOtaTargetMac, resolvedMac, 6);
+  else memset(hubNodeOtaTargetMac, 0, 6);
   hubNodeOtaId = (uint32_t)random(100000, 999999);
   hubNodeOtaCmdId = cmdId;
   hubNodeOtaStartMs = millis();
@@ -1573,7 +1602,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   hubNodeOtaStartMs = millis();
   hubNodeOtaBytesSent = 0;
 
-  bool txOk = sendMeshOtaRequest(targetNode, req);
+  bool txOk = sendMeshOtaRequest(targetNode, req, hubNodeOtaHasTargetMac ? hubNodeOtaTargetMac : nullptr);
   hubNodeOtaReqAttempts = 1;
   hubNodeOtaLastReqTxMs = millis();
   otaTracePush("tx req %u/6 ok=%d id=%lu %s",
@@ -1679,6 +1708,7 @@ inline void handleHubNodeOtaLoop() {
         req.fileSize = hubNodeOtaLastReq.fileSize;
         strncpy(req.md5, hubNodeOtaLastReq.md5, sizeof(req.md5) - 1);
         strncpy(req.expectedVersion, hubNodeOtaLastReq.expectedVersion, sizeof(req.expectedVersion) - 1);
+        memcpy(req.targetMac, hubNodeOtaLastReq.targetMac, 6);
         hubNodeOtaLastReq = req;
 
         unsigned long fbNow = millis();
@@ -1717,7 +1747,7 @@ inline void handleHubNodeOtaLoop() {
     sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
     delay(40);
 
-    bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq);
+    bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq, hubNodeOtaHasTargetMac ? hubNodeOtaTargetMac : nullptr);
     unsigned long txDoneNow = millis();
     hubNodeOtaReqAttempts = 1;
     hubNodeOtaLastReqTxMs = txDoneNow;
@@ -1742,7 +1772,7 @@ inline void handleHubNodeOtaLoop() {
       sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
       delay(40);
     }
-    bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq);
+    bool txOk = sendMeshOtaRequest(hubNodeOtaTargetNode, hubNodeOtaLastReq, hubNodeOtaHasTargetMac ? hubNodeOtaTargetMac : nullptr);
     hubNodeOtaReqAttempts++;
     hubNodeOtaLastReqTxMs = millis();
     otaTracePush("tx req %u/6 ok=%d id=%lu %s",
@@ -1940,7 +1970,14 @@ inline void processPendingMqttCommand() {
       mqttPublishCmdResult(cmdId, "ota_node", n, false, false, "disabled");
       return;
     }
-    startHubNodeOta((uint8_t)n, cmdId);
+    uint8_t targetMac[6] = {0};
+    bool hasMac = false;
+    if (doc.containsKey("mac")) {
+      String macRaw = doc["mac"].as<String>();
+      macRaw.trim();
+      hasMac = parseMacAddress(macRaw.c_str(), targetMac);
+    }
+    startHubNodeOta((uint8_t)n, cmdId, hasMac ? targetMac : nullptr);
     return;
   }
 
@@ -1977,7 +2014,14 @@ inline void processPendingMqttCommand() {
   if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "reboot_node") {
     if (!checkControlEnvelope("reboot_node", n)) return;
     rememberMqttCmdId(cmdId);
-    if (n < 2 || n > MESH_MAX_NODES) {
+    uint8_t targetMac[6] = {0};
+    bool hasMac = false;
+    if (doc.containsKey("mac")) {
+      String macRaw = doc["mac"].as<String>();
+      macRaw.trim();
+      hasMac = parseMacAddress(macRaw.c_str(), targetMac);
+    }
+    if (!hasMac && (n < 1 || n > MESH_MAX_NODES)) {
       mqttPublishCmdResult(cmdId, "reboot_node", n, false, false, "invalid_node");
       return;
     }
@@ -1985,20 +2029,86 @@ inline void processPendingMqttCommand() {
     fillHubHeartbeatPayload(hb, millis());
     sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
     delay(40);
-    bool txOk = sendMeshNodeReboot((uint8_t)n);
-    otaTracePush("tx reboot n=%u ok=%d", (unsigned)n, txOk ? 1 : 0);
-    Serial.printf("[Hub] Sent MSG_NODE_REBOOT to node=%d ok=%d\n", n, txOk ? 1 : 0);
+    bool txOk = sendMeshNodeReboot((uint8_t)n, 1, hasMac ? targetMac : nullptr);
+    otaTracePush("tx reboot n=%u byMac=%d ok=%d", (unsigned)n, hasMac ? 1 : 0, txOk ? 1 : 0);
+    Serial.printf("[Hub] Sent MSG_NODE_REBOOT to node=%d byMac=%d ok=%d\n", n, hasMac ? 1 : 0, txOk ? 1 : 0);
     mqttPublishCmdResult(cmdId, "reboot_node", n, txOk, false, txOk ? "reboot_sent" : "espnow_tx_failed");
+    return;
+  }
+
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "set_hub_bat") {
+    if (!checkControlEnvelope("set_hub_bat", 1)) return;
+    rememberMqttCmdId(cmdId);
+    bool en = doc.containsKey("enabled") ? doc["enabled"].as<bool>() : true;
+    setHubLocalBatEnabled(en);
+    if (meshInitialized && !meshRadioScanLocked) {
+      MeshHeartbeatPayload hb;
+      fillHubHeartbeatPayload(hb, millis());
+      sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+    }
+    mqttPublishCmdResult(cmdId, "set_hub_bat", 1, true, true, en ? "enabled" : "disabled");
+    mqttPublishState();
+    return;
+  }
+
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "bind_device") {
+    if (!checkControlEnvelope("bind_device", 0)) return;
+    rememberMqttCmdId(cmdId);
+    String macRaw = doc.containsKey("mac") ? doc["mac"].as<String>() : "";
+    macRaw.trim();
+    uint8_t targetMac[6];
+    if (!parseMacAddress(macRaw.c_str(), targetMac)) {
+      mqttPublishCmdResult(cmdId, "bind_device", 0, false, false, "invalid_mac");
+      return;
+    }
+    bool wasBound = isHubDeviceMacBound(targetMac);
+    bindHubDeviceMac(targetMac);
+
+    MeshHeartbeatPayload hb;
+    fillHubHeartbeatPayload(hb, millis());
+    sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+    delay(40);
+
+    bool acked = false;
+    uint8_t ackStatus = 255;
+    bool txOk = sendMeshHubBind(0, targetMac, true, acked, ackStatus);
+    if (acked && ackStatus == 2) {
+      if (!wasBound) unbindHubDeviceMac(targetMac);
+      mqttPublishCmdResult(cmdId, "bind_device", 0, false, true, "node_bound_to_other_hub");
+      mqttPublishState();
+      return;
+    }
+    bool verified = acked && (ackStatus == 0);
+    mqttPublishCmdResult(cmdId, "bind_device", 0, txOk, verified,
+                         verified ? "bound" : (txOk ? "bound_local_unacked" : "espnow_tx_failed"));
+    mqttPublishState();
+    return;
+  }
+
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "unbind_device") {
+    if (!checkControlEnvelope("unbind_device", 0)) return;
+    rememberMqttCmdId(cmdId);
+    String macRaw = doc.containsKey("mac") ? doc["mac"].as<String>() : "";
+    macRaw.trim();
+    uint8_t targetMac[6];
+    if (!parseMacAddress(macRaw.c_str(), targetMac)) {
+      mqttPublishCmdResult(cmdId, "unbind_device", 0, false, false, "invalid_mac");
+      return;
+    }
+    bool acked = false;
+    uint8_t ackStatus = 255;
+    sendMeshHubBind(0, targetMac, false, acked, ackStatus);
+    unbindHubDeviceMac(targetMac);
+    bool verified = acked && (ackStatus == 0);
+    mqttPublishCmdResult(cmdId, "unbind_device", 0, true, verified,
+                         verified ? "unbound" : "unbound_local_unacked");
+    mqttPublishState();
     return;
   }
 
   if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "bind_node") {
     if (!checkControlEnvelope("bind_node", n)) return;
     rememberMqttCmdId(cmdId);
-    if (n < 2 || n > MESH_MAX_NODES) {
-      mqttPublishCmdResult(cmdId, "bind_node", n, false, false, "invalid_node");
-      return;
-    }
     String macRaw = doc.containsKey("mac") ? doc["mac"].as<String>() : "";
     macRaw.trim();
     uint8_t targetMac[6];
@@ -2006,12 +2116,8 @@ inline void processPendingMqttCommand() {
       mqttPublishCmdResult(cmdId, "bind_node", n, false, false, "invalid_mac");
       return;
     }
-    uint8_t prevBoundMac[6] = {0};
-    bool hadPrevBound = (hubNodes && hubNodes[n - 1].hasBoundMac);
-    if (hadPrevBound) memcpy(prevBoundMac, hubNodes[n - 1].boundMac, 6);
-
-    // Save whitelist before sending so ACK from targetMac passes the filter
-    bindHubNodeMac((uint8_t)n, targetMac);
+    bool wasBound = isHubDeviceMacBound(targetMac);
+    bindHubDeviceMac(targetMac);
 
     MeshHeartbeatPayload hb;
     fillHubHeartbeatPayload(hb, millis());
@@ -2022,12 +2128,7 @@ inline void processPendingMqttCommand() {
     uint8_t ackStatus = 255;
     bool txOk = sendMeshHubBind((uint8_t)n, targetMac, true, acked, ackStatus);
     if (acked && ackStatus == 2) {
-      // Node is already bound to a neighboring Hub: roll back local slot
-      if (hadPrevBound) {
-        bindHubNodeMac((uint8_t)n, prevBoundMac);
-      } else {
-        unbindHubNodeMac((uint8_t)n);
-      }
+      if (!wasBound) unbindHubDeviceMac(targetMac);
       mqttPublishCmdResult(cmdId, "bind_node", n, false, true, "node_bound_to_other_hub");
       mqttPublishState();
       return;
@@ -2042,24 +2143,27 @@ inline void processPendingMqttCommand() {
   if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "unbind_node") {
     if (!checkControlEnvelope("unbind_node", n)) return;
     rememberMqttCmdId(cmdId);
-    if (n < 2 || n > MESH_MAX_NODES) {
+    if (n < 1 || n > MESH_MAX_NODES) {
       mqttPublishCmdResult(cmdId, "unbind_node", n, false, false, "invalid_node");
       return;
     }
-    bool hadBound = (hubNodes && hubNodes[n - 1].hasBoundMac);
+    bool hasMac = false;
     uint8_t oldMac[6] = {0};
-    if (hadBound) memcpy(oldMac, hubNodes[n - 1].boundMac, 6);
-
+    if (hubNodes) {
+      if (hubNodes[n - 1].hasOwnerMac) { memcpy(oldMac, hubNodes[n - 1].ownerMac, 6); hasMac = true; }
+      else if (hubNodes[n - 1].hasBoundMac) { memcpy(oldMac, hubNodes[n - 1].boundMac, 6); hasMac = true; }
+    }
     bool acked = false;
     uint8_t ackStatus = 255;
-    if (hadBound) {
+    if (hasMac) {
       sendMeshHubBind((uint8_t)n, oldMac, false, acked, ackStatus);
+      unbindHubDeviceMac(oldMac);
     }
     unbindHubNodeMac((uint8_t)n);
     forgetHubNode((uint8_t)n);
     bool verified = acked && (ackStatus == 0);
     mqttPublishCmdResult(cmdId, "unbind_node", n, true, verified,
-                         verified ? "unbound" : (hadBound ? "unbound_local_unacked" : "not_bound"));
+                         verified ? "unbound" : (hasMac ? "unbound_local_unacked" : "not_bound"));
     mqttPublishState();
     return;
   }
@@ -2067,22 +2171,25 @@ inline void processPendingMqttCommand() {
   if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "forget_node") {
     if (!checkControlEnvelope("forget_node", n)) return;
     rememberMqttCmdId(cmdId);
-    if (n < 2 || n > MESH_MAX_NODES) {
+    if (n < 1 || n > MESH_MAX_NODES) {
       mqttPublishCmdResult(cmdId, "forget_node", n, false, false, "invalid_node");
       return;
     }
-    bool hadBound = (hubNodes && hubNodes[n - 1].hasBoundMac);
+    bool hasMac = false;
     uint8_t oldMac[6] = {0};
-    if (hadBound) memcpy(oldMac, hubNodes[n - 1].boundMac, 6);
-
+    if (hubNodes) {
+      if (hubNodes[n - 1].hasOwnerMac) { memcpy(oldMac, hubNodes[n - 1].ownerMac, 6); hasMac = true; }
+      else if (hubNodes[n - 1].hasBoundMac) { memcpy(oldMac, hubNodes[n - 1].boundMac, 6); hasMac = true; }
+    }
     bool acked = false;
     uint8_t ackStatus = 255;
-    if (hadBound) {
+    if (hasMac) {
       sendMeshHubBind((uint8_t)n, oldMac, false, acked, ackStatus);
+      unbindHubDeviceMac(oldMac);
     }
     unbindHubNodeMac((uint8_t)n);
     forgetHubNode((uint8_t)n);
-    bool verified = !hadBound || (acked && (ackStatus == 0));
+    bool verified = !hasMac || (acked && (ackStatus == 0));
     mqttPublishCmdResult(cmdId, "forget_node", n, true, verified,
                          verified ? "forgotten" : "forgotten_local_unacked");
     mqttPublishState();
@@ -2149,13 +2256,13 @@ inline void processPendingMqttCommand() {
       mqttPublishCmdResult(cmdId, cmdType, n, false, false, "invalid_node");
       return;
     }
-    if (n == 1) {
+    if (n == 1 && hubLocalBatEnabled) {
       if (!bmsSlots[0].connected) {
         mqttPublishCmdResult(cmdId, cmdType, n, false, false, "bms_disconnected");
         return;
       }
     } else {
-      if (hubNodes == nullptr || !hubNodes[n - 1].hasBoundMac || !isHubNodeOnline(n - 1)) {
+      if (hubNodes == nullptr || (!hubNodes[n - 1].hasOwnerMac && !hubNodes[n - 1].hasBoundMac) || !isHubNodeOnline(n - 1)) {
         mqttPublishCmdResult(cmdId, cmdType, n, false, false, "node_offline");
         return;
       }
@@ -2178,7 +2285,7 @@ inline void processPendingMqttCommand() {
       uint16_t regs[MESH_EEPROM_REGS] = {0};
       uint16_t errs[MESH_ERROR_CNTS] = {0};
       uint8_t status = 0;
-      bool ok = (n == 1)
+      bool ok = (n == 1 && hubLocalBatEnabled)
         ? readLocalEeprom(0, 1, regs, errs, status)
         : sendMeshEepromReadAndWait((uint8_t)n, regs, errs, status);
       if (!ok) {
@@ -2217,7 +2324,7 @@ inline void processPendingMqttCommand() {
       uint16_t curRegs[MESH_EEPROM_REGS] = {0};
       uint16_t curErrs[MESH_ERROR_CNTS] = {0};
       uint8_t rSt = 0;
-      bool rOk = (n == 1)
+      bool rOk = (n == 1 && hubLocalBatEnabled)
         ? readLocalEeprom(0, 1, curRegs, curErrs, rSt)
         : sendMeshEepromReadAndWait((uint8_t)n, curRegs, curErrs, rSt);
       if (!rOk) {
@@ -2243,7 +2350,7 @@ inline void processPendingMqttCommand() {
 
       mqttLastEepromWriteMs[n - 1] = millis();
       uint8_t wSt = 0;
-      bool wOk = (n == 1)
+      bool wOk = (n == 1 && hubLocalBatEnabled)
         ? writeLocalEeprom(0, 1, targetRegs, writeMask, wSt)
         : sendMeshEepromWriteAndWait((uint8_t)n, targetRegs, writeMask, wSt);
       if (!wOk) {
@@ -2255,7 +2362,7 @@ inline void processPendingMqttCommand() {
       uint16_t verifyRegs[MESH_EEPROM_REGS] = {0};
       uint16_t verifyErrs[MESH_ERROR_CNTS] = {0};
       uint8_t vSt = 0;
-      bool vOk = (n == 1)
+      bool vOk = (n == 1 && hubLocalBatEnabled)
         ? readLocalEeprom(0, 1, verifyRegs, verifyErrs, vSt)
         : sendMeshEepromReadAndWait((uint8_t)n, verifyRegs, verifyErrs, vSt);
       if (!vOk) {

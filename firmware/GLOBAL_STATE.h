@@ -267,8 +267,18 @@ inline uint8_t wifiTxPowerMode = 0; // 0=max (19.5dBm), 1=mid (15dBm), 2=low (11
 // Mesh & Role Configuration (role is compile-time fixed via DEFAULT_DEVICE_ROLE)
 inline uint8_t deviceRole = DEFAULT_DEVICE_ROLE;
 inline uint8_t nodeId = 2;                  // 2..10 for ROLE_BMS_NODE (1 reserved for Hub battery)
-inline String nodeName = "Battery-2";
+inline String nodeName =
+#if defined(FW_ROLE_HUB)
+  "Wi-Fi Hub";
+#elif defined(FW_ROLE_REPEATER)
+  "Repeater";
+#else
+  "Node-2";
+#endif
 inline uint8_t hubChannel = MESH_DEFAULT_CH; // 1..13
+#if defined(FW_ROLE_HUB)
+inline bool hubLocalBatEnabled = true;      // Hub optional local BMS on slot #1 (when false, slot #1 is free for Nodes)
+#endif
 
 // Hybrid Web / AP Auto-Sleep State (Node & Repeater)
 inline bool webServerActive = false;
@@ -784,6 +794,8 @@ uint8_t getHubKnownCount();
 void markHubNodeKnown(uint8_t nodeId);
 void updateHubNodeBmsName(uint8_t nodeId, const char* bmsName);
 bool forgetHubNode(uint8_t nodeId);
+void clearHubBatterySlot(uint8_t slot1to10);
+void setHubLocalBatEnabled(bool enabled);
 uint16_t getHubReservedSlotsMask();
 const char* getHubSlotReserveReason(uint8_t idx0to9);
 void saveHubBreakerTotalA(uint16_t amps);
@@ -793,6 +805,9 @@ void loadHubDevices();
 void refreshHubSelfDevice();
 void getHubDeviceCounts(uint8_t& outTotal, uint8_t& outOnline, uint8_t& outNoBat, uint8_t& outHub, uint8_t& outNode, uint8_t& outRepeater);
 bool isHubDeviceOnline(const unsigned long lastSeenMs);
+bool isHubDeviceMacBound(const uint8_t mac[6]);
+bool bindHubDeviceMac(const uint8_t mac[6]);
+bool unbindHubDeviceMac(const uint8_t mac[6]);
 bool forgetHubDevice(const uint8_t mac[6], int& outErrCode);
 #endif
 

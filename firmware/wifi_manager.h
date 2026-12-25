@@ -132,7 +132,7 @@ inline void loadBMSConfig() {
 #else
     if (hasNidKey) {
       uint8_t v = preferences.getUChar(kNid, 0);
-      bmsSlots[i].virtualNodeId = (v >= 2 && v <= MESH_MAX_NODES) ? v : 0;
+      bmsSlots[i].virtualNodeId = (v >= 1 && v <= MESH_MAX_NODES) ? v : 0;
     } else {
       bmsSlots[i].virtualNodeId = 0;
     }
