@@ -1344,28 +1344,9 @@ inline void handleApiCloud() {
     uint8_t newCh   = doc.containsKey("channel") ? (uint8_t)doc["channel"].as<int>() : hubChannel;
 
 #if defined(FW_ROLE_NODE)
-    if (newId == 1) {
+    if (newId == 1 || newId < 2 || newId > MESH_MAX_NODES) {
       server.send(400, "application/json", jsonErr(STR_ERR_NODE_ID_RESERVED));
       return;
-    }
-    if (newId < 2 || newId > MESH_MAX_NODES) {
-      server.send(400, "application/json", jsonErr(STR_ERR_NODE_ID_RESERVED));
-      return;
-    }
-    if (newId != nodeId || (nodeOfflineSelectedMask & (uint16_t)(1u << (newId - 1))) != 0) {
-      if (isHubReservedMaskFresh()) {
-        uint16_t bit = (uint16_t)(1u << (newId - 1));
-        bool ownedByOwnBms = ((getNodeLocalUsedSlotsMask(-1) & bit) != 0) && ((nodeOfflineSelectedMask & bit) == 0);
-        if ((hubReservedSlotsMask & bit) != 0 && !ownedByOwnBms) {
-          char errBuf[96];
-          snprintf(errBuf, sizeof(errBuf), STR_ERR_NODE_ID_TAKEN_HUB_FMT, (unsigned)newId);
-          server.send(409, "application/json", jsonErr(errBuf));
-          return;
-        }
-        clearNodeOfflineSlotSelected(newId);
-      } else if (newId != nodeId) {
-        markNodeOfflineSlotSelected(newId);
-      }
     }
 #endif
 

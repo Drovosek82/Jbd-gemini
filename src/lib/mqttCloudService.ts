@@ -1716,6 +1716,7 @@ class MqttCloudService {
           role,
           name: String(dev.name || ''),
           version: String(dev.ver || dev.fwVersion || dev.version || ''),
+          imageKey: typeof dev.imageKey === 'string' && dev.imageKey.trim() ? dev.imageKey.trim() : undefined,
           bmsSlots: Number(dev.batt ?? dev.bmsCount ?? dev.bmsSlots ?? 0),
           ip: typeof dev.ip === 'string' ? dev.ip.trim() : '',
           apSsid: typeof dev.apSsid === 'string' ? dev.apSsid.trim() : undefined,

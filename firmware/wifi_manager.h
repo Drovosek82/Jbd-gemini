@@ -133,9 +133,6 @@ inline void loadBMSConfig() {
     if (hasNidKey) {
       uint8_t v = preferences.getUChar(kNid, 0);
       bmsSlots[i].virtualNodeId = (v >= 2 && v <= MESH_MAX_NODES) ? v : 0;
-    } else if (i == 0) {
-      bmsSlots[i].virtualNodeId = (nodeId >= 2 && nodeId <= MESH_MAX_NODES) ? nodeId : 0;
-      migratedSlot0 = true;
     } else {
       bmsSlots[i].virtualNodeId = 0;
     }

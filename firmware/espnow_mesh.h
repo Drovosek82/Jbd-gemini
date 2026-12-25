@@ -673,16 +673,10 @@ inline void updateHubNodeBmsName(uint8_t nodeId, const char* bmsName) {
 inline void saveHubNodeBindingsNvs();
 inline void clearHubSlotConflictsForNode(uint8_t nodeId);
 
+inline uint16_t getHubReservedSlotsMaskEx(const uint8_t* excludeMac);
+
 inline uint16_t getHubReservedSlotsMask() {
-  uint16_t mask = (1u << 0); // Slot #1 is ALWAYS reserved for the Hub's local battery
-  if (hubNodes != nullptr) {
-    for (uint8_t i = 1; i < MESH_MAX_NODES; i++) {
-      if (hubNodes[i].hasBoundMac || isHubNodeKnown(i) || isHubNodeOnline(i)) {
-        mask |= (uint16_t)(1u << i);
-      }
-    }
-  }
-  return mask;
+  return getHubReservedSlotsMaskEx(nullptr);
 }
 
 inline const char* getHubSlotReserveReason(uint8_t idx0to9) {
@@ -762,6 +756,7 @@ struct HubDeviceEntry {
   char          apSsid[32];
   uint32_t      uptimeSec;
   unsigned long lastSeenMs;
+  uint16_t      usedSlotsMask; // BMS battery slots (2..10) configured on this Node; excludes primary nodeId
 };
 
 #pragma pack(push, 1)
@@ -859,6 +854,26 @@ inline HubDeviceEntry hubDevices[HUB_DEVICES_MAX];
 inline bool isHubDeviceOnline(const unsigned long lastSeenMs) {
   if (lastSeenMs == 0) return false;
   return (millis() - lastSeenMs) <= HUB_DEVICE_ONLINE_MS;
+}
+
+inline uint16_t getHubReservedSlotsMaskEx(const uint8_t* excludeMac) {
+  uint16_t mask = (1u << 0); // Slot #1 is ALWAYS reserved for the Hub's local battery
+  if (hubNodes != nullptr) {
+    for (uint8_t i = 1; i < MESH_MAX_NODES; i++) {
+      // Reserve slot only when actual battery telemetry exists (not merely a bound Node board without BMS)
+      if (hubNodes[i].hasData) {
+        mask |= (uint16_t)(1u << i);
+      }
+    }
+  }
+  for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+    const HubDeviceEntry& d = hubDevices[i];
+    if (!d.used || d.role != ROLE_BMS_NODE) continue;
+    if (!isHubDeviceOnline(d.lastSeenMs)) continue;
+    if (excludeMac != nullptr && memcmp(d.mac, excludeMac, 6) == 0) continue;
+    mask |= (uint16_t)(d.usedSlotsMask & 0x03FEu);
+  }
+  return mask;
 }
 
 inline void _saveHubDevicesNvs() {
@@ -974,7 +989,7 @@ inline void loadHubDevices() {
   refreshHubSelfDevice();
 }
 
-inline void upsertHubDeviceFromInfo(const MeshDeviceInfoPayload& info, const uint8_t* srcMac) {
+inline void upsertHubDeviceFromInfo(const MeshDeviceInfoPayload& info, size_t payloadLen, const uint8_t* srcMac) {
   uint8_t devMac[6];
   bool payloadMacOk = false;
   for (int b = 0; b < 6; b++) if (info.mac[b] != 0) payloadMacOk = true;
@@ -1036,6 +1051,8 @@ inline void upsertHubDeviceFromInfo(const MeshDeviceInfoPayload& info, const uin
   d.uptimeSec = info.uptimeSec;
   d.lastSeenMs = millis();
   if (d.lastSeenMs == 0) d.lastSeenMs = 1;
+  bool hasExtMask = (payloadLen >= sizeof(MeshDeviceInfoPayload));
+  d.usedSlotsMask = (info.role == ROLE_BMS_NODE && hasExtMask) ? (uint16_t)(info.usedSlotsMask & 0x03FEu) : 0;
 
   if (persistChanged) {
     _saveHubDevicesNvs();
@@ -1244,7 +1261,7 @@ inline void checkHubDeviceInfoSlotConflicts(const MeshDeviceInfoPayload& di, siz
   if (!hasExtMask && hdrNodeId >= 1 && hdrNodeId <= MESH_MAX_NODES) {
     usedMask |= (uint16_t)(1u << (hdrNodeId - 1));
   }
-  uint16_t reservedMask = getHubReservedSlotsMask();
+  uint16_t reservedMask = getHubReservedSlotsMaskEx(devMac);
 
   for (uint8_t s = 1; s <= MESH_MAX_NODES; s++) {
     uint16_t bit = (uint16_t)(1u << (s - 1));
@@ -1574,11 +1591,8 @@ inline uint16_t getNodeLocalUsedSlotsMask(int excludeBmsSlot) {
 }
 
 inline uint16_t getNodeAllUsedSlotsMask() {
-  uint16_t mask = getNodeLocalUsedSlotsMask(-1);
-  if (nodeId >= 1 && nodeId <= MESH_MAX_NODES) {
-    mask |= (uint16_t)(1u << (nodeId - 1));
-  }
-  return mask;
+  // Only configured BMS battery slots (2..10) reserve Hub battery slots; primary nodeId is for board identity only
+  return getNodeLocalUsedSlotsMask(-1);
 }
 
 inline bool isNodeSlotReservedByOther(uint8_t nid, int excludeBmsSlot) {
@@ -1594,12 +1608,6 @@ inline bool isNodeSlotReservedByOther(uint8_t nid, int excludeBmsSlot) {
       (nodeOfflineSelectedMask & bit) == 0) {
     return false;
   }
-  // When checking primary nodeId (excludeBmsSlot == -1): allow keeping current verified ID or own BMS slot ID
-  if (excludeBmsSlot < 0 &&
-      (nodeId == nid || (getNodeLocalUsedSlotsMask(-1) & bit) != 0) &&
-      (nodeOfflineSelectedMask & bit) == 0) {
-    return false;
-  }
   return true;
 }
 
@@ -1608,8 +1616,9 @@ inline uint16_t getNodeConflictingSlotsMask() {
   uint16_t used = getNodeAllUsedSlotsMask();
   uint16_t overlap = used & hubReservedSlotsMask;
   // Slot #1 is always a conflict if primary nodeId == 1
-  uint16_t conflicts = (overlap & 0x0001u);
-  // Any slot picked while Hub was offline that now appears reserved on Hub is a conflict
+  uint16_t conflicts = (nodeId == 1) ? 0x0001u : 0;
+  conflicts |= (overlap & 0x0001u);
+  // Any BMS slot picked while Hub was offline that now appears reserved on Hub is a conflict
   conflicts |= (overlap & nodeOfflineSelectedMask);
   return conflicts;
 }
@@ -2092,7 +2101,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       removeForeignPeerAndDevice(fMac);
       return;
     }
-    upsertHubDeviceFromInfo(di, srcMac);
+    upsertHubDeviceFromInfo(di, payloadLen, srcMac);
     checkHubDeviceInfoSlotConflicts(di, payloadLen, hdr.nodeId, srcMac);
     return;
   }

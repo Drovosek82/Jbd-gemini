@@ -588,6 +588,7 @@ inline void mqttPublishState() {
       o["role"] = (d.role == ROLE_WIFI_HUB) ? "hub" : (d.role == ROLE_REPEATER ? "repeater" : "node");
       o["name"] = String(d.name);
       o["ver"] = String(d.fwVersion);
+      o["imageKey"] = String(d.imageKey);
       o["ip"] = (d.staIp != 0) ? IPAddress(d.staIp).toString() : "";
       o["batt"] = d.bmsCount;
       o["online"] = onl;

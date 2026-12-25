@@ -37,6 +37,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
   const [forgetError, setForgetError] = useState<string | null>(null);
   const [confirmUnbindNodeId, setConfirmUnbindNodeId] = useState<number | null>(null);
   const [bindBusyNodeId, setBindBusyNodeId] = useState<number | null>(null);
+  const [selectedBindSlots, setSelectedBindSlots] = useState<Record<string, number>>({});
   const [bindFeedback, setBindFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
@@ -70,9 +71,28 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
   useEffect(() => {
     setConfirmForgetMac(null);
     setConfirmUnbindNodeId(null);
+    setSelectedBindSlots({});
     setBindFeedback(null);
     setForgetError(null);
   }, [selectedHubId]);
+
+  const suggestBindSlot = (dev: NetworkDeviceInfo): number => {
+    const boundBySlot = new Set<number>();
+    for (const n of esp32WifiService.nodesList) {
+      if (n.id >= 2 && n.id <= 10 && n.bound) boundBySlot.add(n.id);
+    }
+    const nameMatch = /(?:battery|батарея|node|вузол)[\s#-]*(\d+)/i.exec(dev.name || '');
+    if (nameMatch) {
+      const parsed = Number(nameMatch[1]);
+      if (parsed >= 2 && parsed <= 10 && !boundBySlot.has(parsed)) {
+        return parsed;
+      }
+    }
+    for (let id = 2; id <= 10; id++) {
+      if (!boundBySlot.has(id)) return id;
+    }
+    return 2;
+  };
 
   const sortedDevices: NetworkDeviceInfo[] = [...registry.list].sort((a, b) => {
     const aSelf = a.self || a.role === 3 ? 0 : 1;
@@ -368,9 +388,11 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
               : undefined;
             const nodeId = matchedNode?.id;
             const isBound = Boolean(matchedNode?.bound);
-            const canBind = Boolean(isRemoteNodeDev && nodeId && !isBound);
+            const chosenSlot = selectedBindSlots[devMacNorm] ?? suggestBindSlot(dev);
+            const targetBindNodeId = nodeId ?? chosenSlot;
+            const canBind = Boolean(isRemoteNodeDev && !isBound);
             const canUnbind = Boolean(isRemoteNodeDev && nodeId && (isBound || dev.online));
-            const isBindBusy = Boolean(nodeId && bindBusyNodeId === nodeId);
+            const isBindBusy = Boolean(bindBusyNodeId && bindBusyNodeId === targetBindNodeId);
             const remoteCmdBlocked = isMqttControlMode && Boolean(mqttTargetBlock);
             const bmsSummary =
               dev.role === 2
@@ -422,7 +444,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
                           ? `Офлайн · ${formatLastSeen(dev.lastSeenSec, true)}`
                           : `Offline · ${formatLastSeen(dev.lastSeenSec, false)}`}
                       </span>
-                      {isRemoteNodeDev && matchedNode && (
+                      {isRemoteNodeDev && (
                         <span
                           className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold ${
                             isBound
@@ -431,7 +453,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
                           }`}
                         >
                           {isBound
-                            ? (uk ? 'Прив’язаний' : 'Bound')
+                            ? (uk ? `Прив’язаний · #${nodeId}` : `Bound · #${nodeId}`)
                             : (uk ? 'Не прив’язаний' : 'Unbound')}
                         </span>
                       )}
@@ -490,17 +512,53 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
                     </a>
                   )}
 
-                  {canBind && nodeId && (
-                    <button
-                      type="button"
-                      disabled={isBindBusy || remoteCmdBlocked}
-                      title={remoteCmdBlocked ? mqttTargetBlock?.message : devMacNorm}
-                      onClick={() => handleBindNode(nodeId, devMacNorm)}
-                      className="min-h-[40px] px-3 py-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>{uk ? 'Прив’язати сюди' : 'Bind here'}</span>
-                    </button>
+                  {canBind && (
+                    <div className="inline-flex items-center gap-1.5">
+                      {!nodeId && (
+                        <select
+                          aria-label={uk ? 'Вибір слота для прив’язки' : 'Select slot to bind'}
+                          value={chosenSlot}
+                          disabled={isBindBusy || remoteCmdBlocked}
+                          onChange={(e) => {
+                            const nextSlot = Number(e.target.value);
+                            setSelectedBindSlots((prev) => ({ ...prev, [devMacNorm]: nextSlot }));
+                          }}
+                          className="min-h-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-bold outline-none cursor-pointer disabled:opacity-45"
+                          style={{
+                            backgroundColor: 'var(--bg-card-alt)',
+                            borderColor: 'var(--border-card)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          {[2, 3, 4, 5, 6, 7, 8, 9, 10].map((sid) => {
+                            const slotNode = esp32WifiService.nodesList.find((n) => n.id === sid);
+                            const slotBound = Boolean(slotNode?.bound);
+                            const suffix = slotBound
+                              ? (uk ? ' (зайнято)' : ' (bound)')
+                              : '';
+                            return (
+                              <option key={sid} value={sid} className="text-slate-900">
+                                #{sid}{suffix}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isBindBusy || remoteCmdBlocked}
+                        title={remoteCmdBlocked ? mqttTargetBlock?.message : devMacNorm}
+                        onClick={() => handleBindNode(targetBindNodeId, devMacNorm)}
+                        className="min-h-[40px] px-3 py-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
+                        <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {nodeId
+                            ? (uk ? 'Прив’язати сюди' : 'Bind here')
+                            : (uk ? `Прив’язати до #${chosenSlot}` : `Bind to #${chosenSlot}`)}
+                        </span>
+                      </button>
+                    </div>
                   )}
 
                   {canUnbind && nodeId && (

@@ -987,21 +987,7 @@ function gNav(id, el) {
       </div>
       <!--ROLE:node-->
       <div class="field" id="nodeIdWrap" style="grid-column:1/-1">
-        <label>{{Основний Node ID (2–10; ID 1 зарезервовано для хаба)||Primary Node ID (2–10; ID 1 reserved for Hub)}}</label>
-        <div class="ebanner warn" id="hubMissingWarnEsp" style="margin-bottom:8px;padding:8px 10px">
-          <span style="font-size:15px;line-height:1">📡</span>
-          <div style="flex:1">
-            <div class="ebanner-t">{{Хаб не на зв’язку||Hub not reachable}}</div>
-            <div class="ebanner-d">{{Неможливо перевірити зайняті номери. Можна обрати вручну, але перевірте конфлікти після появи хаба.||Cannot verify reserved numbers. Manual selection allowed; verify conflicts when Hub appears.}}</div>
-          </div>
-        </div>
-        <div class="ebanner" id="slotConflictWarnEsp" style="margin-bottom:8px;padding:8px 10px">
-          <span style="font-size:15px;line-height:1">⚠️</span>
-          <div style="flex:1">
-            <div class="ebanner-t">{{Номер зайнятий на хабі||Number is reserved on Hub}}</div>
-            <div class="ebanner-d" id="slotConflictEspSub"></div>
-          </div>
-        </div>
+        <label>{{Node ID для ідентифікації на хабі (2–10; не блокує слот батареї)||Node ID for Hub identification (2–10; does not reserve a battery slot)}}</label>
         <div class="slot-grid" id="tNodeIdGrid"></div>
         <input id="tNodeId" type="hidden" value="2">
       </div>
@@ -2515,10 +2501,6 @@ function saveCloudConfig() {
     toast('{{Введіть Node ID від 2 до 10||Enter Node ID between 2 and 10}}', 'er');
     return;
   }
-  if (hubReservedKnown && isPrimaryIdTakenOnHub(rawId)) {
-    toast('{{Node ID #||Node ID #}}' + rawId + ' {{вже зарезервовано на хабі||is already reserved on the Hub}}', 'er');
-    return;
-  }
   payload.nodeId = rawId;
   /*/ROLE:node*/
   /*ROLE:hub,node*/
@@ -2815,6 +2797,43 @@ function loadHubDevices() {
         const openHtml = ip
           ? `<a href="http://${ip}" target="_blank" rel="noopener noreferrer" class="chip" style="text-decoration:none;color:var(--ac);border-color:rgba(34,211,238,.45)">↗ {{Відкрити||Open}} (${ip})</a>`
           : (dev.apSsid ? `<div style="font-size:10px;color:var(--mut);margin-top:4px">{{Підключіться до його Wi-Fi||Connect to its Wi-Fi}} <code>${escHtml(dev.apSsid)}</code> ({{пароль||password}} <code>12345678</code>) {{і відкрийте||and open}} <code>192.168.4.1</code></div>` : '');
+        const macNorm = String(dev.mac || '').trim().toUpperCase();
+        const isRemoteNode = (r === 1 && !dev.self && macNorm);
+        const nodesSnap = Array.isArray(window._lastHubNodes) ? window._lastHubNodes : [];
+        let boundSlotId = 0;
+        if (isRemoteNode) {
+          for (const n of nodesSnap) {
+            if (n && Number(n.id) >= 2 && n.bound) {
+              const nm = String(n.boundMac || n.mac || '').trim().toUpperCase();
+              if (nm && nm === macNorm) { boundSlotId = Number(n.id); break; }
+            }
+          }
+        }
+        let bindHtml = '';
+        if (isRemoteNode) {
+          if (boundSlotId >= 2) {
+            bindHtml = `<span class="chip ok" style="font-size:9px;padding:1px 6px">{{Прив’язаний||Bound}} #${boundSlotId}</span>` +
+              `<button type="button" class="bat-unbind" style="padding:4px 8px;font-size:10px" onclick="unbindHubNode(${boundSlotId})">{{Відв’язати||Unbind}}</button>`;
+          } else {
+            const nameMatch = /(?:battery|\u0431\u0430\u0442\u0430\u0440\u0435\u044f|node|\u0432\u0443\u0437\u043e\u043b)[\s#-]*(\d+)/i.exec(String(dev.name || ''));
+            const boundSet = new Set(nodesSnap.filter(n => n && Number(n.id) >= 2 && n.bound).map(n => Number(n.id)));
+            let defSlot = 0;
+            if (nameMatch) {
+              const p = Number(nameMatch[1]);
+              if (p >= 2 && p <= 10 && !boundSet.has(p)) defSlot = p;
+            }
+            if (!defSlot) {
+              for (let sid = 2; sid <= 10; sid++) { if (!boundSet.has(sid)) { defSlot = sid; break; } }
+            }
+            if (!defSlot) defSlot = 2;
+            const selId = 'devBind_' + macNorm.replace(/[^A-F0-9]/g, '');
+            const opts = [2,3,4,5,6,7,8,9,10].map(sid =>
+              `<option value="${sid}"${sid === defSlot ? ' selected' : ''}>#${sid}${boundSet.has(sid) ? ' ({{зайнято||bound}})' : ''}</option>`
+            ).join('');
+            bindHtml = `<select id="${selId}" style="padding:3px 6px;border-radius:6px;background:var(--sur);color:var(--txt);border:1px solid var(--brd);font-size:10px;font-weight:700">${opts}</select>` +
+              `<button type="button" class="bat-bind" style="padding:4px 8px;font-size:10px" onclick="bindHubNode(document.getElementById('${selId}').value,'${escHtml(macNorm)}')">{{Прив’язати||Bind}}</button>`;
+          }
+        }
         const forgetHtml = (!on && !dev.self && dev.mac)
           ? `<button type="button" class="ber" style="padding:4px 8px;font-size:10px" onclick="forgetHubDevice('${escHtml(dev.mac)}')">{{Забути||Forget}}</button>`
           : '';
@@ -2833,6 +2852,7 @@ function loadHubDevices() {
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             ${ip ? openHtml : ''}
+            ${bindHtml}
             ${forgetHtml}
           </div>
         </div>`;
@@ -3030,6 +3050,7 @@ function bindHubNode(id, mac) {
         ? ('✓ {{Вузол #||Node #}}' + nid + ' {{прив’язано||bound}}')
         : ('✓ {{Збережено локально (очікує ACK від вузла)||Saved locally (awaiting node ACK)}}'), 'ok');
       loadNodes();
+      loadHubDevices();
     })
     .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
@@ -3049,6 +3070,7 @@ function unbindHubNode(id) {
       toast('✓ {{Вузол #||Node #}}' + nid + ' {{відв’язано||unbound}}', 'ok');
       if (Number(selectedNode) === nid) selectedNode = 1;
       loadNodes();
+      loadHubDevices();
     })
     .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
@@ -3468,7 +3490,7 @@ function getConflictIdsList() {
 
 function updateNodeHubAndConflictBanners() {
   const missing = !hubReservedKnown;
-  ['hubMissingBannerHome', 'hubMissingWarnBle', 'hubMissingWarnEsp'].forEach(id => {
+  ['hubMissingBannerHome', 'hubMissingWarnBle'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.className = 'ebanner warn' + (missing ? ' show' : '');
   });
@@ -3479,8 +3501,7 @@ function updateNodeHubAndConflictBanners() {
     : '';
   const pairs = [
     ['slotConflictBannerHome', 'slotConflictHomeSub'],
-    ['slotConflictWarnBle', 'slotConflictBleSub'],
-    ['slotConflictWarnEsp', 'slotConflictEspSub']
+    ['slotConflictWarnBle', 'slotConflictBleSub']
   ];
   pairs.forEach(([bid, sid]) => {
     const b = document.getElementById(bid);
@@ -3499,14 +3520,6 @@ function isSlotIdReservedOnHubForSlot(slotIdx, nid) {
     return false;
   }
   return true;
-}
-
-function isPrimaryIdTakenOnHub(nid) {
-  if (!hubReservedKnown || nid < 2 || nid > 10) return false;
-  const bit = 1 << (nid - 1);
-  if ((hubReservedMask & bit) === 0) return false;
-  const ownVerified = (Number(primaryNodeIdState) === nid || (localUsedMask & bit) !== 0) && (unverifiedSlotsMask & bit) === 0;
-  return !ownVerified;
 }
 
 function renderNodeSlotIdGrid() {
@@ -3570,24 +3583,14 @@ function renderPrimaryNodeIdGrid() {
   const curVal = Number(inp.value || 0);
   let html = '';
   for (let id = 1; id <= 10; id++) {
-    const bit = 1 << (id - 1);
     const isSel = (curVal === id);
     const isHub = (id === 1);
-    const isTaken = !isHub && isPrimaryIdTakenOnHub(id);
-    const isConflict = isSel && hubReservedKnown && (nodeConflictMask & bit) !== 0;
     let cls = 'slot-opt';
-    let sub = hubReservedKnown ? '{{вільно||free}}' : '{{?||?}}';
+    let sub = '{{вільно||available}}';
     let dis = false;
     if (isHub) {
-      cls += ' taken';
-      sub = '{{Хаб||Hub}}';
-      dis = true;
-    } else if (isConflict) {
-      cls += ' conflict on';
-      sub = '{{конфлікт||conflict}}';
-    } else if (isTaken) {
-      cls += ' taken';
-      sub = '{{зайнято||taken}}';
+      cls += isSel ? ' conflict on' : ' taken';
+      sub = isSel ? '{{конфлікт||conflict}}' : '{{Хаб||Hub}}';
       dis = true;
     } else if (isSel) {
       cls += ' on';
@@ -3600,10 +3603,6 @@ function renderPrimaryNodeIdGrid() {
 
 function selectPrimaryNodeIdOpt(nid) {
   if (nid === 1) { toast('{{ID 1 зарезервовано для батареї хаба||ID 1 is reserved for the Hub battery}}', 'er'); return; }
-  if (hubReservedKnown && isPrimaryIdTakenOnHub(nid)) {
-    toast('{{Node ID #||Node ID #}}' + nid + ' {{вже зарезервовано на хабі||is already reserved on the Hub}}', 'er');
-    return;
-  }
   const inp = document.getElementById('tNodeId');
   if (inp) {
     inp.value = String(nid);
@@ -4531,6 +4530,7 @@ function loadNodes() {
         mc.className = 'chip ' + (d.mqttConnected ? 'ok' : '');
         mc.textContent = d.mqttConnected ? 'MQTT ON' : 'MQTT OFF';
       }
+      window._lastHubNodes = nodes;
       renderOtaBanner(d);
       renderBatterySourceSwitcher(nodes);
       const grid = document.getElementById('nodeGrid');
