@@ -286,7 +286,8 @@ static inline uint16_t _tempColor(float t) {
 }
 
 static float _getMaxTemp(const float* temps, uint8_t count) {
-  uint8_t n = (count > 0 && count <= 6) ? count : 3;
+  if (temps == nullptr || count == 0) return 0.0f;
+  uint8_t n = (count <= 6) ? count : 6;
   float mx = -99.0f;
   bool found = false;
   for (uint8_t i = 0; i < n; i++) {
@@ -299,6 +300,58 @@ static float _getMaxTemp(const float* temps, uint8_t count) {
     }
   }
   return found ? mx : 0.0f;
+}
+
+static void _formatTempRangeStr(const float* temps, uint8_t count, char* out, size_t len, uint16_t* outColor) {
+  if (!out || len == 0) return;
+  if (temps == nullptr || count == 0) {
+    snprintf(out, len, "T: --");
+    if (outColor) *outColor = COLOR_MUTED;
+    return;
+  }
+  uint8_t n = (count <= 6) ? count : 6;
+  float mn = 999.0f, mx = -999.0f;
+  uint8_t validCnt = 0;
+  bool hasOpen = false, hasShort = false;
+  for (uint8_t i = 0; i < n; i++) {
+    float t = temps[i];
+    if (t <= -900.0f) { hasOpen = true; continue; }
+    if (t <= -800.0f) { hasShort = true; continue; }
+    if (t > -100.0f && t < 140.0f) {
+      if (t < mn) mn = t;
+      if (t > mx) mx = t;
+      validCnt++;
+    }
+  }
+  if (validCnt == 0) {
+    if (hasOpen) {
+      snprintf(out, len, "%s", STR_TEMP_OPEN_SHORT);
+      if (outColor) *outColor = COLOR_RED;
+    } else if (hasShort) {
+      snprintf(out, len, "%s", STR_TEMP_SHORT_SHORT);
+      if (outColor) *outColor = COLOR_RED;
+    } else {
+      snprintf(out, len, "T: --");
+      if (outColor) *outColor = COLOR_MUTED;
+    }
+    return;
+  }
+  int mnI = (int)lroundf(mn);
+  int mxI = (int)lroundf(mx);
+  if (mnI == mxI) {
+#if defined(FW_LANG_EN)
+    snprintf(out, len, "T: %dC (%u)", mxI, (unsigned)n);
+#else
+    snprintf(out, len, "T: %d°C (%u)", mxI, (unsigned)n);
+#endif
+  } else {
+#if defined(FW_LANG_EN)
+    snprintf(out, len, "T: %d-%dC (%u)", mnI, mxI, (unsigned)n);
+#else
+    snprintf(out, len, "T: %d-%d°C (%u)", mnI, mxI, (unsigned)n);
+#endif
+  }
+  if (outColor) *outColor = (hasOpen || hasShort) ? COLOR_RED : _tempColor(mx);
 }
 
 static inline uint16_t _cellDevColor(float diffMv) {
@@ -845,23 +898,14 @@ static void _renderNodeDashboard() {
   char dvBuf[40];
   snprintf(dvBuf, sizeof(dvBuf), STR_FMT_DV_CYCLES, deltaMv, d.cycleCount);
 
-  float t1 = d.temperatures[0];
-  float t2 = d.temperatures[1];
-  float tMos = d.temperatures[2];
   bool chgOn = (d.fetStatus & 0x01) != 0;
   bool dsgOn = (d.fetStatus & 0x02) != 0;
   uint16_t ps = d.protectionStatus;
 
-  char t1Str[16], t2Str[16], tMosStr[16];
-#if defined(FW_LANG_EN)
-  snprintf(t1Str, sizeof(t1Str), "T1:%.0fC", t1);
-  snprintf(t2Str, sizeof(t2Str), "T2:%.0fC", t2);
-  snprintf(tMosStr, sizeof(tMosStr), "MOS:%.0fC", tMos);
-#else
-  snprintf(t1Str, sizeof(t1Str), "T1:%.0f°", t1);
-  snprintf(t2Str, sizeof(t2Str), "T2:%.0f°", t2);
-  snprintf(tMosStr, sizeof(tMosStr), "MOS:%.0f°", tMos);
-#endif
+  char tRangeStr[28];
+  uint16_t tRangeCol = COLOR_MUTED;
+  _formatTempRangeStr(conn ? d.temperatures : nullptr, conn ? d.tempSensorCount : 0,
+                      tRangeStr, sizeof(tRangeStr), &tRangeCol);
 
   char chBuf[24];
   snprintf(chBuf, sizeof(chBuf), "ESP-NOW ch%d", hubChannel);
@@ -912,10 +956,8 @@ static void _renderNodeDashboard() {
     _sprTextUi(yOff, 14, 166, dvBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 188, SCRW - 12, 64, COLOR_CARD, COLOR_BORDER, 8);
-    _drawThermometerIcon(yOff, 13, 193, _tempColor(_getMaxTemp(d.temperatures, 3)));
-    _sprTextUi(yOff, 26, 194, t1Str, _tempColor(t1), TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 84, 194, t2Str, _tempColor(t2), TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 144, 194, tMosStr, _tempColor(tMos), TL_DATUM, UI_FONT_SM);
+    _drawThermometerIcon(yOff, 13, 193, tRangeCol);
+    _sprTextUi(yOff, 26, 194, tRangeStr, tRangeCol, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 14, 212, 54, 18, chgOn ? COLOR_CARD_HI : COLOR_BG, chgOn ? COLOR_GREEN : COLOR_BORDER, 4);
     _sprTextAscii(yOff, 41, 221, "CHG", chgOn ? COLOR_GREEN : COLOR_OFFLINE, MC_DATUM, &fonts::Font0);
@@ -1517,7 +1559,6 @@ static void _renderHubNodeDetail() {
   float volt = (bmsOk && st) ? st->totalVoltage : 0.0f;
   float curr = (bmsOk && st) ? st->current : 0.0f;
   float pwr = volt * curr;
-  float maxT = (bmsOk && st) ? _getMaxTemp(st->temperatures, st->tempSensorCount) : 0.0f;
   uint16_t ps = (bmsOk && st) ? st->protectionStatus : 0;
   bool chgOn = (bmsOk && st) ? ((st->fetStatus & 0x01) != 0) : false;
   bool dsgOn = (bmsOk && st) ? ((st->fetStatus & 0x02) != 0) : false;
@@ -1536,18 +1577,17 @@ static void _renderHubNodeDetail() {
   }
   if (mnC > 90.0f) mnC = 0.0f;
 
-  char vBuf[14], iBuf[24], tBuf[14], cBuf[28], pBuf[24], ahBuf[32];
+  char vBuf[14], iBuf[24], tBuf[28], cBuf[28], pBuf[24], ahBuf[32];
+  uint16_t tCol = COLOR_MUTED;
+  _formatTempRangeStr((bmsOk && st) ? st->temperatures : nullptr,
+                      (bmsOk && st) ? st->tempSensorCount : 0,
+                      tBuf, sizeof(tBuf), &tCol);
   snprintf(vBuf, sizeof(vBuf), "%.2f V", volt);
   if (bmsOk && st && st->limitA > 0) {
     snprintf(iBuf, sizeof(iBuf), STR_FMT_CURR_LIMIT, fabsf(curr), (unsigned)st->limitA);
   } else {
     snprintf(iBuf, sizeof(iBuf), "%+.1f A", curr);
   }
-#if defined(FW_LANG_EN)
-  snprintf(tBuf, sizeof(tBuf), "%.0f C", maxT);
-#else
-  snprintf(tBuf, sizeof(tBuf), "%.0f°C", maxT);
-#endif
   snprintf(cBuf, sizeof(cBuf), "%.2f - %.2f V", mnC, mxC);
   _formatWatts(pwr, pBuf, sizeof(pBuf));
   snprintf(ahBuf, sizeof(ahBuf), "%.1f / %.0f Ah",
@@ -1593,9 +1633,9 @@ static void _renderHubNodeDetail() {
         _sprTextAscii(yOff, 80, 82, iBuf, iCol, TL_DATUM, &fonts::Font4);
       }
 
-      _drawThermometerIcon(yOff, 80, 110, _tempColor(maxT));
-      _sprTextUi(yOff, 94, 110, tBuf, _tempColor(maxT), TL_DATUM, UI_FONT_SM);
-      _sprTextAscii(yOff, 142, 111, pBuf, COLOR_ACC, TL_DATUM, &fonts::Font2);
+      _drawThermometerIcon(yOff, 80, 110, tCol);
+      _sprTextUi(yOff, 94, 110, tBuf, tCol, TL_DATUM, UI_FONT_SM);
+      _sprTextAscii(yOff, SCRW - 14, 111, pBuf, COLOR_ACC, TR_DATUM, &fonts::Font2);
       _sprTextAscii(yOff, 80, 129, cBuf, COLOR_MUTED, TL_DATUM, &fonts::Font2);
     } else if (onl && st) {
       String dispName = getBatteryDisplayName(selectedHubNode, st->name, st->bmsName);

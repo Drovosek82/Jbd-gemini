@@ -704,8 +704,9 @@ function gNav(id, el) {
   </div>
 
   <div class="box" style="margin-bottom:14px">
-    <div class="stitle"><span>{{Температури||Temperatures}}</span></div>
+    <div class="stitle"><span>{{Температури||Temperatures}}</span><span style="font-size:11px;color:var(--mut);font-weight:600">{{Датчиків||Sensors}}: <b id="tempCntLbl" style="color:var(--txt)">--</b></span></div>
     <div class="trow" id="tRow" style="margin-bottom:0"></div>
+    <div id="tempNtcHint" style="font-size:11px;color:var(--mut);margin-top:8px;line-height:1.45" title="{{Датчиків, які повідомляє BMS. Якщо їх менше, ніж підключено, перевірте прапорці NTC на вкладці EEPROM (регістр 0x2E). Вмикайте лише ті, до яких підключено датчик||Sensors reported by BMS. If fewer are shown than connected, check the NTC flags on the EEPROM tab (register 0x2E). Enable only those with a sensor attached}}">{{Датчиків, які повідомляє BMS||Sensors reported by BMS}}: <b id="tempTipN" style="color:var(--txt)">0</b>. {{Якщо їх менше, ніж підключено, перевірте прапорці NTC на вкладці EEPROM (регістр 0x2E). Вмикайте лише ті, до яких підключено датчик||If fewer are shown than connected, check the NTC flags on the EEPROM tab (register 0x2E). Enable only those with a sensor attached}}.</div>
   </div>
 
   <div class="box" style="margin-bottom:14px">
@@ -1244,6 +1245,25 @@ function gNav(id, el) {
     </div>
     <div class="hint" id="boardResetStat" style="margin-top:8px;display:none"></div>
   </div>
+
+  <div class="sg" id="dlModeCard" style="border-color:rgba(245,158,11,.4)">
+    <h3>🔌 {{Підготувати плату до прошивки чи стирання||Prepare board for flashing or erasing}}</h3>
+    <p class="hint" style="margin-top:0;color:var(--txt)">{{Плата перезапуститься і з'явиться як пристрій завантаження. Далі всю прошивку або стирання виконуйте в додатку: Прошивка → Перше встановлення. Вимкніть і ввімкніть живлення, щоб повернутись до звичайної роботи.||The board will reboot and appear as a download device. Next, perform all flashing or erasing in the app: Firmware → First install. Unplug and reconnect power to return to normal operation.}}</p>
+    <div style="margin-top:10px" id="dlModeStartWrap">
+      <button type="button" class="bwn" id="dlModeOpenBtn" onclick="openDownloadModeConfirm()">🔌 {{Режим завантаження||Download Mode}}</button>
+    </div>
+    <div id="dlModeConfirmBox" style="display:none;margin-top:10px;padding:12px;border-radius:10px;background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.4)">
+      <div class="field" style="margin-bottom:8px">
+        <label for="dlModeInput">{{Для підтвердження введіть DOWNLOAD||To confirm, type DOWNLOAD}}</label>
+        <input type="text" id="dlModeInput" autocomplete="off" spellcheck="false" placeholder="DOWNLOAD" oninput="onDownloadModeInput()">
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="bwn" id="dlModeExecBtn" onclick="executeEnterDownloadMode()" disabled>{{Режим завантаження||Download Mode}}</button>
+        <button type="button" onclick="closeDownloadModeConfirm()">{{Скасувати||Cancel}}</button>
+      </div>
+    </div>
+    <div class="hint" id="dlModeStat" style="margin-top:8px;display:none"></div>
+  </div>
 </div>
 
 <!-- ═══════════════════════════════════════════ -->
@@ -1255,12 +1275,30 @@ function gNav(id, el) {
     <div class="logo">EEPROM <b>{{Налаштування та Аварії||Settings &amp; Fault Log}}</b> <span class="chip" id="eepromNodeLbl" style="vertical-align:middle;margin-left:6px">Node 1</span>
       <!--ROLE:hub--><select id="eepromNodeSel" aria-label="{{Вибір батареї||Select battery}}" onchange="selectNode(parseInt(this.value,10))" style="margin-left:6px;padding:4px 8px;border-radius:8px;border:1px solid var(--brd);background:var(--sur2);color:var(--txt);font-size:11px"></select><!--/ROLE:hub--></div>
     <div class="srow">
-      <button class="bac" onclick="loadEEPROM()"><span class="spin" id="eLoadSpin" style="display:none"></span>⟳ {{Зчитати з BMS||Read from BMS}}</button>
-      <button class="bac2" onclick="saveEEPROM()">💾 {{Записати в BMS||Write to BMS}}</button>
+      <button class="bac" id="eLoadBtn" onclick="loadEEPROM()"><span class="spin" id="eLoadSpin" style="display:none"></span>⟳ {{Зчитати з BMS||Read from BMS}}</button>
+      <button class="bac2" id="eSaveBtn" onclick="saveEEPROM()"><span class="spin" id="eSaveSpin" style="display:none"></span>💾 {{Записати в BMS||Write to BMS}}</button>
       <button onclick="exportEEPROMJson()">⬇ {{Експорт JSON||Export JSON}}</button>
       <button onclick="importEEPROMJson()">⬆ {{Імпорт JSON||Import JSON}}</button>
       <input type="file" id="eImportFile" accept=".json,application/json" style="display:none" onchange="handleImportFile(event)">
     </div>
+  </div>
+
+  <div id="eBusyBar" style="display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 13px;margin-bottom:12px;border-radius:12px;border:1px solid rgba(34,211,238,.45);background:rgba(34,211,238,.10);font-size:12px" role="status">
+    <div style="display:flex;align-items:center;gap:8px">
+      <span class="spin" style="margin-right:0"></span>
+      <span id="eBusyMsg">{{Читання EEPROM...||Reading EEPROM...}}</span>
+      <span id="eBusySec" class="num" style="color:var(--ac);font-weight:700">0 {{с||s}}</span>
+    </div>
+    <button type="button" class="ber" style="padding:4px 10px" onclick="cancelEEPROM()">✕ {{Скасувати||Cancel}}</button>
+  </div>
+
+  <div class="ebanner" id="eErrBanner" role="alert">
+    <span style="font-size:18px;line-height:1">⚠</span>
+    <div style="flex:1;min-width:0">
+      <div class="ebanner-t">{{Помилка операції EEPROM||EEPROM operation error}}</div>
+      <div class="ebanner-d" id="eErrText"></div>
+    </div>
+    <button type="button" class="ber" style="padding:4px 9px" onclick="dismissEepromErr()" aria-label="{{Закрити||Close}}">✕</button>
   </div>
 
   <div class="sg">
@@ -1537,6 +1575,7 @@ function gNav(id, el) {
     <div class="diag-acts">
       <button type="button" class="bac" onclick="refreshDiagNow()">⟳ {{Оновити||Refresh}}</button>
       <button type="button" class="bac2" id="diagCopyReportBtn" onclick="copyDiagReport()">📋 {{Скопіювати звіт||Copy Report}}</button>
+      <button type="button" class="bwn" onclick="openDownloadModeFromDiag()">🔌 {{Режим завантаження||Download Mode}}</button>
     </div>
   </div>
 
@@ -1711,6 +1750,7 @@ const EP_DIAG_EVENTS = '/api/diag/events';
 const EP_DIAG_LOG = '/api/diag/log';
 const EP_WIFI_TXPOWER = '/api/wifi/txpower';
 const EP_BOARD_RESET = '/api/board-reset';
+const EP_ENTER_DOWNLOAD = '/api/enter-download-mode';
 /*ROLE:hub,node*/
 const EP_DISPLAY_CFG = '/api/display';
 const EP_SCAN = '/scan';
@@ -2592,6 +2632,76 @@ function executeBoardReset() {
     });
 }
 
+function isValidDownloadWord(v) {
+  return String(v || '').trim() === 'DOWNLOAD';
+}
+function openDownloadModeConfirm() {
+  const wrap = document.getElementById('dlModeStartWrap');
+  const box = document.getElementById('dlModeConfirmBox');
+  const inp = document.getElementById('dlModeInput');
+  const btn = document.getElementById('dlModeExecBtn');
+  const st = document.getElementById('dlModeStat');
+  if (wrap) wrap.style.display = 'none';
+  if (box) box.style.display = 'block';
+  if (inp) { inp.value = ''; inp.focus(); }
+  if (btn) btn.disabled = true;
+  if (st) { st.style.display = 'none'; st.textContent = ''; }
+}
+function closeDownloadModeConfirm() {
+  const wrap = document.getElementById('dlModeStartWrap');
+  const box = document.getElementById('dlModeConfirmBox');
+  const inp = document.getElementById('dlModeInput');
+  if (wrap) wrap.style.display = 'block';
+  if (box) box.style.display = 'none';
+  if (inp) inp.value = '';
+}
+function onDownloadModeInput() {
+  const inp = document.getElementById('dlModeInput');
+  const btn = document.getElementById('dlModeExecBtn');
+  if (btn && inp) btn.disabled = !isValidDownloadWord(inp.value);
+}
+function openDownloadModeFromDiag() {
+  gNav('ota', document.getElementById('tab-ota'));
+  openDownloadModeConfirm();
+  const card = document.getElementById('dlModeCard');
+  if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function executeEnterDownloadMode() {
+  const inp = document.getElementById('dlModeInput');
+  const btn = document.getElementById('dlModeExecBtn');
+  const st = document.getElementById('dlModeStat');
+  const word = inp ? inp.value.trim() : '';
+  if (!isValidDownloadWord(word)) {
+    toast('{{Введіть слово DOWNLOAD||Type DOWNLOAD to confirm}}', 'er');
+    return;
+  }
+  if (btn) btn.disabled = true;
+  fetch(EP_ENTER_DOWNLOAD, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: word })
+  })
+    .then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+    .then(({ ok, d }) => {
+      if (!ok) {
+        if (btn) btn.disabled = !isValidDownloadWord(word);
+        const msg = (d && d.error) ? d.error : '{{Не вдалося перейти в режим завантаження||Failed to enter download mode}}';
+        if (st) { st.style.display = 'block'; st.style.color = 'var(--err)'; st.textContent = msg; }
+        toast(msg, 'er');
+        return;
+      }
+      const box = document.getElementById('dlModeConfirmBox');
+      if (box) box.style.display = 'none';
+      const okMsg = '✓ {{Плата перезапускається в режим завантаження... Далі прошивайте або стирайте її в додатку (Прошивка → Перше встановлення).||Board is rebooting into download mode... Proceed with flashing or erasing in the app (Firmware → First install).}}';
+      if (st) { st.style.display = 'block'; st.style.color = 'var(--warn)'; st.textContent = okMsg; }
+      toast(okMsg, 'ok');
+    })
+    .catch(() => {
+      if (btn) btn.disabled = !isValidDownloadWord(word);
+      toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er');
+    });
+}
+
 /*ROLE:hub*/
 let cachedHistory = [];
 let dismissedOtaSig = '';
@@ -3144,18 +3254,25 @@ function renderCells(cvs, balLow, balHigh, cellCount) {
   });
 }
 
-function renderTemps(arr) {
+function renderTemps(arr, reportedCount) {
   const row = document.getElementById('tRow');
+  const list = Array.isArray(arr) ? arr.slice(0, 6) : [];
+  const cnt = (typeof reportedCount === 'number' && reportedCount >= 0) ? Math.min(6, reportedCount) : list.length;
+  const cntEl = document.getElementById('tempCntLbl');
+  const tipEl = document.getElementById('tempTipN');
+  if (cntEl) cntEl.textContent = String(cnt);
+  if (tipEl) tipEl.textContent = String(cnt);
   if (!row) return;
-  if (!arr || !arr.length) { row.innerHTML = '<div style="color:var(--mut);font-size:11px">{{Немає даних||No data}}</div>'; return; }
-  if (row.children.length !== arr.length) {
-    row.innerHTML = arr.map((_,i) => `<div class="tcard" id="tc${i}"><div class="clbl">{{Датчик||Sensor}} ${i+1}</div><div class="cval ok" id="tv${i}">--<span class="cu">°C</span></div></div>`).join('');
+  if (!list.length) { row.innerHTML = '<div style="color:var(--mut);font-size:11px">{{Немає даних||No data}}</div>'; return; }
+  if (row.children.length !== list.length) {
+    row.innerHTML = list.map((_,i) => `<div class="tcard" id="tc${i}"><div class="clbl">{{Датчик||Sensor}} ${i+1}</div><div class="cval ok" id="tv${i}">--<span class="cu">°C</span></div></div>`).join('');
   }
-  arr.forEach((t, i) => {
+  list.forEach((t, i) => {
     const el = document.getElementById('tv'+i);
     if (!el) return;
-    if (t <= -900) { el.className = 'cval er'; el.innerHTML = '<span style="font-size:13px;color:var(--err)">{{Обрив||Open}}</span>'; }
-    else if (t <= -800) { el.className = 'cval er'; el.innerHTML = '<span style="font-size:13px;color:var(--err)">{{КЗ||Short}}</span>'; }
+    if (t <= -900) { el.className = 'cval er'; el.innerHTML = '<span style="font-size:13px;color:var(--err);font-weight:700">{{Обрив||Open}}</span>'; }
+    else if (t <= -800) { el.className = 'cval er'; el.innerHTML = '<span style="font-size:13px;color:var(--err);font-weight:700">{{КЗ||Short}}</span>'; }
+    else if (t <= -100 || t >= 140) { el.className = 'cval er'; el.textContent = '--'; }
     else { el.className = 'cval ok'; el.innerHTML = t.toFixed(1) + '<span class="cu">°C</span>'; }
   });
 }
@@ -3705,41 +3822,139 @@ function collectEEPROMPayload() {
     cell_cnt: numI('e_cell_cnt'), fet_ctrl: numI('e_fet_ctrl'), led_timer: numI('e_led_timer')
   };
 }
+let eepromAbort = null;
+let eepromSecTimer = null;
+let eepromTimeoutId = null;
+let eepromTimedOut = false;
+
+function dismissEepromErr() {
+  const b = document.getElementById('eErrBanner');
+  if (b) b.classList.remove('show');
+}
+function showEepromErr(msg) {
+  const t = document.getElementById('eErrText');
+  const b = document.getElementById('eErrBanner');
+  if (t) t.textContent = msg || '{{Невідома помилка||Unknown error}}';
+  if (b) b.classList.add('show');
+}
+function cancelEEPROM() {
+  if (eepromAbort) {
+    eepromTimedOut = false;
+    eepromAbort.abort();
+  }
+}
+function startEepromOp(msg, spinId) {
+  if (eepromAbort) {
+    eepromTimedOut = false;
+    eepromAbort.abort();
+  }
+  const ac = new AbortController();
+  eepromAbort = ac;
+  eepromTimedOut = false;
+  const t0 = Date.now();
+  const bar = document.getElementById('eBusyBar');
+  const msgEl = document.getElementById('eBusyMsg');
+  const secEl = document.getElementById('eBusySec');
+  const spin = spinId ? document.getElementById(spinId) : null;
+  const loadBtn = document.getElementById('eLoadBtn');
+  const saveBtn = document.getElementById('eSaveBtn');
+  if (spin) spin.style.display = 'inline-block';
+  if (loadBtn) loadBtn.disabled = true;
+  if (saveBtn) saveBtn.disabled = true;
+  if (msgEl) msgEl.textContent = msg;
+  if (secEl) secEl.textContent = '0 {{с||s}}';
+  if (bar) bar.style.display = 'flex';
+  eepromSecTimer = setInterval(() => {
+    if (secEl) secEl.textContent = Math.floor((Date.now() - t0) / 1000) + ' {{с||s}}';
+  }, 500);
+  eepromTimeoutId = setTimeout(() => {
+    eepromTimedOut = true;
+    ac.abort();
+  }, 30000);
+  return {
+    signal: ac.signal,
+    cleanup: () => {
+      if (eepromAbort === ac) eepromAbort = null;
+      if (eepromSecTimer) { clearInterval(eepromSecTimer); eepromSecTimer = null; }
+      if (eepromTimeoutId) { clearTimeout(eepromTimeoutId); eepromTimeoutId = null; }
+      if (spin) spin.style.display = 'none';
+      if (loadBtn) loadBtn.disabled = false;
+      if (saveBtn) saveBtn.disabled = false;
+      if (bar) bar.style.display = 'none';
+    }
+  };
+}
 function loadEEPROM() {
-  const spin = document.getElementById('eLoadSpin');
-  spin.style.display = 'inline-block';
   const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : ('?node=' + selectedNode);
   const tgtLbl = currentRole === 1 ? ('S' + (selectedNodeSlot + 1)) : ('Node ' + selectedNode);
-  toast('{{Читання EEPROM з BMS||Reading BMS EEPROM}} (' + tgtLbl + ')...', 'wn');
-  fetch('/api/bms/eeprom' + q)
-    .then(r => r.json())
-    .then(d => {
-      spin.style.display = 'none';
-      if (d.error) { toast('{{Помилка||Error}}: ' + d.error, 'er'); return; }
+  const op = startEepromOp('{{Читання EEPROM з BMS||Reading BMS EEPROM}} (' + tgtLbl + ')...', 'eLoadSpin');
+  fetch('/api/bms/eeprom' + q, { signal: op.signal })
+    .then(async r => {
+      const raw = await r.text();
+      let d = null;
+      try { d = raw ? JSON.parse(raw) : null; } catch (e) {}
+      op.cleanup();
+      if (!r.ok || (d && d.error)) {
+        const msg = (d && (d.error || d.message)) || (raw && raw.trim()) || ('HTTP ' + r.status);
+        showEepromErr(msg);
+        return;
+      }
+      if (!d) {
+        showEepromErr('{{Некоректна відповідь сервера||Invalid server response}}');
+        return;
+      }
+      dismissEepromErr();
       applyEEPROMToUI(d);
       toast('✓ {{EEPROM зчитано успішно||EEPROM read OK}}', 'ok');
     })
-    .catch(() => { spin.style.display = 'none'; toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'); });
+    .catch(err => {
+      const timedOut = eepromTimedOut;
+      op.cleanup();
+      if (err && err.name === 'AbortError') {
+        if (timedOut) showEepromErr('{{Час очікування відповіді вичерпано (30 с)||Request timed out (30 s)}}');
+        else toast('{{Читання EEPROM скасовано||EEPROM read cancelled}}', 'wn');
+        return;
+      }
+      showEepromErr((err && err.message) ? err.message : '{{Помилка з\'єднання з платою||Board connection error}}');
+    });
 }
 function saveEEPROM() {
   const payload = collectEEPROMPayload();
-  if (payload.covp < 2500 || payload.covp > 4500) { toast('{{COVP має бути в межах 2500–4500 мВ||COVP must be 2500–4500 mV}}', 'er'); return; }
-  if (payload.cuvp < 2000 || payload.cuvp > 3500) { toast('{{CUVP має бути в межах 2000–3500 мВ||CUVP must be 2000–3500 mV}}', 'er'); return; }
-  if (payload.cell_cnt < 3 || payload.cell_cnt > 32) { toast('{{Cell Count має бути в межах 3–32||Cell count must be 3–32}}', 'er'); return; }
+  if (payload.covp < 2500 || payload.covp > 4500) { showEepromErr('{{COVP має бути в межах 2500–4500 мВ||COVP must be 2500–4500 mV}}'); return; }
+  if (payload.cuvp < 2000 || payload.cuvp > 3500) { showEepromErr('{{CUVP має бути в межах 2000–3500 мВ||CUVP must be 2000–3500 mV}}'); return; }
+  if (payload.cell_cnt < 3 || payload.cell_cnt > 32) { showEepromErr('{{Cell Count має бути в межах 3–32||Cell count must be 3–32}}'); return; }
   const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : ('?node=' + selectedNode);
   const tgtLbl = currentRole === 1 ? ('S' + (selectedNodeSlot + 1)) : ('Node ' + selectedNode);
-  toast('{{Запис в EEPROM||Writing EEPROM}} (' + tgtLbl + ')...', 'wn');
+  const op = startEepromOp('{{Запис в EEPROM||Writing EEPROM}} (' + tgtLbl + ')...', 'eSaveSpin');
   fetch('/api/bms/eeprom' + q, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    signal: op.signal
   })
-    .then(r => r.json())
-    .then(d => {
-      if (d.status === 'ok') toast('✓ {{EEPROM успішно записано!||EEPROM saved successfully!}}', 'ok');
-      else toast('{{Помилка||Error}}: ' + (d.error || '{{невідома||unknown}}'), 'er');
+    .then(async r => {
+      const raw = await r.text();
+      let d = null;
+      try { d = raw ? JSON.parse(raw) : null; } catch (e) {}
+      op.cleanup();
+      if (!r.ok || !d || d.status !== 'ok') {
+        const msg = (d && (d.error || d.message)) || (raw && raw.trim()) || ('HTTP ' + r.status);
+        showEepromErr(msg);
+        return;
+      }
+      dismissEepromErr();
+      toast('✓ {{EEPROM успішно записано!||EEPROM saved successfully!}}', 'ok');
     })
-    .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+    .catch(err => {
+      const timedOut = eepromTimedOut;
+      op.cleanup();
+      if (err && err.name === 'AbortError') {
+        if (timedOut) showEepromErr('{{Час очікування відповіді вичерпано (30 с)||Request timed out (30 s)}}');
+        else toast('{{Запис EEPROM скасовано||EEPROM write cancelled}}', 'wn');
+        return;
+      }
+      showEepromErr((err && err.message) ? err.message : '{{Помилка з\'єднання з платою||Board connection error}}');
+    });
 }
 function exportEEPROMJson() {
   const data = Object.assign({}, lastEepromData || {}, collectEEPROMPayload());
@@ -3947,7 +4162,8 @@ function render(d) {
   updateMosfetUI(d.fetStatus ?? 0, bmsOk);
   const noBmsEl = document.getElementById('nodeNoBmsAlert');
   if (noBmsEl) noBmsEl.style.display = (!bmsOk && (currentRole === 1 || d.nodeOnline !== false)) ? '' : 'none';
-  renderTemps(bmsOk ? d.temperatures : []);
+  const tCnt = bmsOk ? (d.tempSensorCount !== undefined ? Number(d.tempSensorCount) : (Array.isArray(d.temperatures) ? d.temperatures.length : 0)) : 0;
+  renderTemps(bmsOk ? d.temperatures : [], tCnt);
   if (bmsOk && d.cellVoltages && d.cellVoltages.length) {
     renderCells(d.cellVoltages, d.balanceStatus??0, d.balanceStatusHigh??0, d.cellCount??d.cellVoltages.length);
   } else {

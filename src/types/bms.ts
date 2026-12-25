@@ -48,7 +48,7 @@ export interface BmsData {
   lastUpdated: Date;
 }
 
-export type BatteryChemistry = 'LiFePO4' | 'Li-ion' | 'LTO' | 'Custom';
+export type BatteryChemistry = 'LiFePO4' | 'Li-ion' | 'LTO' | 'Custom' | 'unknown';
 
 export interface BmsErrorCounts {
   sc_err_cnt: number;
@@ -182,8 +182,9 @@ export interface TelemetryHistoryPoint {
   current: number;   // Amps
   soc: number;       // %
   power: number;     // Watts
-  temp1: number;     // °C
-  temp2: number;     // °C
+  temp1: number;     // °C (legacy compat)
+  temp2: number;     // °C (legacy compat)
+  temps?: number[];  // All temperature sensor readings (up to 6, °C)
   minCell: number;   // Volts
   maxCell: number;   // Volts
   delta: number;     // mV

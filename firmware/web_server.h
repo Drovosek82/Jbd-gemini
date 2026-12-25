@@ -8,6 +8,7 @@
 #include <WebServer.h>
 #include <Update.h>
 #pragma pop_macro("Serial")
+#include "soc/rtc_cntl_reg.h"
 #include "GLOBAL_STATE.h"
 #include "display.h"
 #include "espnow_mesh.h"
@@ -2181,33 +2182,23 @@ inline bool validateEepromJson(const JsonDocument& doc, String& outError) {
   return true;
 }
 
-// ─── RAII Guard for Local EEPROM Operations (per slot) ────
-class EEPROMAutoExit {
-  bool saveOnExit;
-  bool active;
-  int slotIdx;
-public:
-  EEPROMAutoExit(bool save = false, int slot = 0) : saveOnExit(save), active(true), slotIdx(slot) {
-    if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) slotIdx = 0;
-    bmsSlots[slotIdx].isBusy = true;
-    if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
+inline int eepromErrorHttpStatus(uint8_t st, bool isLocal) {
+  if (st == 1) return isLocal ? 400 : 502;
+  if (st == 4 || st == 5) return 503;
+  if (st == 255) return 504;
+  return 500;
+}
+
+inline const char* eepromErrorMsg(uint8_t st) {
+  switch (st) {
+    case 1:   return STR_ERR_NO_BMS;
+    case 2:   return STR_ERR_FACTORY_MODE;
+    case 3:   return STR_ERR_WRITE_LOCKED;
+    case 4:   return STR_ERR_RADIO_BUSY;
+    case 5:   return STR_ERR_NODE_OFFLINE_EEPROM;
+    default:  return STR_ERR_NODE_TIMEOUT;
   }
-  void commitAndExit(bool save = true) {
-    saveOnExit = save;
-    finish();
-  }
-  void finish() {
-    if (!active) return;
-    active = false;
-    if (bmsSlots[slotIdx].connected) {
-      if (saveOnExit) exitFactoryModeSave(slotIdx);
-      else exitFactoryModeWithoutSave(slotIdx);
-    }
-    if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-    bmsSlots[slotIdx].isBusy = false;
-  }
-  ~EEPROMAutoExit() { finish(); }
-};
+}
 #endif
 
 // ─── handleBMSGetEEPROM — GET /api/bms/eeprom?node=X ──────
@@ -2225,11 +2216,20 @@ inline void handleBMSGetEEPROM() {
   uint16_t errs[MESH_ERROR_CNTS] = {0};
   uint8_t status = 0;
 
-  if (!sendMeshEepromReadAndWait((uint8_t)n, regs, errs, status)) {
-    const char* msg = (status == 1) ? STR_ERR_NO_BMS :
-                      (status == 2) ? STR_ERR_FACTORY_MODE : STR_ERR_NODE_TIMEOUT;
-    server.send(status == 255 ? 504 : 500, "application/json", jsonErr(msg));
-    return;
+  if (n == 1) {
+    if (!bmsSlots[0].connected) {
+      server.send(400, "application/json", jsonErr(STR_ERR_NO_BMS));
+      return;
+    }
+    if (!readLocalEeprom(0, 1, regs, errs, status)) {
+      server.send(eepromErrorHttpStatus(status, true), "application/json", jsonErr(eepromErrorMsg(status)));
+      return;
+    }
+  } else {
+    if (!sendMeshEepromReadAndWait((uint8_t)n, regs, errs, status)) {
+      server.send(eepromErrorHttpStatus(status, false), "application/json", jsonErr(eepromErrorMsg(status)));
+      return;
+    }
   }
 
   StaticJsonDocument<3072> doc;
@@ -2250,33 +2250,14 @@ inline void handleBMSGetEEPROM() {
     return;
   }
 
-  EEPROMAutoExit eepromGuard(false, slot);
-  if (!enterFactoryMode(slot)) {
-    server.send(500, "application/json", jsonErr(STR_ERR_FACTORY_MODE));
-    return;
-  }
-
   uint16_t regs[MESH_EEPROM_REGS] = {0};
   uint16_t errs[MESH_ERROR_CNTS] = {0};
-  uint16_t val = 0;
-  for (int i = 0; i < MESH_EEPROM_REGS; i++) {
-    delay(35);
-    regs[i] = readEEPROMReg(MESH_REG_ADDRS[i], val, slot) ? val : 0;
+  uint8_t status = 0;
+  int logN = (sl.virtualNodeId >= 2) ? (int)sl.virtualNodeId : (int)nodeId;
+  if (!readLocalEeprom(slot, logN, regs, errs, status)) {
+    server.send(eepromErrorHttpStatus(status, true), "application/json", jsonErr(eepromErrorMsg(status)));
+    return;
   }
-
-  uint8_t cmd[7] = {0xDD, 0xA5, REG_ERROR_CNTS, 0x00, 0x00, 0x00, 0x77};
-  uint16_t cs = jbdChecksum(&cmd[2], 2);
-  cmd[4] = (cs >> 8) & 0xFF;
-  cmd[5] = cs & 0xFF;
-  delay(40);
-  if (sendBMSCommand(cmd, sizeof(cmd), 550, slot) && sl.bmsResponseLength >= 27 &&
-      sl.bmsResponse[1] == REG_ERROR_CNTS && sl.bmsResponse[2] == 0x00) {
-    for (int i = 0; i < MESH_ERROR_CNTS; i++) {
-      errs[i] = (sl.bmsResponse[4 + i * 2] << 8) | sl.bmsResponse[4 + i * 2 + 1];
-    }
-  }
-
-  eepromGuard.commitAndExit(false);
 
   StaticJsonDocument<3072> doc;
   doc["slot"] = slot;
@@ -2315,6 +2296,14 @@ inline void handleBMSPostEEPROM() {
     return;
   }
 
+  bool partialDelay =
+    (doc.containsKey("chgot_delay") != doc.containsKey("chgut_delay")) ||
+    (doc.containsKey("dsgot_delay") != doc.containsKey("dsgut_delay")) ||
+    (doc.containsKey("povp_delay")  != doc.containsKey("puvp_delay"))  ||
+    (doc.containsKey("covp_delay")  != doc.containsKey("cuvp_delay"))  ||
+    (doc.containsKey("chgoc_delay") != doc.containsKey("chgoc_rel"))   ||
+    (doc.containsKey("dsgoc_delay") != doc.containsKey("dsgoc_rel"));
+
 #if defined(FW_ROLE_HUB)
   int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
   if (n < 1 || n > MESH_MAX_NODES) n = 1;
@@ -2323,25 +2312,38 @@ inline void handleBMSPostEEPROM() {
   uint16_t errs[MESH_ERROR_CNTS] = {0};
   uint64_t writeMask = 0;
 
-  bool partialDelay =
-    (doc.containsKey("chgot_delay") != doc.containsKey("chgut_delay")) ||
-    (doc.containsKey("dsgot_delay") != doc.containsKey("dsgut_delay")) ||
-    (doc.containsKey("povp_delay")  != doc.containsKey("puvp_delay"))  ||
-    (doc.containsKey("covp_delay")  != doc.containsKey("cuvp_delay"))  ||
-    (doc.containsKey("chgoc_delay") != doc.containsKey("chgoc_rel"))   ||
-    (doc.containsKey("dsgoc_delay") != doc.containsKey("dsgoc_rel"));
-  if (partialDelay) {
-    uint8_t rSt = 0;
-    sendMeshEepromReadAndWait((uint8_t)n, regs, errs, rSt);
-  }
-
-  jsonToEepromRegs(doc, regs, writeMask);
-  uint8_t status = 0;
-  if (!sendMeshEepromWriteAndWait((uint8_t)n, regs, writeMask, status)) {
-    const char* msg = (status == 1) ? STR_ERR_NO_BMS :
-                      (status == 3) ? STR_ERR_WRITE_LOCKED : STR_ERR_NODE_TIMEOUT;
-    server.send(status == 255 ? 504 : 500, "application/json", jsonErr(msg));
-    return;
+  if (n == 1) {
+    if (!bmsSlots[0].connected) {
+      server.send(400, "application/json", jsonErr(STR_ERR_NO_BMS));
+      return;
+    }
+    if (partialDelay) {
+      uint8_t rSt = 0;
+      if (!readLocalEepromPackedDelays(0, regs, rSt)) {
+        server.send(eepromErrorHttpStatus(rSt, true), "application/json", jsonErr(eepromErrorMsg(rSt)));
+        return;
+      }
+    }
+    jsonToEepromRegs(doc, regs, writeMask);
+    uint8_t status = 0;
+    if (!writeLocalEeprom(0, 1, regs, writeMask, status)) {
+      server.send(eepromErrorHttpStatus(status, true), "application/json", jsonErr(eepromErrorMsg(status)));
+      return;
+    }
+  } else {
+    if (partialDelay) {
+      uint8_t rSt = 0;
+      if (!sendMeshEepromReadAndWait((uint8_t)n, regs, errs, rSt)) {
+        server.send(eepromErrorHttpStatus(rSt, false), "application/json", jsonErr(eepromErrorMsg(rSt)));
+        return;
+      }
+    }
+    jsonToEepromRegs(doc, regs, writeMask);
+    uint8_t status = 0;
+    if (!sendMeshEepromWriteAndWait((uint8_t)n, regs, writeMask, status)) {
+      server.send(eepromErrorHttpStatus(status, false), "application/json", jsonErr(eepromErrorMsg(status)));
+      return;
+    }
   }
   server.send(200, "application/json", "{\"status\":\"ok\",\"node\":" + String(n) + "}");
 #else
@@ -2356,37 +2358,23 @@ inline void handleBMSPostEEPROM() {
     return;
   }
 
-  EEPROMAutoExit eepromGuard(false, slot);
-  if (!enterFactoryMode(slot)) {
-    server.send(500, "application/json", jsonErr(STR_ERR_FACTORY_MODE));
-    return;
-  }
-
   uint16_t regs[MESH_EEPROM_REGS] = {0};
   uint64_t writeMask = 0;
-  for (int i = 42; i <= 47; i++) {
-    uint16_t tmp = 0;
-    delay(30);
-    if (readEEPROMReg(MESH_REG_ADDRS[i], tmp, slot)) regs[i] = tmp;
+  if (partialDelay) {
+    uint8_t rSt = 0;
+    if (!readLocalEepromPackedDelays(slot, regs, rSt)) {
+      server.send(eepromErrorHttpStatus(rSt, true), "application/json", jsonErr(eepromErrorMsg(rSt)));
+      return;
+    }
   }
   jsonToEepromRegs(doc, regs, writeMask);
 
-  bool writeSuccess = true;
-  for (int i = 0; i < MESH_EEPROM_REGS; i++) {
-    if ((writeMask >> i) & 1ULL) {
-      if (MESH_REG_ADDRS[i] == REG_MFG_DATE || MESH_REG_ADDRS[i] == REG_SERIAL_NUM) continue;
-      delay(40);
-      if (!writeEEPROMReg(MESH_REG_ADDRS[i], regs[i], slot)) writeSuccess = false;
-    }
-  }
-
-  delay(50);
-  if (!writeSuccess) {
-    eepromGuard.commitAndExit(false);
-    server.send(500, "application/json", jsonErr(STR_ERR_WRITE_LOCKED));
+  uint8_t status = 0;
+  int logN = (sl.virtualNodeId >= 2) ? (int)sl.virtualNodeId : (int)nodeId;
+  if (!writeLocalEeprom(slot, logN, regs, writeMask, status)) {
+    server.send(eepromErrorHttpStatus(status, true), "application/json", jsonErr(eepromErrorMsg(status)));
     return;
   }
-  eepromGuard.commitAndExit(true);
   server.send(200, "application/json", "{\"status\":\"ok\",\"slot\":" + String(slot) + "}");
 #endif
 #endif
@@ -2758,6 +2746,7 @@ inline void handleApiDiagEvents() {
     const char* evtMsg = e.msg;
     if (strcmp(e.msg, "cfg_restored") == 0) evtMsg = STR_EVT_CFG_RESTORED;
     else if (strcmp(e.msg, "board_reset") == 0) evtMsg = STR_EVT_BOARD_RESET;
+    else if (strcmp(e.msg, "download_mode") == 0) evtMsg = STR_EVT_DOWNLOAD_MODE;
     o["msg"] = evtMsg;
   }
   free(snap);
@@ -2836,6 +2825,48 @@ inline void handleApiBoardReset() {
   if (client) client.flush();
   delay(350);
   resetBoardToNew();
+}
+
+// ─── Reboot into ROM Download Mode (Local HTTP Only) ──────
+inline void handleApiEnterDownloadMode() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+
+  if (isAnyOtaActive()) {
+    server.send(409, "application/json", jsonErr(STR_ERR_DOWNLOAD_OTA_ACTIVE));
+    return;
+  }
+
+  if (!server.hasArg("plain")) {
+    server.send(400, "application/json", jsonErr(STR_ERR_MISSING_BODY));
+    return;
+  }
+
+  StaticJsonDocument<256> doc;
+  DeserializationError err = deserializeJson(doc, server.arg("plain"));
+  if (err) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+
+  String confirmWord = doc["confirm"] | "";
+  confirmWord.trim();
+  if (confirmWord != "DOWNLOAD") {
+    server.send(400, "application/json", jsonErr(STR_ERR_DOWNLOAD_CONFIRM));
+    return;
+  }
+
+  diagLogEvent(DIAG_EVT_BOOT, DIAG_LVL_WARN, "download_mode");
+  Serial.println("[Boot] Entering ROM download mode via /api/enter-download-mode");
+
+  server.send(200, "application/json", "{\"status\":\"ok\",\"ok\":true,\"downloadMode\":true}");
+  WiFiClient client = server.client();
+  if (client) client.flush();
+  delay(200);
+
+  REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+  esp_restart();
 }
 
 // ─── initWebServer ────────────────────────────────────────
@@ -2945,6 +2976,8 @@ inline void initWebServer() {
   server.on("/api/diag/log",    HTTP_OPTIONS, handleOptions);
   server.on("/api/board-reset", HTTP_POST,    handleApiBoardReset);
   server.on("/api/board-reset", HTTP_OPTIONS, handleOptions);
+  server.on("/api/enter-download-mode", HTTP_POST,    handleApiEnterDownloadMode);
+  server.on("/api/enter-download-mode", HTTP_OPTIONS, handleOptions);
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
   server.on("/ota/node.bin",    HTTP_GET, []() {
     WiFiClient client = server.client();

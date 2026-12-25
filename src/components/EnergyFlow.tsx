@@ -8,6 +8,7 @@ interface EnergyFlowProps {
   remainingAh: number;
   nominalAh: number;
   isOffline: boolean;
+  chemistryUnknown?: boolean;
 }
 
 function formatPower(watts: number): string {
@@ -41,6 +42,7 @@ export const EnergyFlow: React.FC<EnergyFlowProps> = ({
   remainingAh,
   nominalAh,
   isOffline,
+  chemistryUnknown = false,
 }) => {
   const uid = useId().replace(/:/g, '');
   const lang = langManager.lang;
@@ -50,9 +52,11 @@ export const EnergyFlow: React.FC<EnergyFlowProps> = ({
   const isCharging = !isOffline && !isDischarging && (totalCurrentA > 0.5 || totalPowerW > 10);
   const socClamped = Math.max(0, Math.min(100, Math.round(soc || 0)));
 
-  // Runtime estimate reusing RuntimeEstimator logic
+  // Runtime estimate reusing RuntimeEstimator logic (disabled when chemistry is unknown)
   let etaCaption = t.noFlow;
-  if (isDischarging && Math.abs(totalCurrentA) > 0.1 && remainingAh > 0) {
+  if (!isOffline && chemistryUnknown) {
+    etaCaption = lang === 'uk' ? 'Хімія: невизначена' : 'Chemistry: unknown';
+  } else if (isDischarging && Math.abs(totalCurrentA) > 0.1 && remainingAh > 0) {
     const hrs = remainingAh / Math.abs(totalCurrentA);
     const dur = formatDuration(hrs, lang);
     if (dur) etaCaption = `${t.runtimePrefix} ${dur}`;

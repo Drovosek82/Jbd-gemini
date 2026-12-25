@@ -26,17 +26,34 @@ import {
   Zap,
   Thermometer,
   Layers,
-  Calendar,
   BarChart3,
-  Clock,
 } from 'lucide-react';
 
 type TimeRangeFilter = '5m' | '1h' | '24h' | '7d' | 'all';
+
+const SENSOR_COLORS = ['#f59e0b', '#ec4899', '#22d3ee', '#10b981', '#a855f7', '#fb7185'];
+
+function getPointTemps(h: TelemetryHistoryPoint): number[] {
+  if (Array.isArray(h.temps) && h.temps.length > 0) {
+    return h.temps.slice(0, 6);
+  }
+  const fallback: number[] = [];
+  if (Number.isFinite(h.temp1)) fallback.push(h.temp1);
+  if (Number.isFinite(h.temp2)) fallback.push(h.temp2);
+  return fallback;
+}
+
+function isValidTempValue(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v > -100 && v < 140;
+}
 
 export const LiveCharts: React.FC = () => {
   const [isPaused, setIsPaused] = useState(false);
   const [timeRange, setTimeRange] = useState<TimeRangeFilter>('1h');
   const [activeTab, setActiveTab] = useState<'all' | 'soc' | 'vi' | 'temp' | 'cells'>('all');
+  const [hiddenSensors, setHiddenSensors] = useState<Record<number, boolean>>({});
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [ioNotice, setIoNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [, setTick] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -52,7 +69,9 @@ export const LiveCharts: React.FC = () => {
 
   const rawHistory = bleManager.history;
   const thresholds = bleManager.thresholds;
-  const t = translations[langManager.lang].chartsPage;
+  const lang = langManager.lang;
+  const uk = lang === 'uk';
+  const t = translations[lang].chartsPage;
 
   // Filter history based on selected time window
   const filteredHistory = useMemo(() => {
@@ -60,7 +79,7 @@ export const LiveCharts: React.FC = () => {
     if (timeRange === 'all') return rawHistory;
 
     const now = Date.now();
-    let durationMs = 5 * 60 * 1000; // 5 min default
+    let durationMs = 5 * 60 * 1000;
 
     if (timeRange === '1h') durationMs = 60 * 60 * 1000;
     else if (timeRange === '24h') durationMs = 24 * 60 * 60 * 1000;
@@ -68,10 +87,33 @@ export const LiveCharts: React.FC = () => {
 
     const cutoff = now - durationMs;
     const res = rawHistory.filter((p) => p.timestamp >= cutoff);
-    return res.length > 0 ? res : rawHistory.slice(-20); // Fallback to last 20 if range is small
+    return res.length > 0 ? res : rawHistory.slice(-20);
   }, [rawHistory, timeRange]);
 
-  // Compute Statistical Summary metrics for filtered range
+  // Determine active sensor count (1..6) and enrich points with sanitized s1..s6 (null for fault codes)
+  const { tempChartData, activeSensorCount } = useMemo(() => {
+    let maxIdxWithData = 0;
+    const rows = filteredHistory.map((h) => {
+      const arr = getPointTemps(h);
+      const row: Record<string, any> = { time: h.time };
+      for (let i = 0; i < 6; i++) {
+        const val = arr[i];
+        if (isValidTempValue(val)) {
+          row[`s${i + 1}`] = val;
+          if (i + 1 > maxIdxWithData) maxIdxWithData = i + 1;
+        } else {
+          row[`s${i + 1}`] = null;
+        }
+      }
+      return row;
+    });
+    return {
+      tempChartData: rows,
+      activeSensorCount: Math.min(6, Math.max(maxIdxWithData, Math.min(6, (bleManager.bmsData.temperatures || []).length))),
+    };
+  }, [filteredHistory, bleManager.bmsData.temperatures]);
+
+  // Compute Statistical Summary metrics for filtered range (excluding temp fault codes)
   const stats = useMemo(() => {
     if (filteredHistory.length === 0) {
       return {
@@ -83,7 +125,8 @@ export const LiveCharts: React.FC = () => {
         minSoc: 0,
         maxSoc: 0,
         avgSoc: 0,
-        maxTemp: 0,
+        minTemp: null as number | null,
+        maxTemp: null as number | null,
         maxDelta: 0,
       };
     }
@@ -91,7 +134,9 @@ export const LiveCharts: React.FC = () => {
     const voltages = filteredHistory.map((h) => h.voltage);
     const currents = filteredHistory.map((h) => h.current);
     const socs = filteredHistory.map((h) => h.soc);
-    const temps = filteredHistory.flatMap((h) => [h.temp1, h.temp2].filter(Boolean));
+    const validTemps = filteredHistory.flatMap((h) =>
+      getPointTemps(h).filter((v) => isValidTempValue(v))
+    );
     const deltas = filteredHistory.map((h) => h.delta);
 
     const sumV = voltages.reduce((a, b) => a + b, 0);
@@ -109,20 +154,28 @@ export const LiveCharts: React.FC = () => {
       minSoc: Math.min(...socs),
       maxSoc: Math.max(...socs),
       avgSoc: Math.round(sumSoc / socs.length),
-      maxTemp: temps.length > 0 ? Math.max(...temps) : 0,
+      minTemp: validTemps.length > 0 ? Math.min(...validTemps) : null,
+      maxTemp: validTemps.length > 0 ? Math.max(...validTemps) : null,
       maxDelta: deltas.length > 0 ? Math.max(...deltas) : 0,
     };
   }, [filteredHistory]);
 
+  const toggleSensorVisible = (idx: number) => {
+    setHiddenSensors((prev) => ({ ...prev, [idx]: !prev[idx] }));
+  };
+
   const handleExportCSV = () => {
     if (rawHistory.length === 0) return;
     const headers =
-      'Timestamp,DateStr,Time,Voltage_V,Current_A,Power_W,SOC_%,Temp1_C,Temp2_C,MinCell_V,MaxCell_V,Delta_mV\n';
+      'Timestamp,DateStr,Time,Voltage_V,Current_A,Power_W,SOC_%,Temp1_C,Temp2_C,Temp3_C,Temp4_C,Temp5_C,Temp6_C,MinCell_V,MaxCell_V,Delta_mV\n';
     const rows = rawHistory
-      .map(
-        (p) =>
-          `${p.timestamp},"${p.dateStr}","${p.time}",${p.voltage},${p.current},${p.power},${p.soc},${p.temp1},${p.temp2},${p.minCell},${p.maxCell},${p.delta}`
-      )
+      .map((p) => {
+        const ts = getPointTemps(p);
+        const tCols = Array.from({ length: 6 }, (_, i) =>
+          Number.isFinite(ts[i]) ? ts[i] : ''
+        ).join(',');
+        return `${p.timestamp},"${p.dateStr}","${p.time}",${p.voltage},${p.current},${p.power},${p.soc},${tCols},${p.minCell},${p.maxCell},${p.delta}`;
+      })
       .join('\n');
 
     const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
@@ -144,6 +197,8 @@ export const LiveCharts: React.FC = () => {
       try {
         const text = event.target?.result as string;
         const lines = text.split('\n');
+        const headerParts = (lines[0] || '').split(',').map((s) => s.trim());
+        const hasSixTemps = headerParts.includes('Temp3_C') || headerParts.length >= 16;
         const imported: TelemetryHistoryPoint[] = [];
 
         for (let i = 1; i < lines.length; i++) {
@@ -158,11 +213,27 @@ export const LiveCharts: React.FC = () => {
             const current = Number(parts[4]) || 0;
             const power = Number(parts[5]) || 0;
             const soc = Number(parts[6]) || 0;
-            const temp1 = Number(parts[7]) || 0;
-            const temp2 = Number(parts[8]) || 0;
-            const minCell = Number(parts[9]) || 0;
-            const maxCell = Number(parts[10]) || 0;
-            const delta = Number(parts[11]) || 0;
+
+            let temps: number[] = [];
+            let minCell = 0;
+            let maxCell = 0;
+            let delta = 0;
+
+            if (hasSixTemps && parts.length >= 16) {
+              temps = [7, 8, 9, 10, 11, 12]
+                .map((idx) => (parts[idx] !== '' ? Number(parts[idx]) : NaN))
+                .filter((v) => Number.isFinite(v));
+              minCell = Number(parts[13]) || 0;
+              maxCell = Number(parts[14]) || 0;
+              delta = Number(parts[15]) || 0;
+            } else {
+              const t1 = Number(parts[7]);
+              const t2 = Number(parts[8]);
+              temps = [t1, t2].filter((v) => Number.isFinite(v));
+              minCell = Number(parts[9]) || 0;
+              maxCell = Number(parts[10]) || 0;
+              delta = Number(parts[11]) || 0;
+            }
 
             imported.push({
               timestamp,
@@ -172,8 +243,9 @@ export const LiveCharts: React.FC = () => {
               current,
               power,
               soc,
-              temp1,
-              temp2,
+              temp1: temps[0] ?? 0,
+              temp2: temps[1] ?? 0,
+              temps,
               minCell,
               maxCell,
               delta,
@@ -184,20 +256,20 @@ export const LiveCharts: React.FC = () => {
         if (imported.length > 0) {
           const kept = bleManager.importHistory(imported);
           setTick((t) => t + 1);
-          alert(`${t.importSuccess} ${kept}`);
+          setIoNotice({ ok: true, text: `${t.importSuccess} ${kept}` });
         }
-      } catch (err) {
-        alert(t.importError);
+      } catch {
+        setIoNotice({ ok: false, text: t.importError });
       }
     };
     reader.readAsText(file);
+    e.target.value = '';
   };
 
   const handleClearHistory = () => {
-    if (confirm(t.clearConfirm)) {
-      bleManager.clearHistory();
-      setTick((t) => t + 1);
-    }
+    bleManager.clearHistory();
+    setConfirmClear(false);
+    setTick((t) => t + 1);
   };
 
   return (
@@ -227,7 +299,7 @@ export const LiveCharts: React.FC = () => {
               <button
                 key={range.id}
                 onClick={() => setTimeRange(range.id as TimeRangeFilter)}
-                className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all ${
+                className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
                   timeRange === range.id
                     ? 'bg-cyan-600 text-white shadow-md shadow-cyan-900/30'
                     : 'text-slate-400 hover:text-slate-200'
@@ -240,7 +312,7 @@ export const LiveCharts: React.FC = () => {
 
           <button
             onClick={() => setIsPaused(!isPaused)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition-colors ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer ${
               isPaused
                 ? 'bg-amber-600 hover:bg-amber-500 text-white'
                 : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
@@ -253,7 +325,7 @@ export const LiveCharts: React.FC = () => {
           <button
             onClick={handleExportCSV}
             disabled={rawHistory.length === 0}
-            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-white flex items-center space-x-1.5 shadow-sm disabled:opacity-50"
+            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-white flex items-center space-x-1.5 shadow-sm disabled:opacity-50 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{t.exportBtn}</span>
@@ -268,21 +340,56 @@ export const LiveCharts: React.FC = () => {
           />
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 flex items-center space-x-1.5"
+            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 flex items-center space-x-1.5 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>{t.importBtn}</span>
           </button>
 
-          <button
-            onClick={handleClearHistory}
-            disabled={rawHistory.length === 0}
-            className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-rose-900/40 text-rose-400 border border-slate-700 disabled:opacity-50"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
+          {confirmClear ? (
+            <div className="flex items-center gap-1.5 bg-rose-500/15 border border-rose-500/40 px-2.5 py-1 rounded-xl">
+              <span className="text-[11px] text-rose-300">{t.clearConfirm}</span>
+              <button
+                type="button"
+                onClick={handleClearHistory}
+                className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+              >
+                {uk ? 'Так' : 'Yes'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClear(false)}
+                className="px-2 py-0.5 rounded-lg bg-slate-800 text-slate-300 text-[11px] cursor-pointer"
+              >
+                {uk ? 'Ні' : 'No'}
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => setConfirmClear(true)}
+              disabled={rawHistory.length === 0}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-rose-900/40 text-rose-400 border border-slate-700 disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
+
+      {ioNotice && (
+        <div
+          className={`rounded-xl border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
+            ioNotice.ok
+              ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
+              : 'bg-rose-500/10 border-rose-500/40 text-rose-300'
+          }`}
+        >
+          <span>{ioNotice.text}</span>
+          <button type="button" onClick={() => setIoNotice(null)} className="font-bold opacity-80 hover:opacity-100 cursor-pointer">
+            ×
+          </button>
+        </div>
+      )}
 
       {/* Statistical Overview Bar for Selected Period */}
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
@@ -340,17 +447,20 @@ export const LiveCharts: React.FC = () => {
           <div className="text-[10px] text-slate-400 font-mono">{t.stats.maxInflow}</div>
         </div>
 
-        {/* Max Temperature */}
+        {/* Min / Max Temperature (faults excluded) */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
           <span className="text-[11px] text-slate-400 font-medium flex items-center gap-1">
             <Thermometer className="w-3.5 h-3.5 text-rose-400" />
             <span>{t.stats.maxTemp}</span>
           </span>
           <div className="my-1">
-            <span className="text-xl font-bold font-mono text-white">{stats.maxTemp.toFixed(1)} °C</span>
+            <span className="text-xl font-bold font-mono text-white">
+              {stats.maxTemp !== null ? `${stats.maxTemp.toFixed(1)} °C` : '—'}
+            </span>
           </div>
-          <div className="text-[10px] text-slate-400 font-mono">
-            {t.stats.threshold} {thresholds.tempHigh}°C
+          <div className="text-[10px] text-slate-400 flex justify-between font-mono">
+            <span>{t.stats.min} {stats.minTemp !== null ? `${stats.minTemp.toFixed(1)}°` : '—'}</span>
+            <span>{t.stats.threshold} {thresholds.tempHigh}°</span>
           </div>
         </div>
 
@@ -368,7 +478,7 @@ export const LiveCharts: React.FC = () => {
       </div>
 
       {/* Chart Category Switcher */}
-      <div className="flex border-b border-slate-800 space-x-2 pb-2">
+      <div className="flex flex-wrap border-b border-slate-800 gap-2 pb-2">
         {[
           { id: 'all', label: t.tabs.all },
           { id: 'soc', label: t.tabs.soc },
@@ -379,7 +489,7 @@ export const LiveCharts: React.FC = () => {
           <button
             key={tab.id}
             onClick={() => setActiveTab(tab.id as any)}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
               activeTab === tab.id
                 ? 'bg-slate-800 text-cyan-400 border border-cyan-500/30'
                 : 'text-slate-400 hover:text-slate-200'
@@ -390,7 +500,7 @@ export const LiveCharts: React.FC = () => {
         ))}
       </div>
 
-      {/* GRAPH 1: SOC % (Area Chart with Threshold Reference Lines) */}
+      {/* GRAPH 1: SOC % */}
       {(activeTab === 'all' || activeTab === 'soc') && (
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl">
           <div className="flex items-center justify-between mb-4">
@@ -492,44 +602,75 @@ export const LiveCharts: React.FC = () => {
         </div>
       )}
 
-      {/* GRAPH 3: Temperature Sensors (NTC1 & NTC2 °C) */}
+      {/* GRAPH 3: Temperature Sensors 1..6 (°C, faults excluded, toggleable) */}
       {(activeTab === 'all' || activeTab === 'temp') && (
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <h4 className="text-sm font-bold text-slate-200 flex items-center gap-2">
               <Thermometer className="w-4 h-4 text-amber-400" />
               <span>{t.graphTempTitle}</span>
             </h4>
+            {activeSensorCount > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {Array.from({ length: activeSensorCount }, (_, idx) => {
+                  const color = SENSOR_COLORS[idx % SENSOR_COLORS.length];
+                  const hidden = Boolean(hiddenSensors[idx]);
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => toggleSensorVisible(idx)}
+                      className={`px-2 py-0.5 rounded-lg text-[11px] font-medium border flex items-center gap-1.5 transition-opacity cursor-pointer ${
+                        hidden
+                          ? 'bg-slate-950/40 border-slate-800 text-slate-500 opacity-55'
+                          : 'bg-slate-950 border-slate-700 text-slate-200'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: color }}
+                      />
+                      <span>{t.sensorSeriesPrefix} {idx + 1}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="h-64 w-full" role="img" aria-label={t.graphTempTitle}>
-            {filteredHistory.length > 0 ? (
+            {filteredHistory.length > 0 && activeSensorCount > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={filteredHistory}>
+                <LineChart data={tempChartData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.5} />
                   <XAxis dataKey="time" stroke="#94a3b8" fontSize={11} />
                   <YAxis stroke="#f59e0b" fontSize={11} domain={['dataMin - 2', 'dataMax + 5']} />
                   <Tooltip
                     contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '0.75rem', color: '#fff' }}
+                    formatter={(value: any) => (typeof value === 'number' ? `${value.toFixed(1)} °C` : '—')}
                   />
                   <Legend wrapperStyle={{ paddingTop: '10px' }} />
-                  <ReferenceLine y={thresholds.tempHigh} label={{ value: `${t.overheatThreshold} ${thresholds.tempHigh}°C`, fill: '#ef4444', fontSize: 10 }} stroke="#ef4444" strokeDasharray="4 4" />
-                  <Line
-                    type="monotone"
-                    dataKey="temp1"
-                    name={t.ntc1Series}
-                    stroke="#f59e0b"
-                    strokeWidth={2}
-                    dot={false}
+                  <ReferenceLine
+                    y={thresholds.tempHigh}
+                    label={{ value: `${t.overheatThreshold} ${thresholds.tempHigh}°C`, fill: '#ef4444', fontSize: 10 }}
+                    stroke="#ef4444"
+                    strokeDasharray="4 4"
                   />
-                  <Line
-                    type="monotone"
-                    dataKey="temp2"
-                    name={t.ntc2Series}
-                    stroke="#ec4899"
-                    strokeWidth={2}
-                    dot={false}
-                  />
+                  {Array.from({ length: activeSensorCount }, (_, idx) => {
+                    if (hiddenSensors[idx]) return null;
+                    return (
+                      <Line
+                        key={idx}
+                        type="monotone"
+                        dataKey={`s${idx + 1}`}
+                        name={`${t.sensorSeriesPrefix} ${idx + 1} (°C)`}
+                        stroke={SENSOR_COLORS[idx % SENSOR_COLORS.length]}
+                        strokeWidth={2}
+                        dot={false}
+                        connectNulls={false}
+                      />
+                    );
+                  })}
                 </LineChart>
               </ResponsiveContainer>
             ) : (

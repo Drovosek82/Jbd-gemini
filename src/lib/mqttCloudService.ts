@@ -7,6 +7,7 @@ import {
   UnifiedOtaStatus,
   getBatteryDisplayName,
   isNodeKnown,
+  isNodeVisibleInFleet,
   isUnifiedOtaActivePhase,
   normalizeUnifiedOtaPhase,
 } from './esp32WifiService';
@@ -110,6 +111,7 @@ const LS_CTRL_USER = LS_KEYS.CLOUD_CTRL_USER;
 const LS_CTRL_PASS = LS_KEYS.CLOUD_CTRL_PASS;
 const LS_CTRL_REMEMBER = LS_KEYS.CLOUD_CTRL_REMEMBER;
 const LS_SELECTED_HUB = LS_KEYS.CLOUD_SELECTED_HUB;
+const LS_DELETED_HUBS = LS_KEYS.CLOUD_DELETED_HUBS;
 
 const RECONNECT_DELAYS_SEC = [1, 2, 5, 10, 30] as const;
 
@@ -347,6 +349,7 @@ class MqttCloudService {
   public selectedHubId: string = '';
   private userSelectedHubInSession: boolean = false;
   private hubCaches: Map<string, HubCachedData> = new Map();
+  private deletedHubIds: Set<string> = new Set();
 
   // Legacy MQTT topic format detection (<prefix>/status, <prefix>/state)
   public legacyTopicRxCount: number = 0;
@@ -407,8 +410,20 @@ class MqttCloudService {
       this.config.password = safeGetItem(LS_PASS) || '';
       const savedPrefix = safeGetItem(LS_PREFIX);
       this.config.prefix = savedPrefix && savedPrefix.trim() ? savedPrefix.trim() : DEFAULT_MQTT_PREFIX;
+      const savedDeletedRaw = safeGetItem(LS_DELETED_HUBS);
+      if (savedDeletedRaw) {
+        const parsedDeleted = JSON.parse(savedDeletedRaw);
+        if (Array.isArray(parsedDeleted)) {
+          parsedDeleted.forEach((id) => {
+            if (typeof id === 'string' && id.trim()) {
+              this.deletedHubIds.add(id.trim());
+            }
+          });
+        }
+      }
       const savedHub = safeGetItem(LS_SELECTED_HUB);
-      this.selectedHubId = savedHub && savedHub.trim() ? savedHub.trim() : '';
+      const cleanSavedHub = savedHub && savedHub.trim() ? savedHub.trim() : '';
+      this.selectedHubId = cleanSavedHub && !this.deletedHubIds.has(cleanSavedHub) ? cleanSavedHub : '';
     } catch {
       // ignore storage errors
     }
@@ -448,6 +463,7 @@ class MqttCloudService {
       this.dismissedHubOtaSig = '';
       this.selectedHubId = '';
       this.userSelectedHubInSession = false;
+      this.deletedHubIds.clear();
       this.notify();
     });
 
@@ -992,7 +1008,11 @@ class MqttCloudService {
     safeRemoveItem(LS_USER);
     safeRemoveItem(LS_PASS);
     safeRemoveItem(LS_PREFIX);
+    safeRemoveItem(LS_SELECTED_HUB);
+    safeRemoveItem(LS_DELETED_HUBS);
     safeSetItem(LS_AUTOCONNECT, 'false');
+    this.deletedHubIds.clear();
+    this.selectedHubId = '';
     this.forgetControlCredentials();
     this.notify();
   }
@@ -1390,6 +1410,67 @@ class MqttCloudService {
     this.notify();
   }
 
+  private saveDeletedHubs() {
+    const arr = Array.from(this.deletedHubIds).sort();
+    if (arr.length > 0) {
+      safeSetItem(LS_DELETED_HUBS, JSON.stringify(arr));
+    } else {
+      safeRemoveItem(LS_DELETED_HUBS);
+    }
+  }
+
+  private resetHubTelemetryTargets(hubIp: string = '') {
+    esp32WifiService.hasHubSnapshot = false;
+    esp32WifiService.knownCount = 0;
+    esp32WifiService.onlineCount = 0;
+    esp32WifiService.totalPower = 0;
+    esp32WifiService.totalCapacityAh = 0;
+    esp32WifiService.remainingCapacityAh = 0;
+    esp32WifiService.breakerTotalA = 0;
+    esp32WifiService.totalLoadState = 0;
+    esp32WifiService.selectedNodeId = 1;
+    esp32WifiService.nodesList = [];
+    esp32WifiService.idConflicts = [];
+    esp32WifiService.devicesRegistry = {
+      total: 0,
+      online: 0,
+      counts: { hub: 0, node: 0, repeater: 0 },
+      list: [],
+      hubIp,
+      source: 'fallback',
+      updatedAt: 0,
+    };
+    const isDirectBle = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
+    if (!isDirectBle) {
+      bleManager.resetToZero();
+    } else {
+      bleManager.handleSourceOffline();
+    }
+  }
+
+  private resubscribeHubTopics() {
+    const prefix = sanitizeMqttPrefix(this.config.prefix);
+    const client = this.client;
+    if (!prefix || !client || !client.connected || this.connectionState !== 'connected') return;
+    const filters = [
+      `${prefix}/hubs/+/presence`,
+      `${prefix}/hubs/+/state`,
+      `${prefix}/hubs/+/ota/status`,
+      `${prefix}/hubs/+/ota/node`,
+      `${prefix}/hubs/+/ota`,
+      `${prefix}/hubs/+/audit`,
+      `${prefix}/hubs/+/result`,
+    ];
+    try {
+      client.unsubscribe(filters, () => {
+        if (this.client !== client || !client.connected) return;
+        client.subscribe(filters, { qos: 0 });
+      });
+    } catch {
+      // ignore
+    }
+  }
+
   public getHubList(): HubEntry[] {
     return Array.from(this.hubs.values()).sort((a, b) => {
       if (a.online !== b.online) return a.online ? -1 : 1;
@@ -1397,9 +1478,13 @@ class MqttCloudService {
     });
   }
 
+  public getDeletedHubIds(): string[] {
+    return Array.from(this.deletedHubIds).sort();
+  }
+
   public selectHub(hubId: string) {
     const clean = (hubId || '').trim();
-    if (!clean) return;
+    if (!clean || this.deletedHubIds.has(clean)) return;
     this.userSelectedHubInSession = true;
     if (clean === this.selectedHubId) return;
     if (this.selectedHubId) {
@@ -1408,6 +1493,70 @@ class MqttCloudService {
     this.selectedHubId = clean;
     safeSetItem(LS_SELECTED_HUB, clean);
     this.applySelectedFromCache(clean);
+    this.notify();
+  }
+
+  public deleteHub(hubId: string): boolean {
+    const clean = (hubId || '').trim();
+    if (!clean) return false;
+    this.deletedHubIds.add(clean);
+    this.saveDeletedHubs();
+    this.hubs.delete(clean);
+    this.hubCaches.delete(clean);
+
+    if (this.selectedHubId === clean) {
+      const remaining = this.getHubList();
+      if (remaining.length > 0) {
+        const nextHub = remaining[0].hubId;
+        this.selectedHubId = nextHub;
+        safeSetItem(LS_SELECTED_HUB, nextHub);
+        this.applySelectedFromCache(nextHub);
+      } else {
+        this.selectedHubId = '';
+        this.userSelectedHubInSession = false;
+        safeRemoveItem(LS_SELECTED_HUB);
+        this.hubStatus = 'unknown';
+        this.lastStatusRaw = '';
+        this.lastUpdateMs = 0;
+        this.lastState = null;
+        this.lastStateUptimeSec = null;
+        this.lastStateRaw = '';
+        this.lastStateRxMs = 0;
+        this.fwVersion = '';
+        this.hubImageKey = '';
+        this.otaState = 'idle';
+        this.otaMessage = '';
+        this.otaPercent = 0;
+        this.allowMosfet = false;
+        this.allowOta = false;
+        this.allowEeprom = false;
+        this.cmdSubscribed = null;
+        this.auditLog = [];
+        this.lastResult = null;
+        this.nodeOtaStatus = null;
+        this.unifiedOtaStatus = null;
+        this.otaTrace = [];
+        this.resetHubTelemetryTargets('');
+        esp32WifiService.notifyExternal();
+      }
+    }
+    this.notify();
+    return true;
+  }
+
+  public restoreHub(hubId: string) {
+    const clean = (hubId || '').trim();
+    if (!clean || !this.deletedHubIds.delete(clean)) return;
+    this.saveDeletedHubs();
+    this.resubscribeHubTopics();
+    this.notify();
+  }
+
+  public restoreAllDeletedHubs() {
+    if (this.deletedHubIds.size === 0) return;
+    this.deletedHubIds.clear();
+    this.saveDeletedHubs();
+    this.resubscribeHubTopics();
     this.notify();
   }
 
@@ -1633,8 +1782,8 @@ class MqttCloudService {
       esp32WifiService.totalPower = Number(d.totalPower || 0);
       esp32WifiService.totalCapacityAh = Number(d.totalCapacityAh || 0);
       esp32WifiService.remainingCapacityAh = Number(d.remainingCapacityAh || 0);
-      if (typeof d.breakerTotalA === 'number') esp32WifiService.breakerTotalA = Number(d.breakerTotalA || 0);
-      if (typeof d.totalLoadState === 'number') esp32WifiService.totalLoadState = Number(d.totalLoadState || 0);
+      esp32WifiService.breakerTotalA = typeof d.breakerTotalA === 'number' ? Number(d.breakerTotalA || 0) : 0;
+      esp32WifiService.totalLoadState = typeof d.totalLoadState === 'number' ? Number(d.totalLoadState || 0) : 0;
       if (Array.isArray(d.idConflicts)) {
         esp32WifiService.idConflicts = d.idConflicts
           .filter((x: any) => x && typeof x.mac === 'string' && x.mac.trim())
@@ -1649,20 +1798,7 @@ class MqttCloudService {
       this.applyDevicesRegistryFromState(d, hubIsOnline);
       esp32WifiService.notifyExternal();
     } else {
-      esp32WifiService.hasHubSnapshot = false;
-      esp32WifiService.onlineCount = 0;
-      esp32WifiService.nodesList = [];
-      esp32WifiService.idConflicts = [];
-      esp32WifiService.devicesRegistry = {
-        total: 0,
-        online: 0,
-        counts: { hub: 0, node: 0, repeater: 0 },
-        list: [],
-        hubIp: entry?.ip || '',
-        source: 'fallback',
-        updatedAt: 0,
-      };
-      bleManager.handleSourceOffline();
+      this.resetHubTelemetryTargets(entry?.ip || '');
       esp32WifiService.notifyExternal();
     }
   }
@@ -1748,15 +1884,30 @@ class MqttCloudService {
   }
 
   private applyNodesFromState(d: any, hubIsOnline: boolean) {
-    if (!Array.isArray(d.nodes)) return;
+    if (!Array.isArray(d.nodes)) {
+      esp32WifiService.nodesList = [];
+      esp32WifiService.knownCount = 0;
+      esp32WifiService.onlineCount = 0;
+      const isDirectBle = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
+      if (!isDirectBle) {
+        bleManager.resetToZero();
+      } else {
+        bleManager.handleSourceOffline();
+      }
+      return;
+    }
     esp32WifiService.hasHubSnapshot = true;
     const mapped: MeshNodeInfo[] = d.nodes.slice(0, 10).map((n: any, idx: number) => {
       const id = Number(n.id || idx + 1);
-      const rawOnline = id === 1 && n.local ? true : Boolean(n.online);
-      const lastSeenSec = Number(n.lastSeenSec ?? 999999);
+      const isLocal = Boolean(n.local) || id === 1;
+      const isExplicitlyUnboundRemote = !isLocal && typeof n.bound === 'boolean' && !n.bound;
+      const rawOnline = isExplicitlyUnboundRemote ? false : (id === 1 && n.local ? true : Boolean(n.online));
+      const lastSeenSec = isExplicitlyUnboundRemote ? 999999 : Number(n.lastSeenSec ?? 999999);
       const rawName = String(n.name || `Battery-${idx + 1}`);
-      const bmsName = typeof n.bmsName === 'string' ? n.bmsName.trim() : '';
-      const known = typeof n.known === 'boolean'
+      const bmsName = isExplicitlyUnboundRemote ? '' : (typeof n.bmsName === 'string' ? n.bmsName.trim() : '');
+      const known = isExplicitlyUnboundRemote
+        ? false
+        : typeof n.known === 'boolean'
         ? n.known
         : isNodeKnown({ online: rawOnline, lastSeenSec, name: rawName });
       return {
@@ -1765,7 +1916,7 @@ class MqttCloudService {
         bmsName,
         known,
         online: hubIsOnline ? rawOnline : false,
-        bmsConnected: Boolean(n.bmsConnected),
+        bmsConnected: isExplicitlyUnboundRemote ? false : Boolean(n.bmsConnected),
         lastSeenSec,
         voltage: Number(n.voltage || 0),
         current: Number(n.current || 0),
@@ -1786,27 +1937,38 @@ class MqttCloudService {
         chem: typeof n.chem === 'string' ? n.chem.trim() : undefined,
         covpMv: typeof n.covpMv === 'number' ? Number(n.covpMv) : undefined,
         cuvpMv: typeof n.cuvpMv === 'number' ? Number(n.cuvpMv) : undefined,
-        mac: (typeof n.boundMac === 'string' && n.boundMac.trim())
+        mac: isExplicitlyUnboundRemote
+          ? ''
+          : (typeof n.boundMac === 'string' && n.boundMac.trim())
           ? n.boundMac.trim().toUpperCase()
           : (typeof n.mac === 'string' ? n.mac.trim().toUpperCase() : ''),
         bound: Boolean(n.bound),
         boundMac: typeof n.boundMac === 'string' ? n.boundMac.trim().toUpperCase() : '',
-        local: Boolean(n.local) || id === 1,
+        local: isLocal,
       };
     });
     mapped.sort((a, b) => a.id - b.id);
     esp32WifiService.nodesList = mapped;
+    const visibleNodes = mapped.filter((n) => isNodeVisibleInFleet(n, true));
     esp32WifiService.knownCount = typeof d.knownCount === 'number'
       ? Number(d.knownCount)
-      : mapped.filter(isNodeKnown).length;
+      : visibleNodes.length;
     esp32WifiService.onlineCount = hubIsOnline
-      ? mapped.filter((n) => n.online).length
+      ? visibleNodes.filter((n) => n.online).length
       : 0;
 
+    if (visibleNodes.length > 0 && !visibleNodes.some((n) => n.id === esp32WifiService.selectedNodeId)) {
+      const nextPreferred = visibleNodes.find((n) => n.online) || visibleNodes[0];
+      esp32WifiService.selectedNodeId = nextPreferred.id;
+    } else if (visibleNodes.length === 0) {
+      esp32WifiService.selectedNodeId = 1;
+    }
+
+    const isDirectBle = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
     if (hubIsOnline) {
       const active =
-        mapped.find((n) => n.id === esp32WifiService.selectedNodeId) ||
-        mapped.find((n) => n.online);
+        visibleNodes.find((n) => n.id === esp32WifiService.selectedNodeId) ||
+        visibleNodes.find((n) => n.online);
       if (active && active.online) {
         bleManager.updateFromExternalTelemetry({
           device_name: getBatteryDisplayName(active.id, active.name, active.bmsName),
@@ -1827,9 +1989,18 @@ class MqttCloudService {
           covpMv: active.covpMv,
           cuvpMv: active.cuvpMv,
         });
+      } else if (!isDirectBle) {
+        bleManager.resetToZero(
+          active ? getBatteryDisplayName(active.id, active.name, active.bmsName) : undefined
+        );
       } else {
         bleManager.handleSourceOffline();
       }
+    } else if (!isDirectBle) {
+      const active = visibleNodes.find((n) => n.id === esp32WifiService.selectedNodeId) || visibleNodes[0];
+      bleManager.resetToZero(
+        active ? getBatteryDisplayName(active.id, active.name, active.bmsName) : undefined
+      );
     } else {
       bleManager.handleSourceOffline();
     }
@@ -1854,6 +2025,7 @@ class MqttCloudService {
     if (slashIdx <= 0) return;
     const hubId = rest.slice(0, slashIdx);
     const subTopic = rest.slice(slashIdx + 1);
+    if (this.deletedHubIds.has(hubId)) return;
 
     this.modernTopicRxCount += 1;
     if (this.legacyOnlyDetected) {
@@ -2507,8 +2679,8 @@ class MqttCloudService {
         esp32WifiService.totalPower = Number(d.totalPower || 0);
         esp32WifiService.totalCapacityAh = Number(d.totalCapacityAh || 0);
         esp32WifiService.remainingCapacityAh = Number(d.remainingCapacityAh || 0);
-        if (typeof d.breakerTotalA === 'number') esp32WifiService.breakerTotalA = Number(d.breakerTotalA || 0);
-        if (typeof d.totalLoadState === 'number') esp32WifiService.totalLoadState = Number(d.totalLoadState || 0);
+        esp32WifiService.breakerTotalA = typeof d.breakerTotalA === 'number' ? Number(d.breakerTotalA || 0) : 0;
+        esp32WifiService.totalLoadState = typeof d.totalLoadState === 'number' ? Number(d.totalLoadState || 0) : 0;
         if (isFreshLiveState) {
           esp32WifiService.status.lastFetchTime = new Date().toLocaleTimeString(
             langManager.lang === 'uk' ? 'uk-UA' : 'en-GB'

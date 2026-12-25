@@ -3,13 +3,19 @@ import { bleManager } from '../lib/bleManager';
 import {
   esp32WifiService,
   getNodeWebUrl,
-  isNodeKnown,
+  isNodeVisibleInFleet,
   getBatteryDisplayName,
   getBatterySubtitle,
 } from '../lib/esp32WifiService';
 import { mqttCloudService } from '../lib/mqttCloudService';
 import { currentLimits } from '../lib/currentLimits';
 import { langManager, translations } from '../lib/i18n';
+import {
+  getBatteryChemKey,
+  getChemSourceLabel,
+  getManualBatteryChemistry,
+  resolveCellChemistry,
+} from '../lib/batteryChemistry';
 import { RuntimeEstimator } from './RuntimeEstimator';
 import { CurrentLimitBar } from './CurrentLimitBar';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
@@ -66,13 +72,18 @@ export const Dashboard: React.FC = () => {
     !esp32WifiService.isDemoMode &&
     !mqttCloudService.isHubOnline;
 
-  // Aggregate metrics across all known online batteries in the mesh
-  const knownNodes = esp32WifiService.nodesList.filter(isNodeKnown);
+  const isHubBacked =
+    !esp32WifiService.isDemoMode &&
+    (esp32WifiService.isConnected() || mqttCloudService.connectionState === 'connected');
+
+  // Aggregate metrics across all known & bound batteries in the mesh
+  const knownNodes = esp32WifiService.nodesList.filter((n) => isNodeVisibleInFleet(n, isHubBacked));
   const onlineNodes = isMqttHubOffline
     ? []
     : knownNodes.filter((n) => n.online);
   const connectedOnlineNodes = onlineNodes.filter((n) => n.bmsConnected);
-  const rawSelectedNode = esp32WifiService.nodesList.find((n) => n.id === esp32WifiService.selectedNodeId);
+  const rawSelectedNode =
+    knownNodes.find((n) => n.id === esp32WifiService.selectedNodeId) || knownNodes[0];
   const selectedNode = rawSelectedNode && isMqttHubOffline ? { ...rawSelectedNode, online: false } : rawSelectedNode;
   const selectedNodeIp =
     selectedNode?.ip || (selectedNode?.local || selectedNode?.id === 1 ? esp32WifiService.getHubWebIp() : '');
@@ -108,7 +119,7 @@ export const Dashboard: React.FC = () => {
       if (nMin < aggMinCell.v) aggMinCell = { v: nMin, nodeId: node.id };
     }
     if (node.temperatures && node.temperatures.length > 0) {
-      allTemps.push(...node.temperatures);
+      allTemps.push(...node.temperatures.filter((v) => v > -100 && v < 140));
     }
   }
   const aggAvgTemp = allTemps.length > 0
@@ -118,6 +129,33 @@ export const Dashboard: React.FC = () => {
   const aggIsCharging = aggCurrent > 0.1;
   const aggIsDischarging = aggCurrent < -0.1;
 
+  const isDirectBle = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
+  const activeBatteryKey = getBatteryChemKey({
+    isDirectBle,
+    hardwareName: bms.hardwareName,
+    hubId: mqttCloudService.selectedHubId,
+    nodeId: esp32WifiService.selectedNodeId,
+    boundMac: selectedNode?.boundMac,
+    mac: selectedNode?.mac,
+  });
+  const resolvedChem = resolveCellChemistry({
+    manualChem: getManualBatteryChemistry(activeBatteryKey),
+    eepromChem: bms.chem || selectedNode?.chem,
+    covpMv:
+      bms.covpMv ||
+      selectedNode?.covpMv ||
+      (isDirectBle && bleManager.hasLoadedEeprom && bleManager.parameters.covp > 0
+        ? bleManager.parameters.covp
+        : undefined),
+    cuvpMv:
+      bms.cuvpMv ||
+      selectedNode?.cuvpMv ||
+      (isDirectBle && bleManager.hasLoadedEeprom && bleManager.parameters.cuvp > 0
+        ? bleManager.parameters.cuvp
+        : undefined),
+    cellVoltages: bms.cells.map((c) => c.voltage),
+  });
+
   // Compute SOC color
   const getSocColor = (soc: number) => {
     if (soc > 50) return 'text-emerald-400 stroke-emerald-500 bg-emerald-500/10 border-emerald-500/30';
@@ -125,9 +163,9 @@ export const Dashboard: React.FC = () => {
     return 'text-rose-400 stroke-rose-500 bg-rose-500/10 border-rose-500/30';
   };
 
-  // Quick time estimate text
+  // Quick time estimate text (suppressed when battery chemistry is unknown)
   let quickTimeEstimateStr = '';
-  if (isDischarging && Math.abs(bms.current) > 0.1) {
+  if (!resolvedChem.isUnknown && isDischarging && Math.abs(bms.current) > 0.1) {
     const hours = bms.remainingCapacity / Math.abs(bms.current);
     const totalMins = Math.floor(hours * 60);
     const h = Math.floor(totalMins / 60);
@@ -136,7 +174,7 @@ export const Dashboard: React.FC = () => {
       h > 0
         ? `~${h}${t.hShort} ${m}${t.mShort} ${t.toEmptyPrefix}`
         : `~${m}${t.mShort} ${t.toEmptyPrefix}`;
-  } else if (isCharging && bms.current > 0.1) {
+  } else if (!resolvedChem.isUnknown && isCharging && bms.current > 0.1) {
     const missing = Math.max(0, bms.nominalCapacity - bms.remainingCapacity);
     const hours = (missing / bms.current) * 1.05;
     const totalMins = Math.floor(hours * 60);
@@ -519,19 +557,53 @@ export const Dashboard: React.FC = () => {
           </div>
 
           {/* Remaining Capacity bar */}
-          <div className="w-full mt-4 bg-slate-950/60 rounded-xl p-3 border border-slate-800/80">
-            <div className="flex justify-between text-xs text-slate-400 mb-1">
-              <span>{t.remainingCapacity}</span>
-              <span className="text-slate-200 font-mono font-semibold">
-                {bms.remainingCapacity.toFixed(1)} / {bms.nominalCapacity.toFixed(0)} Ah
-              </span>
+          <div className="w-full mt-4 bg-slate-950/60 rounded-xl p-3 border border-slate-800/80 space-y-2">
+            <div>
+              <div className="flex justify-between text-xs text-slate-400 mb-1">
+                <span>{t.remainingCapacity}</span>
+                <span className="text-slate-200 font-mono font-semibold">
+                  {bms.remainingCapacity.toFixed(1)} / {bms.nominalCapacity.toFixed(0)} Ah
+                </span>
+              </div>
+              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                <div
+                  className="bg-cyan-500 h-full rounded-full transition-all duration-500"
+                  style={{ width: `${Math.min(100, (bms.remainingCapacity / (bms.nominalCapacity || 1)) * 100)}%` }}
+                ></div>
+              </div>
             </div>
-            <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+            {(bms.cellCount > 0 || !resolvedChem.isUnknown) && (
               <div
-                className="bg-cyan-500 h-full rounded-full transition-all duration-500"
-                style={{ width: `${Math.min(100, (bms.remainingCapacity / (bms.nominalCapacity || 1)) * 100)}%` }}
-              ></div>
-            </div>
+                className={`text-[11px] rounded-lg px-2.5 py-1.5 border ${
+                  resolvedChem.isUnknown
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                    : 'bg-slate-900/80 border-slate-800 text-slate-300'
+                }`}
+              >
+                {resolvedChem.isUnknown ? (
+                  <>
+                    <div className="font-semibold">
+                      {lang === 'uk' ? 'Хімія: невизначена' : 'Chemistry: unknown'}
+                    </div>
+                    <div className="text-[10px] text-amber-200/80 mt-0.5">
+                      {lang === 'uk'
+                        ? 'Прочитайте EEPROM або виберіть тип вручну'
+                        : 'Read EEPROM or choose chemistry manually'}
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">{lang === 'uk' ? 'Хімія:' : 'Chemistry:'}</span>
+                    <span className="font-semibold text-cyan-300">
+                      {resolvedChem.label}{' '}
+                      <span className="font-normal text-slate-400">
+                        ({getChemSourceLabel(resolvedChem.source, lang)})
+                      </span>
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -778,45 +850,94 @@ export const Dashboard: React.FC = () => {
         </div>
 
         {/* Temperature Sensors Card */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <Thermometer className="w-5 h-5 text-amber-400" />
-                <span>{t.ntcTitle}</span>
-              </h3>
-              <p className="text-xs text-slate-400">{t.ntcSubtitle}</p>
-            </div>
-          </div>
+        {(() => {
+          const sensorList = (bms.temperatures || []).slice(0, 6);
+          const healthySensors = sensorList.filter((v) => Number.isFinite(v) && v > -100 && v < 140);
+          const minTemp = healthySensors.length > 0 ? Math.min(...healthySensors) : null;
+          const maxTemp = healthySensors.length > 0 ? Math.max(...healthySensors) : null;
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {bms.temperatures && bms.temperatures.length > 0 ? (
-              bms.temperatures.map((temp, index) => (
-                <div key={index} className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
-                  <span className="text-xs text-slate-400 font-medium">
-                    {index === 0 ? t.ntcCells : index === 1 ? t.ntcBattery : `NTC${index + 1} (MOSFET)`}
-                  </span>
-                  <div className="my-2 flex items-baseline justify-between">
-                    <span className="text-xl font-bold font-mono text-white">{temp.toFixed(1)}</span>
-                    <span className="text-xs font-medium text-slate-400">°C</span>
-                  </div>
-                  <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${
-                        temp > 50 ? 'bg-rose-500' : temp > 40 ? 'bg-amber-500' : 'bg-emerald-500'
-                      }`}
-                      style={{ width: `${Math.min(100, (temp / 80) * 100)}%` }}
-                    ></div>
-                  </div>
+          return (
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl">
+              <div className="flex flex-wrap items-start justify-between gap-2 mb-4">
+                <div>
+                  <h3 className="text-base font-bold text-white flex items-center gap-2">
+                    <Thermometer className="w-5 h-5 text-amber-400" />
+                    <span>{t.ntcTitle}</span>
+                  </h3>
+                  <p className="text-xs text-slate-400">{t.ntcSubtitle}</p>
                 </div>
-              ))
-            ) : (
-              <div className="col-span-3 text-center py-6 text-slate-500 text-xs">
-                {t.ntcEmpty}
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                  <span className="px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+                    {t.sensorsCountLabel} <strong className="text-white">{sensorList.length}</strong>
+                  </span>
+                  {minTemp !== null && maxTemp !== null && (
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+                      {t.minLabel} <strong className="text-cyan-300">{minTemp.toFixed(1)}°</strong> · {t.maxLabel}{' '}
+                      <strong className={maxTemp > 50 ? 'text-rose-400' : maxTemp > 40 ? 'text-amber-300' : 'text-emerald-300'}>
+                        {maxTemp.toFixed(1)}°C
+                      </strong>
+                    </span>
+                  )}
+                </div>
               </div>
-            )}
-          </div>
-        </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {sensorList.length > 0 ? (
+                  sensorList.map((temp, index) => {
+                    const isOpen = temp <= -900;
+                    const isShort = temp <= -800 && temp > -900;
+                    const isFault = isOpen || isShort || temp <= -100 || temp >= 140;
+
+                    return (
+                      <div
+                        key={index}
+                        className={`rounded-xl p-3 border flex flex-col justify-between ${
+                          isFault
+                            ? 'bg-rose-500/10 border-rose-500/40'
+                            : 'bg-slate-950/70 border-slate-800'
+                        }`}
+                      >
+                        <span className="text-xs text-slate-400 font-medium">
+                          {t.sensorPrefix} {index + 1}
+                        </span>
+                        {isOpen || isShort ? (
+                          <div className="my-2">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/40 text-sm font-bold text-rose-400">
+                              {isOpen ? t.openFault : t.shortFault}
+                            </span>
+                          </div>
+                        ) : isFault ? (
+                          <div className="my-2">
+                            <span className="text-sm font-bold font-mono text-rose-400">—</span>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="my-2 flex items-baseline justify-between">
+                              <span className="text-xl font-bold font-mono text-white">{temp.toFixed(1)}</span>
+                              <span className="text-xs font-medium text-slate-400">°C</span>
+                            </div>
+                            <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  temp > 50 ? 'bg-rose-500' : temp > 40 ? 'bg-amber-500' : 'bg-emerald-500'
+                                }`}
+                                style={{ width: `${Math.max(4, Math.min(100, (temp / 80) * 100))}%` }}
+                              ></div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="col-span-full text-center py-6 text-slate-500 text-xs">
+                    {t.ntcEmpty}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Protection Alarms & Safety Status */}

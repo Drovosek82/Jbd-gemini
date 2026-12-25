@@ -4,7 +4,7 @@ import { Dashboard } from './Dashboard';
 import { CellVoltages } from './CellVoltages';
 import {
   esp32WifiService,
-  isNodeKnown,
+  isNodeVisibleInFleet,
   getNodeWebUrl,
   isAppOnLocalNetwork,
   getBatteryDisplayName,
@@ -71,13 +71,7 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
 
   const nodes = [...esp32WifiService.nodesList]
     .map((n) => (isMqttHubOffline ? { ...n, online: false } : n))
-    .filter((n) => {
-      if (!isNodeKnown(n)) return false;
-      if (isHubBacked && !n.local && n.id >= 2) {
-        return n.bound === true;
-      }
-      return true;
-    })
+    .filter((n) => isNodeVisibleInFleet(n, isHubBacked))
     .sort((a, b) => {
       const ah = a.local || a.id === 1 ? 0 : 1;
       const bh = b.local || b.id === 1 ? 0 : 1;

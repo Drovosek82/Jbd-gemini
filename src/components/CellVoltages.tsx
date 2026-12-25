@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
-import { esp32WifiService } from '../lib/esp32WifiService';
+import { esp32WifiService, isNodeVisibleInFleet } from '../lib/esp32WifiService';
 import { mqttCloudService } from '../lib/mqttCloudService';
 import {
   formatThresholdV,
+  getBatteryChemKey,
+  getChemSourceLabel,
   getManualBatteryChemistry,
   resolveCellChemistry,
 } from '../lib/batteryChemistry';
@@ -29,20 +31,32 @@ export const CellVoltages: React.FC = () => {
 
   const bms = bleManager.bmsData;
   const params = bleManager.parameters;
-  const t = translations[langManager.lang].cellsPage;
+  const lang = langManager.lang;
+  const uk = lang === 'uk';
+  const t = translations[lang].cellsPage;
 
   const isDirectBle = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
+  const isHubBacked =
+    !esp32WifiService.isDemoMode &&
+    (esp32WifiService.isConnected() || mqttCloudService.connectionState === 'connected');
   const activeNode = !isDirectBle
-    ? esp32WifiService.nodesList.find((n) => n.id === esp32WifiService.selectedNodeId)
+    ? esp32WifiService.nodesList.find(
+        (n) => n.id === esp32WifiService.selectedNodeId && isNodeVisibleInFleet(n, isHubBacked)
+      )
     : undefined;
-  const hubKey = mqttCloudService.selectedHubId || 'local';
-  const batteryChemKey =
-    isDirectBle
-      ? `ble:${bms.hardwareName || 'default'}`
-      : (activeNode?.boundMac || activeNode?.mac || `${hubKey}:node:${esp32WifiService.selectedNodeId || 1}`);
+  const batteryChemKey = getBatteryChemKey({
+    isDirectBle,
+    hardwareName: bms.hardwareName,
+    hubId: mqttCloudService.selectedHubId,
+    nodeId: esp32WifiService.selectedNodeId,
+    boundMac: activeNode?.boundMac,
+    mac: activeNode?.mac,
+  });
   const manualChem = getManualBatteryChemistry(batteryChemKey);
-  const directBleEepromCovp = isDirectBle && params.covp > 0 ? params.covp : undefined;
-  const directBleEepromCuvp = isDirectBle && params.cuvp > 0 ? params.cuvp : undefined;
+  const directBleEepromCovp =
+    isDirectBle && bleManager.hasLoadedEeprom && params.covp > 0 ? params.covp : undefined;
+  const directBleEepromCuvp =
+    isDirectBle && bleManager.hasLoadedEeprom && params.cuvp > 0 ? params.cuvp : undefined;
 
   const resolvedChem = resolveCellChemistry({
     manualChem,
@@ -52,9 +66,13 @@ export const CellVoltages: React.FC = () => {
     cellVoltages: bms.cells.map((c) => c.voltage),
   });
 
-  const minThreshold = resolvedChem.minV;
-  const maxThreshold = resolvedChem.maxV;
-  const range = Math.max(0.1, maxThreshold - minThreshold);
+  const isChemUnknown = resolvedChem.isUnknown;
+  const validVoltages = bms.cells.map((c) => c.voltage).filter((v) => v > 0);
+  const obsMin = validVoltages.length > 0 ? Math.min(...validVoltages) : 0;
+  const obsMax = validVoltages.length > 0 ? Math.max(...validVoltages) : 0;
+  const minThreshold = isChemUnknown ? obsMin : resolvedChem.minV;
+  const maxThreshold = isChemUnknown ? obsMax : resolvedChem.maxV;
+  const range = maxThreshold - minThreshold;
 
   const balancingCells = bms.cells.filter((c) => c.isBalancing);
 
@@ -156,11 +174,30 @@ export const CellVoltages: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex items-center space-x-2 text-xs text-slate-400 bg-slate-950/60 px-3 py-1.5 rounded-xl border border-slate-800">
-            <Info className="w-3.5 h-3.5 text-cyan-400" />
-            <span>
-              {t.chemistry} <strong className="text-cyan-300">{resolvedChem.label}</strong> ({t.minLabel} {formatThresholdV(minThreshold)}V, {t.maxLabel} {formatThresholdV(maxThreshold)}V)
-            </span>
+          <div
+            className={`flex items-center space-x-2 text-xs px-3 py-1.5 rounded-xl border ${
+              isChemUnknown
+                ? 'text-amber-300 bg-amber-500/10 border-amber-500/30'
+                : 'text-slate-400 bg-slate-950/60 border-slate-800'
+            }`}
+          >
+            <Info className={`w-3.5 h-3.5 shrink-0 ${isChemUnknown ? 'text-amber-400' : 'text-cyan-400'}`} />
+            {isChemUnknown ? (
+              <span>
+                {t.chemistry}{' '}
+                <strong className="text-amber-300">{uk ? 'невизначена' : 'unknown'}</strong>
+                {' · '}
+                <span className="text-amber-200/80">
+                  {uk ? 'Прочитайте EEPROM або виберіть тип вручну' : 'Read EEPROM or choose chemistry manually'}
+                </span>
+              </span>
+            ) : (
+              <span>
+                {t.chemistry} <strong className="text-cyan-300">{resolvedChem.label}</strong>{' '}
+                <span className="text-slate-500">({getChemSourceLabel(resolvedChem.source, lang)})</span>
+                {' · '}({t.minLabel} {formatThresholdV(minThreshold)}V, {t.maxLabel} {formatThresholdV(maxThreshold)}V)
+              </span>
+            )}
           </div>
         </div>
 
@@ -175,8 +212,12 @@ export const CellVoltages: React.FC = () => {
             const isMax = cell.id === bms.maxCellIndex;
             const isMin = cell.id === bms.minCellIndex;
 
-            // Calculate progress bar percentage
-            const pct = Math.max(0, Math.min(100, ((cell.voltage - minThreshold) / range) * 100));
+            // Calculate progress bar percentage (when unknown chemistry, scale purely across observed min..max without threshold warnings)
+            const pct = isChemUnknown
+              ? range > 0.001
+                ? Math.max(8, Math.min(100, ((cell.voltage - minThreshold) / range) * 100))
+                : 50
+              : Math.max(0, Math.min(100, ((cell.voltage - minThreshold) / Math.max(0.1, range)) * 100));
 
             return (
               <div
@@ -232,9 +273,7 @@ export const CellVoltages: React.FC = () => {
                         ? 'bg-purple-500'
                         : isMin
                         ? 'bg-amber-500'
-                        : cell.voltage < minThreshold
-                        ? 'bg-rose-500'
-                        : cell.voltage > maxThreshold
+                        : !isChemUnknown && (cell.voltage < minThreshold || cell.voltage > maxThreshold)
                         ? 'bg-rose-500'
                         : 'bg-cyan-500'
                     }`}

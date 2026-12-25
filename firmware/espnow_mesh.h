@@ -47,6 +47,197 @@ inline const uint8_t MESH_REG_ADDRS[MESH_EEPROM_REGS] = {
   REG_CHGOC_DELAYS, REG_DSGOC_DELAYS,                                                 // 46..47
   REG_CAP_90, REG_CAP_70, REG_CAP_50, REG_CAP_30, REG_CAP_10, REG_CAP_100             // 48..53
 };
+
+// ─── RAII Guard for Local EEPROM Operations (per slot) ────
+class EEPROMAutoExit {
+  bool saveOnExit;
+  bool active;
+  int slotIdx;
+public:
+  EEPROMAutoExit(bool save = false, int slot = 0) : saveOnExit(save), active(true), slotIdx(slot) {
+    if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) slotIdx = 0;
+    bmsSlots[slotIdx].isBusy = true;
+    if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
+  }
+  void commitAndExit(bool save = true) {
+    saveOnExit = save;
+    finish();
+  }
+  void finish() {
+    if (!active) return;
+    active = false;
+    if (bmsSlots[slotIdx].connected) {
+      if (saveOnExit) exitFactoryModeSave(slotIdx);
+      else exitFactoryModeWithoutSave(slotIdx);
+    }
+    if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
+    bmsSlots[slotIdx].isBusy = false;
+  }
+  ~EEPROMAutoExit() { finish(); }
+};
+
+inline bool readLocalEeprom(int slotIdx, int logNodeId, uint16_t regs[MESH_EEPROM_REGS],
+                            uint16_t errs[MESH_ERROR_CNTS], uint8_t& outStatus,
+                            uint16_t* outRegCount = nullptr) {
+  unsigned long t0 = millis();
+  if (outRegCount) *outRegCount = 0;
+  Serial.printf("[EEPROM] READ node=%d slot=%d start\n", logNodeId, slotIdx);
+  diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "EEPROM READ n=%d s=%d start", logNodeId, slotIdx);
+
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS || !bmsSlots[slotIdx].connected) {
+    outStatus = 1;
+    unsigned long dur = millis() - t0;
+    Serial.printf("[EEPROM] READ node=%d slot=%d err=bms_disconnected dur=%lums regs=0\n",
+                  logNodeId, slotIdx, dur);
+    diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_WARN, "EEPROM R n=%d no_bms %lums", logNodeId, dur);
+    return false;
+  }
+
+  BmsSlot& sl = bmsSlots[slotIdx];
+  EEPROMAutoExit eepromGuard(false, slotIdx);
+  if (!enterFactoryMode(slotIdx)) {
+    outStatus = 2;
+    unsigned long dur = millis() - t0;
+    Serial.printf("[EEPROM] READ node=%d slot=%d err=factory_mode_failed dur=%lums regs=0\n",
+                  logNodeId, slotIdx, dur);
+    diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_ERR, "EEPROM R n=%d fact_err %lums", logNodeId, dur);
+    return false;
+  }
+
+  uint16_t readOkCnt = 0;
+  uint16_t val = 0;
+  for (int i = 0; i < MESH_EEPROM_REGS; i++) {
+    delay(35);
+    if (readEEPROMReg(MESH_REG_ADDRS[i], val, slotIdx)) {
+      regs[i] = val;
+      readOkCnt++;
+    } else {
+      regs[i] = 0;
+    }
+  }
+
+  uint8_t errCmd[7] = {0xDD, 0xA5, REG_ERROR_CNTS, 0x00, 0x00, 0x00, 0x77};
+  uint16_t cs = jbdChecksum(&errCmd[2], 2);
+  errCmd[4] = (cs >> 8) & 0xFF;
+  errCmd[5] = cs & 0xFF;
+  delay(40);
+  if (sendBMSCommand(errCmd, sizeof(errCmd), 550, slotIdx) && sl.bmsResponseLength >= 27 &&
+      sl.bmsResponse[1] == REG_ERROR_CNTS && sl.bmsResponse[2] == 0x00) {
+    for (int i = 0; i < MESH_ERROR_CNTS; i++) {
+      errs[i] = (sl.bmsResponse[4 + i * 2] << 8) | sl.bmsResponse[4 + i * 2 + 1];
+    }
+  }
+
+  if (regs[20] > 0) {
+    sl.data.covpMv = regs[20];
+    sl.data.cuvpMv = regs[22];
+    sl.data.chemCode = resolveEffectiveChemistry(regs[20], regs[22], sl.data.cellVoltages, sl.data.cellCount);
+    sl.data.eepromRead = true;
+  }
+
+  eepromGuard.commitAndExit(false);
+  outStatus = 0;
+  if (outRegCount) *outRegCount = readOkCnt;
+  unsigned long dur = millis() - t0;
+  Serial.printf("[EEPROM] READ node=%d slot=%d ok dur=%lums regs=%u\n",
+                logNodeId, slotIdx, dur, (unsigned)readOkCnt);
+  diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "EEPROM R n=%d ok r=%u %lums",
+                logNodeId, (unsigned)readOkCnt, dur);
+  return true;
+}
+
+inline bool readLocalEepromPackedDelays(int slotIdx, uint16_t regs[MESH_EEPROM_REGS], uint8_t& outStatus) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS || !bmsSlots[slotIdx].connected) {
+    outStatus = 1;
+    return false;
+  }
+  EEPROMAutoExit eepromGuard(false, slotIdx);
+  if (!enterFactoryMode(slotIdx)) {
+    outStatus = 2;
+    return false;
+  }
+  for (int i = 42; i <= 47; i++) {
+    uint16_t tmp = 0;
+    delay(30);
+    if (readEEPROMReg(MESH_REG_ADDRS[i], tmp, slotIdx)) regs[i] = tmp;
+  }
+  eepromGuard.commitAndExit(false);
+  outStatus = 0;
+  return true;
+}
+
+inline bool writeLocalEeprom(int slotIdx, int logNodeId, const uint16_t regs[MESH_EEPROM_REGS],
+                             uint64_t writeMask, uint8_t& outStatus,
+                             uint16_t* outWrittenCount = nullptr) {
+  unsigned long t0 = millis();
+  if (outWrittenCount) *outWrittenCount = 0;
+  Serial.printf("[EEPROM] WRITE node=%d slot=%d start\n", logNodeId, slotIdx);
+  diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "EEPROM WRITE n=%d s=%d start", logNodeId, slotIdx);
+
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS || !bmsSlots[slotIdx].connected) {
+    outStatus = 1;
+    unsigned long dur = millis() - t0;
+    Serial.printf("[EEPROM] WRITE node=%d slot=%d err=bms_disconnected dur=%lums regs=0\n",
+                  logNodeId, slotIdx, dur);
+    diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_WARN, "EEPROM W n=%d no_bms %lums", logNodeId, dur);
+    return false;
+  }
+
+  BmsSlot& sl = bmsSlots[slotIdx];
+  EEPROMAutoExit eepromGuard(false, slotIdx);
+  if (!enterFactoryMode(slotIdx)) {
+    outStatus = 2;
+    unsigned long dur = millis() - t0;
+    Serial.printf("[EEPROM] WRITE node=%d slot=%d err=factory_mode_failed dur=%lums regs=0\n",
+                  logNodeId, slotIdx, dur);
+    diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_ERR, "EEPROM W n=%d fact_err %lums", logNodeId, dur);
+    return false;
+  }
+
+  bool ok = true;
+  uint16_t writtenCnt = 0;
+  for (int i = 0; i < MESH_EEPROM_REGS; i++) {
+    if ((writeMask >> i) & 1ULL) {
+      if (MESH_REG_ADDRS[i] == REG_MFG_DATE || MESH_REG_ADDRS[i] == REG_SERIAL_NUM) continue;
+      delay(40);
+      if (writeEEPROMReg(MESH_REG_ADDRS[i], regs[i], slotIdx)) {
+        writtenCnt++;
+      } else {
+        ok = false;
+      }
+    }
+  }
+
+  delay(50);
+  if (ok) {
+    if ((writeMask >> 20) & 1ULL) sl.data.covpMv = regs[20];
+    if ((writeMask >> 22) & 1ULL) sl.data.cuvpMv = regs[22];
+    if (((writeMask >> 20) & 1ULL) || ((writeMask >> 22) & 1ULL)) {
+      sl.data.chemCode = resolveEffectiveChemistry(sl.data.covpMv, sl.data.cuvpMv,
+                                                   sl.data.cellVoltages, sl.data.cellCount);
+      sl.data.eepromRead = true;
+    }
+    eepromGuard.commitAndExit(true);
+    outStatus = 0;
+    if (outWrittenCount) *outWrittenCount = writtenCnt;
+    unsigned long dur = millis() - t0;
+    Serial.printf("[EEPROM] WRITE node=%d slot=%d ok dur=%lums regs=%u\n",
+                  logNodeId, slotIdx, dur, (unsigned)writtenCnt);
+    diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "EEPROM W n=%d ok r=%u %lums",
+                  logNodeId, (unsigned)writtenCnt, dur);
+    return true;
+  }
+
+  eepromGuard.commitAndExit(false);
+  outStatus = 3;
+  if (outWrittenCount) *outWrittenCount = writtenCnt;
+  unsigned long dur = millis() - t0;
+  Serial.printf("[EEPROM] WRITE node=%d slot=%d err=write_failed_locked dur=%lums regs=%u\n",
+                logNodeId, slotIdx, dur, (unsigned)writtenCnt);
+  diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_ERR, "EEPROM W n=%d lock_err r=%u %lums",
+                logNodeId, (unsigned)writtenCnt, dur);
+  return false;
+}
 #endif
 
 // ─── Wire Protocol Structs (Max 250 bytes ESP-NOW v1) ─────
@@ -162,7 +353,10 @@ struct MeshDeviceInfoPayload {
   uint8_t  staIp[4];      // STA IPv4 bytes if connected, else 0.0.0.0
   char     apSsid[32];
   uint32_t uptimeSec;
+  uint8_t  hubBound;      // 1 = bound to boundHubMac (optional tail for backward compatibility)
+  uint8_t  boundHubMac[6];
 };
+#define MESH_DEVICE_INFO_MIN_SIZE offsetof(MeshDeviceInfoPayload, hubBound)
 
 struct MeshHeartbeatPayload {
   uint8_t  wifiChannel;
@@ -186,7 +380,7 @@ struct MeshCmdEepromPayload {
 struct MeshAckPayload {
   uint16_t reqId;
   uint8_t  ackForMsgType;
-  uint8_t  status;    // 0 = OK, 1 = no BMS, 2 = factory err, 3 = write/lock err
+  uint8_t  status;    // 0=OK, 1=no BMS, 2=factory err, 3=write/lock err, 4=radio busy, 5=offline, 255=timeout
   uint8_t  hasEeprom; // 0 or 1
   uint16_t regs[MESH_EEPROM_REGS];
   uint16_t errorCounts[MESH_ERROR_CNTS];
@@ -835,6 +1029,30 @@ inline bool forgetHubDevice(const uint8_t mac[6], int& outErrCode) {
   return true;
 }
 
+inline bool isForeignBoundDeviceInfo(const MeshDeviceInfoPayload& di, size_t payloadLen) {
+  if (payloadLen < sizeof(MeshDeviceInfoPayload)) return false;
+  if (di.hubBound == 0 || !isMacNonZero(di.boundHubMac)) return false;
+  uint8_t selfMac[6];
+  _getLocalStaMac(selfMac);
+  return memcmp(di.boundHubMac, selfMac, 6) != 0;
+}
+
+inline void removeForeignPeerAndDevice(const uint8_t mac[6]) {
+  if (!mac || !isMacNonZero(mac)) return;
+  for (int i = 0; i < MESH_DISCOVERY_MAX; i++) {
+    if (discoveredPeers[i].used && memcmp(discoveredPeers[i].mac, mac, 6) == 0) {
+      discoveredPeers[i].used = false;
+    }
+  }
+  if (!isMacBoundToAnyNode(mac)) {
+    int idx = _findHubDeviceByMac(mac);
+    if (idx >= 0) {
+      memset(&hubDevices[idx], 0, sizeof(HubDeviceEntry));
+      _saveHubDevicesNvs();
+    }
+  }
+}
+
 // Hub ID=1 conflict tracking (external devices claiming reserved slot 1)
 #define HUB_ID_CONFLICT_MAX 8
 #define HUB_ID_CONFLICT_TTL_MS 120000UL
@@ -1360,12 +1578,20 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     roleGuess = ROLE_WIFI_HUB;
   } else if (hdr.msgType == MSG_BASIC_INFO || hdr.msgType == MSG_CELLS_1_16 || hdr.msgType == MSG_CELLS_17_24 || hdr.msgType == MSG_ACK_RESP) {
     roleGuess = ROLE_BMS_NODE;
-  } else if (hdr.msgType == MSG_DEVICE_INFO && payloadLen >= sizeof(MeshDeviceInfoPayload)) {
+  } else if (hdr.msgType == MSG_DEVICE_INFO && payloadLen >= MESH_DEVICE_INFO_MIN_SIZE) {
     MeshDeviceInfoPayload diTmp;
-    memcpy(&diTmp, payload, sizeof(diTmp));
+    memset(&diTmp, 0, sizeof(diTmp));
+    memcpy(&diTmp, payload, min(payloadLen, sizeof(diTmp)));
     if (diTmp.role == ROLE_WIFI_HUB || diTmp.role == ROLE_BMS_NODE || diTmp.role == ROLE_REPEATER) {
       roleGuess = diTmp.role;
     }
+#if defined(FW_ROLE_HUB)
+    if (isForeignBoundDeviceInfo(diTmp, payloadLen)) {
+      const uint8_t* fMac = isMacNonZero(diTmp.mac) ? diTmp.mac : srcMac;
+      removeForeignPeerAndDevice(fMac);
+      return;
+    }
+#endif
   }
   uint8_t activeCh = (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh >= 1 && espnowScanCurrentCh <= 13)
                        ? espnowScanCurrentCh
@@ -1578,9 +1804,15 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   if (espnowScanActive && espnowScanChannelsMode && espnowScanCurrentCh != hubChannel) return;
 
   // MSG_DEVICE_INFO is keyed by MAC and may carry nodeId == 0 ("no battery")
-  if (hdr.msgType == MSG_DEVICE_INFO && payloadLen >= sizeof(MeshDeviceInfoPayload)) {
+  if (hdr.msgType == MSG_DEVICE_INFO && payloadLen >= MESH_DEVICE_INFO_MIN_SIZE) {
     MeshDeviceInfoPayload di;
-    memcpy(&di, payload, sizeof(di));
+    memset(&di, 0, sizeof(di));
+    memcpy(&di, payload, min(payloadLen, sizeof(di)));
+    if (isForeignBoundDeviceInfo(di, payloadLen)) {
+      const uint8_t* fMac = isMacNonZero(di.mac) ? di.mac : srcMac;
+      removeForeignPeerAndDevice(fMac);
+      return;
+    }
     upsertHubDeviceFromInfo(di, srcMac);
     return;
   }
@@ -1607,13 +1839,13 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     memset(&p, 0, sizeof(p));
     memcpy(&p, payload, min(payloadLen, sizeof(p)));
     HubNodeState& st = hubNodes[idx];
+    if (!st.hasBoundMac) {
+      // Do not populate telemetry, MAC, or mark known for unbound slots.
+      return;
+    }
     if (srcMac && hdr.ttl == MESH_MAX_TTL) {
       memcpy(st.mac, srcMac, 6);
       st.hasMac = true;
-    }
-    if (!st.hasBoundMac) {
-      // Keep only MAC so the Hub can offer explicit binding; do not populate telemetry or mark known.
-      return;
     }
     st.nodeId = hdr.nodeId;
     st.hasData = true;
@@ -2410,72 +2642,17 @@ inline void processPendingNodeCommand() {
     ack.reqId = cmd.reqId;
     ack.ackForMsgType = MSG_CMD_EEPROM;
 
-    if (!sl.connected) {
-      ack.status = 1;
-      ack.hasEeprom = 0;
-      sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, 5);
-      return;
-    }
-
-    sl.isBusy = true;
-    if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
-
-    if (!enterFactoryMode(slotIdx)) {
-      if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-      sl.isBusy = false;
-      ack.status = 2;
-      ack.hasEeprom = 0;
-      sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, 5);
-      return;
-    }
-
+    uint8_t st = 0;
     if (cmd.action == EEPROM_ACT_READ) {
-      uint16_t val = 0;
-      for (int i = 0; i < MESH_EEPROM_REGS; i++) {
-        delay(35);
-        ack.regs[i] = readEEPROMReg(MESH_REG_ADDRS[i], val, slotIdx) ? val : 0;
-      }
-
-      uint8_t errCmd[7] = {0xDD, 0xA5, REG_ERROR_CNTS, 0x00, 0x00, 0x00, 0x77};
-      uint16_t cs = jbdChecksum(&errCmd[2], 2);
-      errCmd[4] = (cs >> 8) & 0xFF;
-      errCmd[5] = cs & 0xFF;
-      delay(40);
-      if (sendBMSCommand(errCmd, sizeof(errCmd), 550, slotIdx) &&
-          sl.bmsResponseLength >= 27 && sl.bmsResponse[1] == REG_ERROR_CNTS && sl.bmsResponse[2] == 0x00) {
-        for (int i = 0; i < MESH_ERROR_CNTS; i++) {
-          ack.errorCounts[i] = (sl.bmsResponse[4 + i * 2] << 8) | sl.bmsResponse[4 + i * 2 + 1];
-        }
-      }
-
-      exitFactoryModeWithoutSave(slotIdx);
-      ack.status = 0;
-      ack.hasEeprom = 1;
-      if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-      sl.isBusy = false;
-      sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, sizeof(MeshAckPayload));
+      bool ok = readLocalEeprom(slotIdx, (int)replyId, ack.regs, ack.errorCounts, st);
+      ack.status = st;
+      ack.hasEeprom = ok ? 1 : 0;
+      sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack,
+                     ok ? sizeof(MeshAckPayload) : 5);
     } else {
-      bool ok = true;
-      for (int i = 0; i < MESH_EEPROM_REGS; i++) {
-        if ((cmd.writeMask >> i) & 1ULL) {
-          if (MESH_REG_ADDRS[i] == REG_MFG_DATE || MESH_REG_ADDRS[i] == REG_SERIAL_NUM) continue;
-          delay(40);
-          if (!writeEEPROMReg(MESH_REG_ADDRS[i], cmd.regs[i], slotIdx)) {
-            ok = false;
-          }
-        }
-      }
-      delay(50);
-      if (ok) {
-        exitFactoryModeSave(slotIdx);
-        ack.status = 0;
-      } else {
-        exitFactoryModeWithoutSave(slotIdx);
-        ack.status = 3;
-      }
+      bool ok = writeLocalEeprom(slotIdx, (int)replyId, cmd.regs, cmd.writeMask, st);
+      ack.status = st;
       ack.hasEeprom = 0;
-      if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-      sl.isBusy = false;
       sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, 5);
     }
   }
@@ -2514,8 +2691,25 @@ inline bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, uint8_t& out
 }
 
 inline bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_EEPROM_REGS], uint16_t outErrors[MESH_ERROR_CNTS], uint8_t& outStatus) {
-  if (!meshInitialized || meshRadioScanLocked) return false;
-  if (targetNode < 1 || targetNode > MESH_MAX_NODES) return false;
+  unsigned long t0 = millis();
+  Serial.printf("[EEPROM] READ node=%u slot=-1 start\n", (unsigned)targetNode);
+  diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "EEPROM READ n=%u start", (unsigned)targetNode);
+
+  if (!meshInitialized || meshRadioScanLocked) {
+    outStatus = 4; // radio_unavailable
+    unsigned long dur = millis() - t0;
+    Serial.printf("[EEPROM] READ node=%u slot=-1 err=radio_unavailable dur=%lums regs=0\n", (unsigned)targetNode, dur);
+    diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_WARN, "EEPROM R n=%u radio %lums", (unsigned)targetNode, dur);
+    return false;
+  }
+  if (targetNode < 2 || targetNode > MESH_MAX_NODES ||
+      hubNodes == nullptr || !hubNodes[targetNode - 1].hasBoundMac || !isHubNodeOnline(targetNode - 1)) {
+    outStatus = 5; // node_offline
+    unsigned long dur = millis() - t0;
+    Serial.printf("[EEPROM] READ node=%u slot=-1 err=node_offline dur=%lums regs=0\n", (unsigned)targetNode, dur);
+    diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_WARN, "EEPROM R n=%u offline %lums", (unsigned)targetNode, dur);
+    return false;
+  }
 
   for (int attempt = 0; attempt < 3; attempt++) {
     uint16_t reqId = nextPacketId();
@@ -2541,18 +2735,57 @@ inline bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_
       if (outStatus == 0 && hubAckData.hasEeprom) {
         memcpy(outRegs, hubAckData.regs, sizeof(uint16_t) * MESH_EEPROM_REGS);
         memcpy(outErrors, hubAckData.errorCounts, sizeof(uint16_t) * MESH_ERROR_CNTS);
+        unsigned long dur = millis() - t0;
+        Serial.printf("[EEPROM] READ node=%u slot=-1 ok dur=%lums regs=%d\n",
+                      (unsigned)targetNode, dur, MESH_EEPROM_REGS);
+        diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "EEPROM R n=%u ok r=%d %lums",
+                      (unsigned)targetNode, MESH_EEPROM_REGS, dur);
         return true;
       }
+      const char* errName = (outStatus == 1) ? "bms_disconnected" :
+                            (outStatus == 2) ? "factory_mode_failed" : "node_err";
+      unsigned long dur = millis() - t0;
+      Serial.printf("[EEPROM] READ node=%u slot=-1 err=%s dur=%lums regs=0\n",
+                    (unsigned)targetNode, errName, dur);
+      diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_ERR, "EEPROM R n=%u %s %lums",
+                    (unsigned)targetNode, (outStatus == 1) ? "no_bms" : "fact_err", dur);
       return false;
     }
   }
   outStatus = 255;
+  unsigned long dur = millis() - t0;
+  Serial.printf("[EEPROM] READ node=%u slot=-1 err=espnow_timeout dur=%lums regs=0\n", (unsigned)targetNode, dur);
+  diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_ERR, "EEPROM R n=%u timeout %lums", (unsigned)targetNode, dur);
   return false;
 }
 
 inline bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs[MESH_EEPROM_REGS], uint64_t writeMask, uint8_t& outStatus) {
-  if (!meshInitialized || meshRadioScanLocked) return false;
-  if (targetNode < 1 || targetNode > MESH_MAX_NODES) return false;
+  unsigned long t0 = millis();
+  uint16_t targetRegsCnt = 0;
+  for (int i = 0; i < MESH_EEPROM_REGS; i++) {
+    if ((writeMask >> i) & 1ULL) {
+      if (MESH_REG_ADDRS[i] == REG_MFG_DATE || MESH_REG_ADDRS[i] == REG_SERIAL_NUM) continue;
+      targetRegsCnt++;
+    }
+  }
+  Serial.printf("[EEPROM] WRITE node=%u slot=-1 start regs=%u\n", (unsigned)targetNode, (unsigned)targetRegsCnt);
+  diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "EEPROM WRITE n=%u start", (unsigned)targetNode);
+
+  if (!meshInitialized || meshRadioScanLocked) {
+    outStatus = 4; // radio_unavailable
+    unsigned long dur = millis() - t0;
+    Serial.printf("[EEPROM] WRITE node=%u slot=-1 err=radio_unavailable dur=%lums regs=0\n", (unsigned)targetNode, dur);
+    diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_WARN, "EEPROM W n=%u radio %lums", (unsigned)targetNode, dur);
+    return false;
+  }
+  if (targetNode < 2 || targetNode > MESH_MAX_NODES ||
+      hubNodes == nullptr || !hubNodes[targetNode - 1].hasBoundMac || !isHubNodeOnline(targetNode - 1)) {
+    outStatus = 5; // node_offline
+    unsigned long dur = millis() - t0;
+    Serial.printf("[EEPROM] WRITE node=%u slot=-1 err=node_offline dur=%lums regs=0\n", (unsigned)targetNode, dur);
+    diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_WARN, "EEPROM W n=%u offline %lums", (unsigned)targetNode, dur);
+    return false;
+  }
 
   for (int attempt = 0; attempt < 3; attempt++) {
     uint16_t reqId = nextPacketId();
@@ -2577,10 +2810,29 @@ inline bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs
 
     if (hubAckReceived && hubAckData.ackForMsgType == MSG_CMD_EEPROM) {
       outStatus = hubAckData.status;
-      return (outStatus == 0);
+      bool ok = (outStatus == 0);
+      unsigned long dur = millis() - t0;
+      if (ok) {
+        Serial.printf("[EEPROM] WRITE node=%u slot=-1 ok dur=%lums regs=%u\n",
+                      (unsigned)targetNode, dur, (unsigned)targetRegsCnt);
+        diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "EEPROM W n=%u ok r=%u %lums",
+                      (unsigned)targetNode, (unsigned)targetRegsCnt, dur);
+      } else {
+        const char* errName = (outStatus == 1) ? "bms_disconnected" :
+                              (outStatus == 2) ? "factory_mode_failed" :
+                              (outStatus == 3) ? "write_failed_locked" : "node_err";
+        Serial.printf("[EEPROM] WRITE node=%u slot=-1 err=%s dur=%lums regs=0\n",
+                      (unsigned)targetNode, errName, dur);
+        diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_ERR, "EEPROM W n=%u st=%u %lums",
+                      (unsigned)targetNode, (unsigned)outStatus, dur);
+      }
+      return ok;
     }
   }
   outStatus = 255;
+  unsigned long dur = millis() - t0;
+  Serial.printf("[EEPROM] WRITE node=%u slot=-1 err=espnow_timeout dur=%lums regs=0\n", (unsigned)targetNode, dur);
+  diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_ERR, "EEPROM W n=%u timeout %lums", (unsigned)targetNode, dur);
   return false;
 }
 
@@ -2793,6 +3045,12 @@ inline void sendDeviceInfoIfDue(unsigned long now) {
   String ap = getRoleAPName();
   strncpy(di.apSsid, ap.c_str(), sizeof(di.apSsid) - 1);
   di.uptimeSec = (uint32_t)(now / 1000UL);
+#if defined(FW_ROLE_NODE)
+  if (hubBound && isMacNonZero(boundHubMac)) {
+    di.hubBound = 1;
+    memcpy(di.boundHubMac, boundHubMac, 6);
+  }
+#endif
 
   // Use nodeId=0 ("no battery") or Node ID 2..10; Hub always keys MSG_DEVICE_INFO by MAC
   uint8_t hdrNode = 0;

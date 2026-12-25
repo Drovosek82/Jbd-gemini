@@ -2,7 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService } from '../lib/esp32WifiService';
 import { mqttCloudService } from '../lib/mqttCloudService';
-import { getManualBatteryChemistry, setManualBatteryChemistry } from '../lib/batteryChemistry';
+import {
+  getBatteryChemKey,
+  getChemSourceLabel,
+  getManualBatteryChemistry,
+  resolveCellChemistry,
+  setManualBatteryChemistry,
+} from '../lib/batteryChemistry';
 import { langManager, translations } from '../lib/i18n';
 import { BmsParameters, BatteryChemistry, BmsErrorCounts } from '../types/bms';
 import {
@@ -75,10 +81,48 @@ export const ParameterSettings: React.FC = () => {
   const uk = lang === 'uk';
   const t = translations[lang].parametersPage;
 
+  const isDirectBleChem = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
+  const activeNodeChem = !isDirectBleChem
+    ? esp32WifiService.nodesList.find((n) => n.id === esp32WifiService.selectedNodeId)
+    : undefined;
+  const batteryChemKey = getBatteryChemKey({
+    isDirectBle: isDirectBleChem,
+    hardwareName: bleManager.bmsData.hardwareName,
+    hubId: mqttCloudService.selectedHubId,
+    nodeId: esp32WifiService.selectedNodeId,
+    boundMac: activeNodeChem?.boundMac,
+    mac: activeNodeChem?.mac,
+  });
+  const manualChemOverride = getManualBatteryChemistry(batteryChemKey);
+  const directBleEepromCovp =
+    isDirectBleChem && bleManager.hasLoadedEeprom && params.covp > 0 ? params.covp : undefined;
+  const directBleEepromCuvp =
+    isDirectBleChem && bleManager.hasLoadedEeprom && params.cuvp > 0 ? params.cuvp : undefined;
+
+  const resolvedChem = resolveCellChemistry({
+    manualChem: manualChemOverride,
+    eepromChem: bleManager.bmsData.chem || activeNodeChem?.chem,
+    covpMv: bleManager.bmsData.covpMv || activeNodeChem?.covpMv || directBleEepromCovp,
+    cuvpMv: bleManager.bmsData.cuvpMv || activeNodeChem?.cuvpMv || directBleEepromCuvp,
+    cellVoltages: bleManager.bmsData.cells.map((c) => c.voltage),
+  });
+
   const handleRestoreDefaults = () => {
     const rawChem = params.chemistry;
-    const chem: 'LiFePO4' | 'Li-ion' | 'LTO' =
-      rawChem === 'Li-ion' || rawChem === 'LTO' ? rawChem : 'LiFePO4';
+    let chem: 'LiFePO4' | 'Li-ion' | 'LTO' | null =
+      rawChem === 'LiFePO4' || rawChem === 'Li-ion' || rawChem === 'LTO' ? rawChem : null;
+    if (!chem && !resolvedChem.isUnknown && resolvedChem.label !== 'unknown') {
+      chem = resolvedChem.label;
+    }
+    if (!chem) {
+      setStatusMsg('');
+      setErrorMsg(
+        uk
+          ? 'Хімія: невизначена. Прочитайте EEPROM або виберіть тип вручну нижче перед скиданням до заводських значень.'
+          : 'Chemistry: unknown. Read EEPROM or choose a chemistry type manually below before restoring defaults.'
+      );
+      return;
+    }
     const sCount = params.cell_cnt || params.cellCount || 16;
     bleManager.applyChemistryPreset(chem, sCount);
     setParams({ ...bleManager.parameters });
@@ -108,18 +152,8 @@ export const ParameterSettings: React.FC = () => {
     handleChange('ntc_config', next);
   };
 
-  const isDirectBleChem = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
-  const activeNodeChem = !isDirectBleChem
-    ? esp32WifiService.nodesList.find((n) => n.id === esp32WifiService.selectedNodeId)
-    : undefined;
-  const hubKeyChem = mqttCloudService.selectedHubId || 'local';
-  const batteryChemKey = isDirectBleChem
-    ? `ble:${bleManager.bmsData.hardwareName || 'default'}`
-    : (activeNodeChem?.boundMac || activeNodeChem?.mac || `${hubKeyChem}:node:${esp32WifiService.selectedNodeId || 1}`);
-  const manualChemOverride = getManualBatteryChemistry(batteryChemKey);
-
   const handleSelectPreset = (chem: BatteryChemistry, sCount: number) => {
-    if (chem === 'Custom') return;
+    if (chem === 'Custom' || chem === 'unknown') return;
     setManualBatteryChemistry(batteryChemKey, chem);
     bleManager.applyChemistryPreset(chem, sCount);
     setParams({ ...bleManager.parameters });
@@ -333,9 +367,23 @@ export const ParameterSettings: React.FC = () => {
         {/* Quick Chemistry Presets Selector */}
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <label className="text-xs font-semibold text-slate-300 block">
-              {t.presetsLabel}
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="text-xs font-semibold text-slate-300 block">
+                {t.presetsLabel}
+              </label>
+              {resolvedChem.isUnknown ? (
+                <span className="px-2 py-0.5 rounded-lg text-[11px] font-medium bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                  {uk
+                    ? 'Хімія: невизначена · Прочитайте EEPROM або виберіть тип вручну'
+                    : 'Chemistry: unknown · Read EEPROM or choose manually'}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-lg text-[11px] font-medium bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
+                  {uk ? 'Хімія:' : 'Chemistry:'} <strong>{resolvedChem.label}</strong>{' '}
+                  <span className="text-slate-400">({getChemSourceLabel(resolvedChem.source, lang)})</span>
+                </span>
+              )}
+            </div>
             {manualChemOverride && (
               <button
                 type="button"

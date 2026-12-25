@@ -138,9 +138,9 @@ export const DEFAULT_THRESHOLDS: NotificationThresholds = {
   browserNotificationsEnabled: false,
 };
 
-// Create initial fallback / default parameters (LiFePO4 16S 100Ah)
+// Create initial fallback / default parameters (chemistry unknown until EEPROM read or user selection)
 export const DEFAULT_PARAMETERS: BmsParameters = {
-  chemistry: 'LiFePO4',
+  chemistry: 'unknown',
   cellCount: 16,
   nominalCapacity: 100,
   cellOverVoltage: 3.65,
@@ -289,6 +289,9 @@ export function createMockBmsData(cellCount = 16, chemistry: 'LiFePO4' | 'Li-ion
     deltaVoltage: Math.round((maxV - minV) * 1000),
     hardwareName: 'DEMO • JBD-SP16S001',
     softwareVersion: 'v2.5 (DEMO)',
+    chem: chemistry.toLowerCase(),
+    covpMv: chemistry === 'LiFePO4' ? 3650 : chemistry === 'Li-ion' ? 4200 : 2800,
+    cuvpMv: chemistry === 'LiFePO4' ? 2500 : chemistry === 'Li-ion' ? 3000 : 1500,
     lastUpdated: new Date(),
   };
 }
@@ -344,6 +347,7 @@ export class BmsBleManager {
 
   public connectionState: ConnectionState = 'disconnected';
   public isSimulationMode = false; // Real hardware mode by default
+  public hasLoadedEeprom = false;
   public bmsData: BmsData;
   public parameters: BmsParameters = { ...DEFAULT_PARAMETERS };
   public thresholds: NotificationThresholds = { ...DEFAULT_THRESHOLDS };
@@ -475,7 +479,7 @@ export class BmsBleManager {
       if (savedHistory) {
         const parsedHist = JSON.parse(savedHistory);
         if (Array.isArray(parsedHist)) {
-          this.history = this.pruneHistory(parsedHist);
+          this.history = this.pruneHistory(parsedHist.map((p) => this.normalizeHistoryPoint(p)));
           if (this.history.length !== parsedHist.length) {
             safeSetItem(LS_KEYS.HISTORY, JSON.stringify(this.history));
           }
@@ -512,8 +516,24 @@ export class BmsBleManager {
     this.notify();
   }
 
+  private normalizeHistoryPoint(pt: TelemetryHistoryPoint): TelemetryHistoryPoint {
+    if (Array.isArray(pt.temps) && pt.temps.length > 0) {
+      const temps = pt.temps.slice(0, 6);
+      return {
+        ...pt,
+        temps,
+        temp1: pt.temp1 ?? temps[0] ?? 0,
+        temp2: pt.temp2 ?? temps[1] ?? 0,
+      };
+    }
+    const temps: number[] = [];
+    if (typeof pt.temp1 === 'number' && Number.isFinite(pt.temp1)) temps.push(pt.temp1);
+    if (typeof pt.temp2 === 'number' && Number.isFinite(pt.temp2)) temps.push(pt.temp2);
+    return { ...pt, temps };
+  }
+
   public importHistory(points: TelemetryHistoryPoint[]): number {
-    this.history = this.pruneHistory(points);
+    this.history = this.pruneHistory(points.map((p) => this.normalizeHistoryPoint(p)));
     if (!this.isSimulationMode) {
       safeSetItem(LS_KEYS.HISTORY, JSON.stringify(this.history));
     }
@@ -804,6 +824,7 @@ export class BmsBleManager {
 
       this.connectionState = 'connected';
       this.isSimulationMode = false;
+      this.hasLoadedEeprom = false;
       this.stopSimulation();
       this.addLog(
         'info',
@@ -870,6 +891,7 @@ export class BmsBleManager {
     this.gattServer = null;
     this.writeChar = null;
     this.notifyChar = null;
+    this.hasLoadedEeprom = false;
 
     if (this.isUserInitiatedDisconnect || !this.autoReconnectEnabled) {
       this.connectionState = 'disconnected';
@@ -1048,7 +1070,12 @@ export class BmsBleManager {
       }
       this.isSimulationMode = true;
       this.connectionState = 'connected';
-      const chem = this.parameters.chemistry === 'Custom' ? 'LiFePO4' : (this.parameters.chemistry || 'LiFePO4');
+      const chem =
+        this.parameters.chemistry === 'LiFePO4' ||
+        this.parameters.chemistry === 'Li-ion' ||
+        this.parameters.chemistry === 'LTO'
+          ? this.parameters.chemistry
+          : 'LiFePO4';
       this.bmsData = createMockBmsData(this.parameters.cellCount || 16, chem);
       this.seedDemoHistory();
       this.startSimulation();
@@ -1126,8 +1153,11 @@ export class BmsBleManager {
     const baseV = this.bmsData.totalVoltage || 53.04;
     const baseI = this.bmsData.current || -12.4;
     const baseSoc = this.bmsData.soc || 78;
-    const baseT1 = this.bmsData.temperatures?.[0] ?? 24.5;
-    const baseT2 = this.bmsData.temperatures?.[1] ?? 25.8;
+    const baseTemps = (
+      this.bmsData.temperatures && this.bmsData.temperatures.length > 0
+        ? this.bmsData.temperatures
+        : [24.5, 25.8]
+    ).slice(0, 6);
     const baseMin = this.bmsData.minCellVoltage || 3.305;
     const baseMax = this.bmsData.maxCellVoltage || 3.325;
 
@@ -1141,6 +1171,11 @@ export class BmsBleManager {
       const power = Math.round(voltage * current * 10) / 10;
       const minCell = Math.round((baseMin + wave * 0.004) * 1000) / 1000;
       const maxCell = Math.round((baseMax + wave * 0.005) * 1000) / 1000;
+      const pointTemps = baseTemps.map((bt, tIdx) =>
+        bt <= -100 || bt >= 140
+          ? bt
+          : Math.round((bt + wave * (0.35 + (tIdx % 3) * 0.1)) * 10) / 10
+      );
       return {
         timestamp: ts,
         time: d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
@@ -1149,8 +1184,9 @@ export class BmsBleManager {
         current,
         soc: Math.min(100, Math.max(5, Math.round(baseSoc + wave * 1.5))),
         power,
-        temp1: Math.round((baseT1 + wave * 0.4) * 10) / 10,
-        temp2: Math.round((baseT2 + wave * 0.3) * 10) / 10,
+        temp1: pointTemps[0] ?? 0,
+        temp2: pointTemps[1] ?? 0,
+        temps: pointTemps,
         minCell,
         maxCell,
         delta: Math.round((maxCell - minCell) * 1000),
@@ -1999,8 +2035,10 @@ export class BmsBleManager {
 
     // 2. Temperature Thresholds
     if (t.tempEnabled && d.temperatures && d.temperatures.length > 0) {
-      const maxTemp = Math.max(...d.temperatures);
-      const minTemp = Math.min(...d.temperatures);
+      const validTemps = d.temperatures.filter((v) => Number.isFinite(v) && v > -100 && v < 140);
+      if (validTemps.length > 0) {
+        const maxTemp = Math.max(...validTemps);
+        const minTemp = Math.min(...validTemps);
 
       if (maxTemp >= t.tempCriticalHigh) {
         this.triggerNotification({
@@ -2038,6 +2076,7 @@ export class BmsBleManager {
           unit: '°C',
           severity: 'warning',
         });
+      }
       }
     }
 
@@ -2121,6 +2160,7 @@ export class BmsBleManager {
     const timeStr = now.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const dateStr = now.toLocaleString(locale, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
+    const temps = (this.bmsData.temperatures || []).slice(0, 6);
     const point: TelemetryHistoryPoint = {
       timestamp: now.getTime(),
       time: timeStr,
@@ -2129,8 +2169,9 @@ export class BmsBleManager {
       current: this.bmsData.current,
       soc: this.bmsData.soc,
       power: this.bmsData.power,
-      temp1: this.bmsData.temperatures?.[0] ?? 0,
-      temp2: this.bmsData.temperatures?.[1] ?? 0,
+      temp1: temps[0] ?? 0,
+      temp2: temps[1] ?? 0,
+      temps,
       minCell: this.bmsData.minCellVoltage,
       maxCell: this.bmsData.maxCellVoltage,
       delta: this.bmsData.deltaVoltage,
@@ -2183,10 +2224,18 @@ export class BmsBleManager {
       dsgut: preset.dischargeLowTemp ?? -20,
     } as BmsParameters;
 
+    this.hasLoadedEeprom = true;
+    this.bmsData = {
+      ...this.bmsData,
+      chem: chemistry.toLowerCase(),
+      covpMv: covp,
+      cuvpMv: cuvp,
+    };
+
     if (this.isSimulationMode) {
       this.bmsData = createMockBmsData(cellCount, chemistry);
-      this.notify();
     }
+    this.notify();
 
     this.addLog(
       'info',
@@ -2446,7 +2495,24 @@ export class BmsBleManager {
     p.balanceDeltaVoltage = p.bal_window;
     p.balanceOnlyCharging = (p.func_config & 0x08) !== 0;
 
+    const covpMv = Number(p.covp || 0);
+    const cuvpMv = Number(p.cuvp || 0);
+    if (covpMv >= 3950) p.chemistry = 'Li-ion';
+    else if (covpMv >= 3350 && covpMv <= 3850) p.chemistry = 'LiFePO4';
+    else if (covpMv > 0 && covpMv <= 3000) p.chemistry = 'LTO';
+    else if (!data.chemistry) p.chemistry = 'unknown';
+
+    this.hasLoadedEeprom = true;
     this.parameters = p;
+    this.bmsData = {
+      ...this.bmsData,
+      covpMv: covpMv > 0 ? covpMv : this.bmsData.covpMv,
+      cuvpMv: cuvpMv > 0 ? cuvpMv : this.bmsData.cuvpMv,
+      chem:
+        p.chemistry && p.chemistry !== 'Custom'
+          ? p.chemistry.toLowerCase()
+          : this.bmsData.chem,
+    };
   }
 
   /**

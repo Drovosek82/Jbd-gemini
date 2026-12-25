@@ -16,7 +16,7 @@ import {
 import { DEFAULT_MQTT_ADMIN_USER, mqttCloudService, MqttCommandResult } from '../lib/mqttCloudService';
 import {
   esp32WifiService,
-  isNodeKnown,
+  isNodeVisibleInFleet,
   getBatteryDisplayName,
   getBatterySubtitle,
 } from '../lib/esp32WifiService';
@@ -144,10 +144,82 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
         ? 'Версія прошивки обраного хаба ще не відома. Зачекайте оновлення статусу хаба перед відправкою команди.'
         : 'The firmware version of the selected Hub is not known yet. Wait for the Hub status update before sending a command.';
     }
+    const map: Record<string, { uk: string; en: string }> = {
+      bms_disconnected: {
+        uk: 'BMS не підключено до обраного пристрою',
+        en: 'BMS is not connected on the selected device',
+      },
+      factory_mode_failed: {
+        uk: 'Не вдалося увійти в сервісний режим BMS',
+        en: 'Failed to enter BMS factory mode',
+      },
+      write_failed_locked: {
+        uk: 'Помилка запису EEPROM (можливо, встановлено пароль BMS)',
+        en: 'Failed to write EEPROM (password locked?)',
+      },
+      radio_unavailable: {
+        uk: 'Радіо ESP-NOW хаба недоступне або триває сканування каналів',
+        en: 'Hub ESP-NOW radio unavailable or channel scan in progress',
+      },
+      node_offline: {
+        uk: 'Вузол офлайн або не прив’язаний до хаба',
+        en: 'Node is offline or not bound to this Hub',
+      },
+      espnow_timeout: {
+        uk: 'Таймаут ESP-NOW: вузол не відповів на запит',
+        en: 'ESP-NOW timeout: node did not respond',
+      },
+      pre_read_timeout: {
+        uk: 'Таймаут попереднього читання EEPROM перед записом',
+        en: 'Timed out reading current EEPROM before write',
+      },
+      verify_read_failed: {
+        uk: 'Дані записано, але не вдалося зчитати EEPROM для перевірки',
+        en: 'Written, but verification re-read failed',
+      },
+      verify_mismatch: {
+        uk: 'Після запису значення EEPROM не збігаються з очікуваними',
+        en: 'Verification readback did not match written values',
+      },
+      rate_limited_30s: {
+        uk: 'Обмеження частоти запису: зачекайте 30 секунд',
+        en: 'Write rate limit: please wait 30 seconds',
+      },
+      disabled: {
+        uk: 'Віддалений запис EEPROM або керування вимкнено в налаштуваннях хаба',
+        en: 'Remote EEPROM write or control is disabled on the Hub',
+      },
+      missing_regs: {
+        uk: 'Не передано поля регістрів для запису',
+        en: 'Missing EEPROM register payload',
+      },
+      no_valid_regs: {
+        uk: 'Не знайдено жодного коректного регістра для запису',
+        en: 'No valid EEPROM registers to write',
+      },
+      invalid_node: {
+        uk: 'Некоректний номер батареї (очікується 1–10)',
+        en: 'Invalid battery node ID (expected 1–10)',
+      },
+      timeout: {
+        uk: 'Хаб не відповів на команду вчасно',
+        en: 'Hub did not respond to command in time',
+      },
+      cmd_timeout: {
+        uk: 'Хаб не відповів на команду вчасно',
+        en: 'Hub did not respond to command in time',
+      },
+      control_not_connected: {
+        uk: 'Не підключено акаунт керування MQTT',
+        en: 'MQTT control account is not connected',
+      },
+    };
+    const known = map[err];
+    if (known) return uk ? known.uk : known.en;
     return err;
   };
 
-  const knownNodes = esp32WifiService.nodesList.filter(isNodeKnown);
+  const knownNodes = esp32WifiService.nodesList.filter((n) => isNodeVisibleInFleet(n, true));
   const nodeInfo = knownNodes.find((n) => n.id === selectedNode) || knownNodes[0];
   const nodeOnline = Boolean(nodeInfo?.online && nodeInfo?.bmsConnected);
   const curFet = nodeInfo?.fetStatus ?? 0;

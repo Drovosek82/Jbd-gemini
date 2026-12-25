@@ -1,14 +1,41 @@
 import { ESPLoader, Transport, IEspLoaderTerminal } from 'esptool-js';
 import { langManager } from './i18n';
+import { md5FilledFF, md5Uint8Array } from './md5';
 
 export type FlashStatus =
   | 'idle'
   | 'connecting'
   | 'erasing'
   | 'flashing'
+  | 'verifying_md5'
   | 'resetting'
+  | 'verifying_boot'
+  | 'verifying_erase'
   | 'done'
   | 'error';
+
+export type VerificationCheckStatus = 'pending' | 'pass' | 'warn' | 'fail';
+
+export interface BootPongInfo {
+  role?: string;
+  board?: string;
+  lang?: string;
+  version?: string;
+  imageKey?: string;
+}
+
+export interface FlashVerificationReport {
+  chipMatch: VerificationCheckStatus;
+  writeImage: VerificationCheckStatus;
+  md5Match: VerificationCheckStatus;
+  boardBooted: VerificationCheckStatus;
+  roleVersionMatch: VerificationCheckStatus;
+  localMd5?: string;
+  flashMd5?: string;
+  bootInfo?: BootPongInfo;
+  mismatchWarnings?: string[];
+  bootTimedOut?: boolean;
+}
 
 export type FirmwareRole = 'hub' | 'node' | 'repeater';
 export type FirmwareBoard = 's3' | 'c3';
@@ -105,6 +132,9 @@ export interface FlashState {
   chipName: string | null;
   flashSize: string | null;
   error: string | null;
+  md5Mismatch: boolean;
+  eraseVerified: boolean | null;
+  verificationReport: FlashVerificationReport | null;
 }
 
 export interface FlashBinaryOptions {
@@ -115,6 +145,8 @@ export interface FlashBinaryOptions {
   fileName?: string;
   port?: SerialPort;
   expectedChip?: 'esp32s3' | 'esp32c3';
+  expectedTarget?: FirmwareTargetConfig;
+  expectedVersion?: string | null;
 }
 
 export function isWebSerialSupported(): boolean {
@@ -127,6 +159,22 @@ export interface DownloadProgress {
   percent: number | null;
 }
 
+function parseFlashSizeBytes(detectedSize: string | null | undefined): number {
+  const m = /^(\d+)\s*MB$/i.exec(String(detectedSize || '').trim());
+  const mb = m ? parseInt(m[1], 10) : 4;
+  return (Number.isFinite(mb) && mb > 0 ? mb : 4) * 1024 * 1024;
+}
+
+function createInitialVerificationReport(): FlashVerificationReport {
+  return {
+    chipMatch: 'pending',
+    writeImage: 'pending',
+    md5Match: 'pending',
+    boardBooted: 'pending',
+    roleVersionMatch: 'pending',
+  };
+}
+
 class EspWebFlasherService {
   public state: FlashState = {
     status: 'idle',
@@ -136,6 +184,9 @@ class EspWebFlasherService {
     chipName: null,
     flashSize: null,
     error: null,
+    md5Mismatch: false,
+    eraseVerified: null,
+    verificationReport: null,
   };
 
   public logs: string[] = [];
@@ -224,6 +275,9 @@ class EspWebFlasherService {
       chipName: null,
       flashSize: null,
       error: null,
+      md5Mismatch: false,
+      eraseVerified: null,
+      verificationReport: null,
     };
     this.notify();
   }
@@ -635,6 +689,8 @@ class EspWebFlasherService {
       fileName = 'firmware.bin',
       port: providedPort,
       expectedChip,
+      expectedTarget,
+      expectedVersion,
     } = options;
 
     this.isBusy = true;
@@ -646,6 +702,9 @@ class EspWebFlasherService {
       chipName: null,
       flashSize: null,
       error: null,
+      md5Mismatch: false,
+      eraseVerified: null,
+      verificationReport: createInitialVerificationReport(),
     };
     this.notify();
 
@@ -732,6 +791,9 @@ class EspWebFlasherService {
       if (expectedChip) {
         const normDetected = String(chipName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         if (!normDetected.includes(expectedChip)) {
+          if (this.state.verificationReport) {
+            this.state.verificationReport.chipMatch = 'fail';
+          }
           const expectedLabel = expectedChip === 'esp32c3' ? 'ESP32-C3' : 'ESP32-S3';
           const suggestedLabel = normDetected.includes('esp32c3')
             ? 'ESP32-C3 Super Mini'
@@ -744,6 +806,9 @@ class EspWebFlasherService {
               : `Chip mismatch: connected chip is "${chipName}", but firmware for ${expectedLabel} was selected. Write aborted — select "${suggestedLabel}" and try again.`
           );
         }
+      }
+      if (this.state.verificationReport) {
+        this.state.verificationReport.chipMatch = 'pass';
       }
 
       const detectedSize = await esploader.detectFlashSize();
@@ -766,37 +831,104 @@ class EspWebFlasherService {
       );
 
       let lastLoggedPct = -1;
+      let capturedLocalMd5 = md5Uint8Array(data);
+      let capturedUncsize = data.length;
+      let writePhaseCompleted = false;
 
-      await esploader.writeFlash({
-        fileArray: [
-          {
-            data,
-            address,
+      const md5MismatchErrorMsg = uk
+        ? 'Прошивку записано з помилкою. Повторіть запис (змініть кабель або швидкість на 460800)'
+        : 'Firmware write verification failed (MD5 mismatch). Retry flashing (try another USB cable or 460800 baud rate)';
+
+      try {
+        await esploader.writeFlash({
+          fileArray: [
+            {
+              data,
+              address,
+            },
+          ],
+          flashSize: 'keep',
+          flashMode: 'keep',
+          flashFreq: 'keep',
+          eraseAll,
+          compress: true,
+          calculateMD5Hash: (image: Uint8Array) => {
+            const digest = md5Uint8Array(image);
+            capturedLocalMd5 = digest;
+            capturedUncsize = image.length;
+            return digest;
           },
-        ],
-        flashSize: 'keep',
-        flashMode: 'keep',
-        flashFreq: 'keep',
-        eraseAll,
-        compress: true,
-        reportProgress: (_fileIndex: number, written: number, total: number) => {
-          this.state.status = 'flashing';
-          this.state.writtenBytes = written;
-          this.state.totalBytes = total;
-          const pct = total > 0 ? Math.min(100, Math.round((written / total) * 100)) : 0;
-          this.state.percent = pct;
+          reportProgress: (_fileIndex: number, written: number, total: number) => {
+            this.state.status = 'flashing';
+            this.state.writtenBytes = written;
+            this.state.totalBytes = total;
+            const pct = total > 0 ? Math.min(100, Math.round((written / total) * 100)) : 0;
+            this.state.percent = pct;
+            if (total > 0 && written >= total) {
+              writePhaseCompleted = true;
+            }
 
-          if (pct !== lastLoggedPct && (pct % 10 === 0 || pct === 100)) {
-            lastLoggedPct = pct;
-            this.appendLog(
-              uk
-                ? `[Flash] Прогрес запису: ${pct}% (${written}/${total} байт)`
-                : `[Flash] Write progress: ${pct}% (${written}/${total} bytes)`
-            );
+            if (pct !== lastLoggedPct && (pct % 10 === 0 || pct === 100)) {
+              lastLoggedPct = pct;
+              this.appendLog(
+                uk
+                  ? `[Flash] Прогрес запису: ${pct}% (${written}/${total} байт)`
+                  : `[Flash] Write progress: ${pct}% (${written}/${total} bytes)`
+              );
+            }
+            this.notify();
+          },
+        });
+      } catch (writeErr: any) {
+        const wMsg = String(writeErr?.message || writeErr || '').toLowerCase();
+        if (wMsg.includes('md5') && wMsg.includes('does not match')) {
+          if (this.state.verificationReport) {
+            this.state.verificationReport.writeImage = writePhaseCompleted ? 'pass' : 'fail';
+            this.state.verificationReport.md5Match = 'fail';
+            this.state.verificationReport.localMd5 = capturedLocalMd5;
           }
-          this.notify();
-        },
-      });
+          this.state.md5Mismatch = true;
+          throw new Error(md5MismatchErrorMsg);
+        }
+        if (this.state.verificationReport) {
+          this.state.verificationReport.writeImage = 'fail';
+        }
+        throw writeErr;
+      }
+
+      if (this.state.verificationReport) {
+        this.state.verificationReport.writeImage = 'pass';
+        this.state.verificationReport.localMd5 = capturedLocalMd5;
+      }
+
+      this.state.status = 'verifying_md5';
+      this.state.percent = 100;
+      this.notify();
+
+      this.appendLog(
+        uk
+          ? `[Verify] Перевірка MD5 у флеш-пам’яті (${capturedUncsize} байт)...`
+          : `[Verify] Checking flash MD5 (${capturedUncsize} bytes)...`
+      );
+      const flashMd5 = String(await esploader.flashMd5sum(address, capturedUncsize)).toLowerCase();
+      if (this.state.verificationReport) {
+        this.state.verificationReport.flashMd5 = flashMd5;
+      }
+      if (flashMd5 !== capturedLocalMd5) {
+        if (this.state.verificationReport) {
+          this.state.verificationReport.md5Match = 'fail';
+        }
+        this.state.md5Mismatch = true;
+        throw new Error(md5MismatchErrorMsg);
+      }
+      if (this.state.verificationReport) {
+        this.state.verificationReport.md5Match = 'pass';
+      }
+      this.appendLog(
+        uk
+          ? `[Verify] ✔ MD5 збігається (${flashMd5}).`
+          : `[Verify] ✔ MD5 matches (${flashMd5}).`
+      );
 
       this.state.status = 'resetting';
       this.state.percent = 100;
@@ -865,6 +997,69 @@ class EspWebFlasherService {
 
       if (isNativeUsb && port) {
         port = await this.waitForNativeUsbPort(port, uk);
+      }
+
+      this.state.status = 'verifying_boot';
+      this.notify();
+      this.appendLog(
+        uk
+          ? '[Verify] Очікування запуску плати по USB Serial (до 25 с)...'
+          : '[Verify] Waiting for board boot ping over USB Serial (up to 25 s)...'
+      );
+
+      const bootPong = port ? await this.pingBootedBoard(port, 25000, uk) : null;
+      if (this.state.verificationReport) {
+        if (bootPong) {
+          this.state.verificationReport.boardBooted = 'pass';
+          this.state.verificationReport.bootInfo = bootPong;
+          this.state.verificationReport.bootTimedOut = false;
+
+          const warnings: string[] = [];
+          if (expectedTarget) {
+            if (bootPong.role && bootPong.role !== expectedTarget.role) {
+              warnings.push(
+                uk
+                  ? `Роль плати: ${bootPong.role} (очікувалось ${expectedTarget.role})`
+                  : `Board role: ${bootPong.role} (expected ${expectedTarget.role})`
+              );
+            }
+            if (bootPong.imageKey && bootPong.imageKey !== expectedTarget.key) {
+              warnings.push(
+                uk
+                  ? `Образ: ${bootPong.imageKey} (очікувалось ${expectedTarget.key})`
+                  : `Image: ${bootPong.imageKey} (expected ${expectedTarget.key})`
+              );
+            }
+          }
+          if (
+            expectedVersion &&
+            bootPong.version &&
+            bootPong.version !== 'dev' &&
+            bootPong.version !== expectedVersion
+          ) {
+            warnings.push(
+              uk
+                ? `Версія: v${bootPong.version} (очікувалось v${expectedVersion})`
+                : `Version: v${bootPong.version} (expected v${expectedVersion})`
+            );
+          }
+          this.state.verificationReport.mismatchWarnings = warnings;
+          this.state.verificationReport.roleVersionMatch = warnings.length > 0 ? 'warn' : 'pass';
+          this.appendLog(
+            uk
+              ? `[Verify] ✔ Плата відповіла: ${bootPong.role || '?'}, v${bootPong.version || '?'}, ${bootPong.imageKey || '?'}`
+              : `[Verify] ✔ Board replied: ${bootPong.role || '?'}, v${bootPong.version || '?'}, ${bootPong.imageKey || '?'}`
+          );
+        } else {
+          this.state.verificationReport.boardBooted = 'fail';
+          this.state.verificationReport.roleVersionMatch = 'pending';
+          this.state.verificationReport.bootTimedOut = true;
+          this.appendLog(
+            uk
+              ? '[Verify] ⚠ Плата не відповіла за 25 с: натисніть RESET'
+              : '[Verify] ⚠ Board did not respond within 25 s: press RESET'
+          );
+        }
       }
 
       this.lastFlashedPort = port;
@@ -957,6 +1152,9 @@ class EspWebFlasherService {
       chipName: null,
       flashSize: null,
       error: null,
+      md5Mismatch: false,
+      eraseVerified: null,
+      verificationReport: null,
     };
     this.notify();
 
@@ -1040,7 +1238,7 @@ class EspWebFlasherService {
       const detectedSize = await esploader.detectFlashSize();
       this.state.flashSize = detectedSize;
       this.state.status = 'erasing';
-      this.state.percent = 50;
+      this.state.percent = 40;
       this.notify();
 
       this.appendLog(
@@ -1050,12 +1248,58 @@ class EspWebFlasherService {
       );
       await esploader.eraseFlash();
 
+      this.state.status = 'verifying_erase';
+      this.state.percent = 75;
+      this.notify();
+      this.appendLog(
+        uk
+          ? '[Verify] Перевірка порожності флеш-пам’яті (0xFF)...'
+          : '[Verify] Verifying blank flash regions (0xFF)...'
+      );
+
+      const totalFlashBytes = parseFlashSizeBytes(detectedSize);
+      const endStart = Math.max(0, totalFlashBytes - 0x20000);
+      const regions: Array<{ addr: number; size: number }> = [
+        { addr: 0x0, size: 0x20000 },
+        { addr: 0x8000, size: 0x1000 },
+        { addr: 0x10000, size: 0x20000 },
+      ];
+      if (endStart > 0x30000) {
+        regions.push({ addr: endStart, size: 0x20000 });
+      }
+
+      for (const reg of regions) {
+        const expectedFfMd5 = md5FilledFF(reg.size);
+        const actualMd5 = String(await esploader.flashMd5sum(reg.addr, reg.size)).toLowerCase();
+        const addrHex = `0x${reg.addr.toString(16)}`;
+        const endHex = `0x${(reg.addr + reg.size).toString(16)}`;
+        if (actualMd5 !== expectedFfMd5) {
+          this.state.eraseVerified = false;
+          this.appendLog(
+            uk
+              ? `[Verify] ❌ Ділянка ${addrHex}–${endHex} не порожня (MD5=${actualMd5} != ${expectedFfMd5})`
+              : `[Verify] ❌ Region ${addrHex}–${endHex} is not blank (MD5=${actualMd5} != ${expectedFfMd5})`
+          );
+          throw new Error(
+            uk
+              ? 'Не вся пам’ять стерта: повторіть стирання (BOOT+RESET, швидкість 115200)'
+              : 'Not all flash memory is erased: retry erasing (BOOT+RESET, 115200 baud)'
+          );
+        }
+        this.appendLog(
+          uk
+            ? `[Verify] ✔ ${addrHex}–${endHex}: порожньо (0xFF)`
+            : `[Verify] ✔ ${addrHex}–${endHex}: blank (0xFF)`
+        );
+      }
+
+      this.state.eraseVerified = true;
       this.state.percent = 100;
       this.state.status = 'done';
       this.appendLog(
         uk
-          ? '[OK] ✅ Флеш-пам’ять повністю стерто. Тепер прошийте плату в розділі вище.'
-          : '[OK] ✅ Entire flash erased. Now flash the firmware in the section above.'
+          ? '[OK] ✅ Перевірено: плата порожня. Тепер її можна прошивати будь-якою програмою, у тому числі іншим проєктом.'
+          : '[OK] ✅ Verified: board flash is blank. You can now flash any firmware, including another project.'
       );
       this.notify();
       return true;
@@ -1083,6 +1327,153 @@ class EspWebFlasherService {
         }
       }
       this.isBusy = false;
+    }
+  }
+
+  /**
+   * Ping the newly-flashed board over USB Serial at 115200 baud up to timeoutMs (25s).
+   * Always closes the port afterwards so OnboardingWizard retains clean exclusive access.
+   */
+  public async pingBootedBoard(
+    port: SerialPort,
+    timeoutMs: number = 25000,
+    uk: boolean = langManager.lang === 'uk'
+  ): Promise<BootPongInfo | null> {
+    const deadline = Date.now() + timeoutMs;
+    await this.ensurePortClosed(port);
+
+    let opened = false;
+    while (!opened && Date.now() < deadline) {
+      try {
+        await port.open({ baudRate: 115200 });
+        opened = true;
+      } catch {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    if (!opened || !port.readable || !port.writable) {
+      await this.ensurePortClosed(port);
+      return null;
+    }
+
+    try {
+      await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    } catch {
+      // ignore if USB adapter does not support setSignals
+    }
+
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let stopped = false;
+
+    try {
+      reader = port.readable.getReader();
+      const decoder = new TextDecoder('utf-8');
+      const encoder = new TextEncoder();
+      let lineBuffer = '';
+      let resolvePong: ((info: BootPongInfo | null) => void) | null = null;
+
+      const pongPromise = new Promise<BootPongInfo | null>((resolve) => {
+        resolvePong = resolve;
+      });
+
+      const handleLine = (raw: string) => {
+        const line = raw.trim();
+        if (!line || !line.startsWith('{') || !line.endsWith('}')) return;
+        try {
+          const parsed = JSON.parse(line) as {
+            ok?: boolean;
+            pong?: boolean;
+            role?: string;
+            board?: string;
+            lang?: string;
+            version?: string;
+            imageKey?: string;
+          };
+          if (parsed.ok === true && parsed.pong === true) {
+            resolvePong?.({
+              role: parsed.role ? String(parsed.role) : undefined,
+              board: parsed.board ? String(parsed.board) : undefined,
+              lang: parsed.lang ? String(parsed.lang) : undefined,
+              version: parsed.version ? String(parsed.version) : undefined,
+              imageKey: parsed.imageKey ? String(parsed.imageKey) : undefined,
+            });
+          }
+        } catch {
+          // Ignore partial or non-matching JSON lines
+        }
+      };
+
+      const readLoop = (async () => {
+        try {
+          while (!stopped && reader) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            lineBuffer += decoder.decode(value, { stream: true });
+            const lines = lineBuffer.split(/\r?\n/);
+            lineBuffer = lines.pop() ?? '';
+            for (const l of lines) handleLine(l);
+            if (lineBuffer.length > 4096) lineBuffer = lineBuffer.slice(-512);
+          }
+        } catch {
+          // Ignore read errors during closing
+        }
+      })();
+
+      const sendPing = async () => {
+        if (stopped || !port.writable) return;
+        const writer = port.writable.getWriter();
+        try {
+          await writer.write(encoder.encode('{"cmd":"ping"}\n'));
+        } catch {
+          // ignore transient write error while board boots
+        } finally {
+          try {
+            writer.releaseLock();
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      let pingTimer: ReturnType<typeof setInterval> | null = null;
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const remaining = Math.max(1000, deadline - Date.now());
+        void sendPing();
+        pingTimer = setInterval(() => {
+          void sendPing();
+        }, 800);
+        const result = await new Promise<BootPongInfo | null>((resolve) => {
+          pongPromise.then(resolve);
+          timeoutTimer = setTimeout(() => resolve(null), remaining);
+        });
+        void readLoop;
+        return result;
+      } finally {
+        if (pingTimer) clearInterval(pingTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+      }
+    } catch {
+      if (uk) {
+        this.appendLog('[Verify] Не вдалося прочитати відповідь USB Serial після перезавантаження.');
+      }
+      return null;
+    } finally {
+      stopped = true;
+      if (reader) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // ignore
+        }
+      }
+      await this.ensurePortClosed(port);
     }
   }
 }

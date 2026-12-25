@@ -18,6 +18,9 @@ import {
   Globe,
   Sparkles,
   Cloud,
+  Trash2,
+  Check,
+  X,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -28,6 +31,7 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, setActiveTab }) => {
   const [, setTick] = useState(0);
+  const [confirmDeleteHub, setConfirmDeleteHub] = useState(false);
 
   useEffect(() => {
     const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
@@ -66,6 +70,10 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
   const discoveredHubs = mqttCloudService.getHubList();
   const selectedHubId = mqttCloudService.selectedHubId;
   const selectedHub = discoveredHubs.find((h) => h.hubId === selectedHubId) || null;
+
+  useEffect(() => {
+    setConfirmDeleteHub(false);
+  }, [selectedHubId]);
 
   // 5 primary navigation items matching mobile bottom bar
   const navItems = [
@@ -169,7 +177,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
 
             {discoveredHubs.length > 0 && (
               <div
-                className={`min-h-[36px] px-2 rounded-xl border inline-flex items-center gap-1.5 max-w-[200px] sm:max-w-[260px] ${
+                className={`min-h-[36px] px-2 rounded-xl border inline-flex items-center gap-1 max-w-[235px] sm:max-w-[300px] ${
                   isDark
                     ? 'bg-slate-800/70 border-slate-700 text-slate-200'
                     : 'bg-slate-100 border-slate-200 text-slate-700'
@@ -192,7 +200,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
                   aria-label={uk ? 'Вибір хаба' : 'Select Hub'}
                   value={selectedHubId}
                   onChange={(e) => mqttCloudService.selectHub(e.target.value)}
-                  className="bg-transparent text-[11px] font-semibold outline-none cursor-pointer truncate max-w-[165px] sm:max-w-[225px]"
+                  className="bg-transparent text-[11px] font-semibold outline-none cursor-pointer truncate max-w-[140px] sm:max-w-[205px]"
                   style={{ color: 'inherit' }}
                 >
                   {!discoveredHubs.some((h) => h.hubId === selectedHubId) && selectedHubId && (
@@ -207,6 +215,43 @@ export const Header: React.FC<HeaderProps> = ({ onOpenConnectModal, activeTab, s
                     </option>
                   ))}
                 </select>
+                {selectedHubId && (
+                  confirmDeleteHub ? (
+                    <div className="inline-flex items-center gap-0.5 pl-1 border-l border-slate-500/30 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          mqttCloudService.deleteHub(selectedHubId);
+                          setConfirmDeleteHub(false);
+                        }}
+                        aria-label={uk ? 'Підтвердити видалення хаба' : 'Confirm delete Hub'}
+                        title={uk ? 'Підтвердити видалення' : 'Confirm delete'}
+                        className="p-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white cursor-pointer"
+                      >
+                        <Check className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteHub(false)}
+                        aria-label={uk ? 'Скасувати видалення хаба' : 'Cancel delete Hub'}
+                        title={uk ? 'Скасувати' : 'Cancel'}
+                        className="p-1 rounded-md hover:bg-slate-500/20 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteHub(true)}
+                      aria-label={uk ? 'Видалити вибраний хаб' : 'Delete selected Hub'}
+                      title={uk ? 'Видалити вибраний хаб' : 'Delete selected Hub'}
+                      className="p-1 rounded-md text-rose-500/80 hover:text-rose-500 hover:bg-rose-500/15 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )
+                )}
               </div>
             )}
 

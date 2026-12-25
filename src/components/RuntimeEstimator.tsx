@@ -1,6 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService } from '../lib/esp32WifiService';
+import { mqttCloudService } from '../lib/mqttCloudService';
+import {
+  getBatteryChemKey,
+  getManualBatteryChemistry,
+  resolveCellChemistry,
+} from '../lib/batteryChemistry';
 import { langManager, translations } from '../lib/i18n';
 import {
   Clock,
@@ -10,6 +16,7 @@ import {
   Hourglass,
   Sliders,
   ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
 
 export const RuntimeEstimator: React.FC = () => {
@@ -52,6 +59,53 @@ export const RuntimeEstimator: React.FC = () => {
         ? packVoltages.reduce((a, b) => a + b, 0) / packVoltages.length
         : 51.2)
     : bms.totalVoltage;
+
+  const isDirectBle = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
+  const connectedOnlineNodes = onlineNodes.filter((n) => n.bmsConnected);
+  const hubId = mqttCloudService.selectedHubId;
+  const isChemUnknown = (() => {
+    if (useAggregated) {
+      if (connectedOnlineNodes.length === 0) return false;
+      return connectedOnlineNodes.some((n) => {
+        const key = getBatteryChemKey({
+          isDirectBle: false,
+          hubId,
+          nodeId: n.id,
+          boundMac: n.boundMac,
+          mac: n.mac,
+        });
+        return resolveCellChemistry({
+          manualChem: getManualBatteryChemistry(key),
+          eepromChem: n.chem,
+          covpMv: n.covpMv,
+          cuvpMv: n.cuvpMv,
+          cellVoltages: n.cellVoltages,
+        }).isUnknown;
+      });
+    }
+    if (bleManager.connectionState !== 'connected' && !bleManager.isSimulationMode) return false;
+    const key = getBatteryChemKey({
+      isDirectBle,
+      hardwareName: bms.hardwareName,
+      hubId,
+      nodeId: esp32WifiService.selectedNodeId,
+    });
+    return resolveCellChemistry({
+      manualChem: getManualBatteryChemistry(key),
+      eepromChem: bms.chem,
+      covpMv:
+        bms.covpMv ||
+        (isDirectBle && bleManager.hasLoadedEeprom && bleManager.parameters.covp > 0
+          ? bleManager.parameters.covp
+          : undefined),
+      cuvpMv:
+        bms.cuvpMv ||
+        (isDirectBle && bleManager.hasLoadedEeprom && bleManager.parameters.cuvp > 0
+          ? bleManager.parameters.cuvp
+          : undefined),
+      cellVoltages: bms.cells.map((c) => c.voltage),
+    }).isUnknown;
+  })();
 
   const isCharging = current > 0.1;
   const isDischarging = current < -0.1;
@@ -189,6 +243,22 @@ export const RuntimeEstimator: React.FC = () => {
         </div>
       </div>
 
+      {isChemUnknown && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-bold text-amber-300">
+              {lang === 'uk' ? 'Хімія: невизначена.' : 'Chemistry: unknown.'}
+            </span>{' '}
+            <span>
+              {lang === 'uk'
+                ? 'Прочитайте EEPROM або виберіть тип вручну — без відомої хімії оцінка часу роботи й заряду не виконується.'
+                : 'Read EEPROM or choose chemistry manually — runtime and charge time estimates are disabled until chemistry is known.'}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Main Real-Time Estimation Display */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Large Time Hero Display */}
@@ -204,9 +274,13 @@ export const RuntimeEstimator: React.FC = () => {
 
             <div className="my-3 flex items-baseline space-x-3">
               <span className="text-4xl sm:text-5xl font-black text-white font-mono tracking-tight">
-                {isCharging || isDischarging ? formatTimeText(timeSeconds) : t.unlimited}
+                {isChemUnknown
+                  ? '—'
+                  : isCharging || isDischarging
+                  ? formatTimeText(timeSeconds)
+                  : t.unlimited}
               </span>
-              {(isCharging || isDischarging) && (
+              {!isChemUnknown && (isCharging || isDischarging) && (
                 <span className="text-xs sm:text-sm text-cyan-400 font-mono font-semibold bg-cyan-950/80 px-2.5 py-1 rounded-lg border border-cyan-800/50">
                   ETA ~ {etaString}
                 </span>
@@ -214,7 +288,11 @@ export const RuntimeEstimator: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-400">
-              {isCharging
+              {isChemUnknown
+                ? (lang === 'uk'
+                    ? 'Хімія: невизначена · Прочитайте EEPROM або виберіть тип вручну.'
+                    : 'Chemistry: unknown · Read EEPROM or choose chemistry manually.')
+                : isCharging
                 ? (lang === 'uk'
                     ? `При поточному сумарному струмі заряду ${current.toFixed(1)}A система буде повністю заряджена приблизно о ${etaString}.`
                     : `At ${current.toFixed(1)}A total charge current, batteries will reach 100% around ${etaString}.`)
@@ -331,7 +409,7 @@ export const RuntimeEstimator: React.FC = () => {
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 text-center">
             <span className="text-[11px] text-slate-400 block font-medium">{t.predictedDuration}</span>
             <span className="text-xl font-extrabold text-cyan-300 font-mono">
-              {formatTimeText(customSeconds)}
+              {isChemUnknown ? '—' : formatTimeText(customSeconds)}
             </span>
           </div>
         </div>

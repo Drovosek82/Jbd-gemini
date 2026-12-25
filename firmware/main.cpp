@@ -209,9 +209,10 @@ void loop() {
   // MQTT Cloud & remote HTTPS OTA (ROLE_WIFI_HUB on ESP32-S3 only)
   handleMqttCloud();
 
-#if !defined(FW_ROLE_REPEATER)
-  // BLE GATT / USB Serial Provisioning handler
+  // BLE GATT / USB Serial Provisioning & ping handler (Serial ping also active on Repeater)
   handleBleProvisioning();
+
+#if !defined(FW_ROLE_REPEATER)
 
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
   // Hub polls single local BMS (slot 0 -> Node #1)

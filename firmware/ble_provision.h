@@ -67,11 +67,14 @@ inline void provSendResult(
 }
 
 inline void provSendPong() {
-  StaticJsonDocument<256> pong;
+  StaticJsonDocument<320> pong;
   pong["ok"] = true;
   pong["pong"] = true;
   pong["role"] = FW_ROLE_CODE;
+  pong["board"] = FW_BOARD_CODE;
+  pong["lang"] = STR_LANG_CODE;
   pong["version"] = FW_VERSION;
+  pong["imageKey"] = FW_IMAGE_KEY;
   pong["wifi"] = wifiConnected;
 
   String out;
@@ -471,11 +474,54 @@ inline void handleBleProvisioning() {
 }
 
 #else
-// Repeater build: BLE provisioning stripped
+// Repeater build: BLE provisioning stripped, but keep USB Serial ping response for post-flash verification
+inline String provRepSerialBuffer = "";
+
+inline void provSendPongRepeater() {
+  StaticJsonDocument<320> pong;
+  pong["ok"] = true;
+  pong["pong"] = true;
+  pong["role"] = FW_ROLE_CODE;
+  pong["board"] = FW_BOARD_CODE;
+  pong["lang"] = STR_LANG_CODE;
+  pong["version"] = FW_VERSION;
+  pong["imageKey"] = FW_IMAGE_KEY;
+  pong["wifi"] = wifiConnected;
+
+  String out;
+  serializeJson(pong, out);
+  Serial.println(out);
+}
+
 inline void initBleProvisioning() {}
 inline void stopBleProvisioning() {}
 inline void resumeBleProvisioning() {}
 inline void resetBleProvisioningStateForDeinit() {}
 inline void ensureBleProvisioningAdvertising() {}
-inline void handleBleProvisioning() {}
+inline void handleBleProvisioning() {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      String line = provRepSerialBuffer;
+      provRepSerialBuffer = "";
+      line.trim();
+      if (line.startsWith("{") && line.endsWith("}")) {
+        StaticJsonDocument<128> cmdPeek;
+        if (!deserializeJson(cmdPeek, line)) {
+          const char* cmdVal = cmdPeek["cmd"] | "";
+          if (strcmp(cmdVal, "ping") == 0) {
+            provSendPongRepeater();
+          }
+        } else if (line.indexOf("\"cmd\"") >= 0 && line.indexOf("ping") >= 0) {
+          provSendPongRepeater();
+        }
+      }
+    } else if (provRepSerialBuffer.length() < 512) {
+      provRepSerialBuffer += c;
+    } else {
+      provRepSerialBuffer = "";
+    }
+  }
+}
 #endif

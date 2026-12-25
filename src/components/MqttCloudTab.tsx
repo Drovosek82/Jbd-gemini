@@ -11,6 +11,8 @@ import {
   HelpCircle,
   Power,
   Lock,
+  Server,
+  RotateCcw,
 } from 'lucide-react';
 import {
   DEFAULT_MQTT_HOST,
@@ -73,6 +75,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   const [highlightMissing, setHighlightMissing] = useState(false);
   const [formValidationMsg, setFormValidationMsg] = useState<string | null>(null);
   const [confirmHubOta, setConfirmHubOta] = useState(false);
+  const [confirmDeleteHubId, setConfirmDeleteHubId] = useState<string | null>(null);
   const isInitialMountRef = useRef(true);
   const liveSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -279,6 +282,10 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
       ? 'text-rose-400'
       : 'opacity-75';
 
+  const discoveredHubs = mqttCloudService.getHubList();
+  const deletedHubIds = mqttCloudService.getDeletedHubIds();
+  const selectedHubId = mqttCloudService.selectedHubId;
+
   return (
     <div className="space-y-4">
       {/* Live Cloud Status */}
@@ -356,6 +363,150 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           )}
         </div>
       </div>
+
+      {/* Discovered Cloud Hubs & Delete / Restore Management */}
+      {(isConn || discoveredHubs.length > 0 || deletedHubIds.length > 0) && (
+        <div className={`rounded-2xl border p-5 space-y-3 ${cardClass}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold flex items-center gap-2">
+              <Server className="w-4 h-4 text-cyan-400" />
+              <span>
+                {uk ? 'Хаби у хмарі' : 'Cloud Hubs'} ({discoveredHubs.length})
+              </span>
+            </h3>
+            {deletedHubIds.length > 1 && (
+              <button
+                type="button"
+                onClick={() => mqttCloudService.restoreAllDeletedHubs()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-500/35 hover:bg-slate-500/10 text-[11px] font-semibold cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{uk ? `Відновити всі (${deletedHubIds.length})` : `Restore all (${deletedHubIds.length})`}</span>
+              </button>
+            )}
+          </div>
+
+          {discoveredHubs.length === 0 ? (
+            <p className="text-xs opacity-70">
+              {uk
+                ? 'Немає активних хабів у списку. Нові хаби з’являться тут автоматично після отримання повідомлень від брокера.'
+                : 'No hubs in the list yet. Hubs appear here automatically once broker messages arrive.'}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {discoveredHubs.map((hub) => {
+                const isSelected = hub.hubId === selectedHubId;
+                const isConfirming = confirmDeleteHubId === hub.hubId;
+                return (
+                  <div
+                    key={hub.hubId}
+                    className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${subtleCardClass} ${
+                      isSelected ? 'border-cyan-500/50' : ''
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          aria-hidden="true"
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            hub.online ? 'bg-emerald-500' : 'bg-slate-400'
+                          }`}
+                        />
+                        <span className="text-xs sm:text-sm font-bold font-mono truncate">{hub.hubId}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                            hub.online
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
+                              : 'border-slate-500/35 bg-slate-500/10 opacity-75'
+                          }`}
+                        >
+                          {hub.online ? (uk ? 'Онлайн' : 'Online') : (uk ? 'Офлайн' : 'Offline')}
+                        </span>
+                        {isSelected && (
+                          <span className="px-2 py-0.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 text-cyan-500 text-[10px] font-bold">
+                            {uk ? 'Вибраний' : 'Selected'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] opacity-75 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
+                        {hub.fw && <span>FW {hub.fw}</span>}
+                        {hub.ip && <span>· {hub.ip}</span>}
+                        {typeof hub.onlineCount === 'number' && (
+                          <span>· {uk ? `батарей онлайн: ${hub.onlineCount}` : `online batteries: ${hub.onlineCount}`}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {!isSelected && (
+                        <button
+                          type="button"
+                          onClick={() => mqttCloudService.selectHub(hub.hubId)}
+                          className="px-2.5 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-500 text-xs font-bold cursor-pointer"
+                        >
+                          {uk ? 'Обрати' : 'Select'}
+                        </button>
+                      )}
+                      {isConfirming ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              mqttCloudService.deleteHub(hub.hubId);
+                              setConfirmDeleteHubId(null);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {uk ? 'Підтвердити' : 'Confirm'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteHubId(null)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-500/35 hover:bg-slate-500/10 text-xs font-semibold cursor-pointer"
+                          >
+                            {uk ? 'Скасувати' : 'Cancel'}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteHubId(hub.hubId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 text-xs font-bold cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{uk ? 'Видалити' : 'Delete'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {deletedHubIds.length > 0 && (
+            <div className="pt-2 border-t border-slate-500/20 space-y-1.5">
+              <div className="text-[11px] font-semibold opacity-75">
+                {uk ? 'Приховані (видалені) хаби:' : 'Hidden (deleted) hubs:'}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {deletedHubIds.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => mqttCloudService.restoreHub(id)}
+                    title={uk ? 'Повернути хаб у список' : 'Restore hub to list'}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-500/30 hover:bg-slate-500/10 text-[11px] font-mono cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3 opacity-75" />
+                    <span>{id}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Form */}
       <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>

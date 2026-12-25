@@ -14,6 +14,11 @@ import { getMissingMqttFieldsMessage, mqttCloudService } from '../lib/mqttCloudS
 import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { appSettings } from '../lib/appSettings';
 import { currentLimits } from '../lib/currentLimits';
+import {
+  getBatteryChemKey,
+  getManualBatteryChemistry,
+  resolveCellChemistry,
+} from '../lib/batteryChemistry';
 import { langManager, translations } from '../lib/i18n';
 import { useEnergySource } from '../lib/useEnergySource';
 import { SourceBadge } from './SourceBadge';
@@ -106,6 +111,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   const selectedHubId = mqttCloudService.selectedHubId;
 
   useEffect(() => {
+    lastKnownRef.current = null;
     setConfirmForgetId(null);
     setConfirmUnbindId(null);
     setBindFeedback(null);
@@ -141,7 +147,9 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     sourceKind === 'wifi' ||
     sourceKind === 'ble';
 
-  if (isLive && (avgVoltage > 0 || totalCapacityAh > 0 || aggSoc > 0)) {
+  if (sourceKind === 'offline') {
+    lastKnownRef.current = null;
+  } else if (isLive && (avgVoltage > 0 || totalCapacityAh > 0 || aggSoc > 0)) {
     lastKnownRef.current = {
       avgVoltage,
       totalCurrentA,
@@ -330,6 +338,52 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     ? t.metrics.discharging
     : t.metrics.idle;
 
+  const connectedOnlineNodes = onlineNodes.filter((n) => n.bmsConnected);
+  const fleetChemistryUnknown = (() => {
+    if (connectedOnlineNodes.length > 0) {
+      return connectedOnlineNodes.some((n) => {
+        const key = getBatteryChemKey({
+          isDirectBle: false,
+          hubId: selectedHubId,
+          nodeId: n.id,
+          boundMac: n.boundMac,
+          mac: n.mac,
+        });
+        return resolveCellChemistry({
+          manualChem: getManualBatteryChemistry(key),
+          eepromChem: n.chem,
+          covpMv: n.covpMv,
+          cuvpMv: n.cuvpMv,
+          cellVoltages: n.cellVoltages,
+        }).isUnknown;
+      });
+    }
+    if (sourceKind === 'ble') {
+      const bms = bleManager.bmsData;
+      const key = getBatteryChemKey({
+        isDirectBle: true,
+        hardwareName: bms.hardwareName,
+        hubId: selectedHubId,
+      });
+      return resolveCellChemistry({
+        manualChem: getManualBatteryChemistry(key),
+        eepromChem: bms.chem,
+        covpMv:
+          bms.covpMv ||
+          (bleManager.hasLoadedEeprom && bleManager.parameters.covp > 0
+            ? bleManager.parameters.covp
+            : undefined),
+        cuvpMv:
+          bms.cuvpMv ||
+          (bleManager.hasLoadedEeprom && bleManager.parameters.cuvp > 0
+            ? bleManager.parameters.cuvp
+            : undefined),
+        cellVoltages: bms.cells.map((c) => c.voltage),
+      }).isUnknown;
+    }
+    return false;
+  })();
+
   // Build prioritized 1-line plain-language verdict
   const verdict = (() => {
     const tempWarnThreshold = bleManager.thresholds?.tempHigh ?? 45;
@@ -409,9 +463,17 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       };
     }
 
-    // Green OK verdict with runtime estimate when discharging
+    // Green OK verdict with runtime estimate when discharging (only when chemistry is known)
     const socPct = Math.round(displaySoc || 0);
     if (displayCurrentA < -0.5 && displayRemainingAh > 0) {
+      if (fleetChemistryUnknown) {
+        return {
+          level: 'green' as const,
+          text: uk
+            ? `Усе гаразд: батареї на ${socPct}% · Хімія: невизначена (прочитайте EEPROM або виберіть тип вручну)`
+            : `All good: batteries at ${socPct}% · Chemistry: unknown (read EEPROM or choose manually)`,
+        };
+      }
       const hrs = displayRemainingAh / Math.abs(displayCurrentA);
       const hrsRounded = hrs >= 10 ? Math.round(hrs) : Math.max(0.5, Math.round(hrs * 2) / 2);
       const etaText =
@@ -429,15 +491,15 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       return {
         level: 'green' as const,
         text: uk
-          ? `Усе гаразд: батареї на ${socPct}%, зараз іде заряджання`
-          : `All good: batteries at ${socPct}%, currently charging`,
+          ? `Усе гаразд: батареї на ${socPct}%, зараз іде заряджання${fleetChemistryUnknown ? ' · Хімія: невизначена' : ''}`
+          : `All good: batteries at ${socPct}%, currently charging${fleetChemistryUnknown ? ' · Chemistry: unknown' : ''}`,
       };
     }
     return {
       level: 'green' as const,
       text: uk
-        ? `Усе гаразд: батареї на ${socPct}%, режим очікування`
-        : `All good: batteries at ${socPct}%, standing by`,
+        ? `Усе гаразд: батареї на ${socPct}%, режим очікування${fleetChemistryUnknown ? ' · Хімія: невизначена (прочитайте EEPROM)' : ''}`
+        : `All good: batteries at ${socPct}%, standing by${fleetChemistryUnknown ? ' · Chemistry: unknown (read EEPROM)' : ''}`,
     };
   })();
 
@@ -791,6 +853,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
             remainingAh={displayRemainingAh}
             nominalAh={displayCapacityAh}
             isOffline={isStale && !hasLastKnown}
+            chemistryUnknown={fleetChemistryUnknown}
           />
 
           {/* 3. THREE METRIC TILES */}

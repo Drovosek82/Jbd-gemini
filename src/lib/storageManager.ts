@@ -25,6 +25,7 @@ export const LS_KEYS = {
   CLOUD_CTRL_PASS: 'jbd_mqtt_ctrl_pass',
   CLOUD_CTRL_REMEMBER: 'jbd_mqtt_ctrl_remember',
   CLOUD_SELECTED_HUB: 'jbd_mqtt_selected_hub',
+  CLOUD_DELETED_HUBS: 'jbd_mqtt_deleted_hubs_v1',
   APP_LANG: 'jbd_app_lang',
   APP_THEME: 'jbd_app_theme',
   EXPERT_MODE: 'jbd_expert_mode_v1',
@@ -79,6 +80,7 @@ export const CATEGORY_KEYS: Record<StorageCategoryId, readonly string[]> = {
     LS_KEYS.OTA_BANNER_DISMISSED,
     LS_KEYS.OTA_LAST_ATTEMPTS,
     LS_KEYS.CLOUD_SELECTED_HUB,
+    LS_KEYS.CLOUD_DELETED_HUBS,
   ],
 };
 

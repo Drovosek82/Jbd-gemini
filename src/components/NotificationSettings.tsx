@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { currentLimits, formatAmpsValue } from '../lib/currentLimits';
-import { esp32WifiService, isNodeKnown, getBatteryDisplayName } from '../lib/esp32WifiService';
+import { esp32WifiService, isNodeVisibleInFleet, getBatteryDisplayName } from '../lib/esp32WifiService';
+import { mqttCloudService } from '../lib/mqttCloudService';
 import { langManager, translations } from '../lib/i18n';
 import { NotificationThresholds } from '../types/bms';
 import { playWarningBeep, playDangerAlarm } from '../lib/soundAlerts';
@@ -574,7 +575,15 @@ export const NotificationSettings: React.FC = () => {
                   />
                 </label>
 
-                {esp32WifiService.nodesList.filter(isNodeKnown).map((node) => {
+                {esp32WifiService.nodesList
+                  .filter((n) =>
+                    isNodeVisibleInFleet(
+                      n,
+                      !esp32WifiService.isDemoMode &&
+                        (esp32WifiService.isConnected() || mqttCloudService.connectionState === 'connected')
+                    )
+                  )
+                  .map((node) => {
                   const cfg = currentLimits.getBatteryConfig(node.id);
                   const disp = getBatteryDisplayName(node.id, node.name, node.bmsName, uk);
                   const ampUnit = uk ? 'А' : 'A';

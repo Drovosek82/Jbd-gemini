@@ -26,6 +26,7 @@ import {
   Upload,
   Usb,
   Wifi,
+  XCircle,
   Zap,
 } from 'lucide-react';
 import {
@@ -37,6 +38,7 @@ import {
   FirmwareLang,
   FirmwareManifest,
   FirmwareRole,
+  VerificationCheckStatus,
   getFirmwareTarget,
   getGitHubReleaseAppUrl,
   GITHUB_RELEASES_URL,
@@ -201,7 +203,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [customFile, setCustomFile] = useState<{ name: string; data: Uint8Array } | null>(null);
   const [flashAddress, setFlashAddress] = useState<0x0 | 0x10000>(0x0);
-  const [baudrate, setBaudrate] = useState<921600 | 460800>(921600);
+  const [baudrate, setBaudrate] = useState<921600 | 460800 | 115200>(921600);
   const [eraseAll, setEraseAll] = useState<boolean>(false);
   const [serialOpMode, setSerialOpMode] = useState<'flash' | 'erase'>('flash');
   const [confirmEraseOnly, setConfirmEraseOnly] = useState<boolean>(false);
@@ -392,7 +394,15 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
 
   const isFlashing =
     isDownloading ||
-    ['connecting', 'erasing', 'flashing', 'resetting'].includes(flashState.status);
+    [
+      'connecting',
+      'erasing',
+      'flashing',
+      'verifying_md5',
+      'resetting',
+      'verifying_boot',
+      'verifying_erase',
+    ].includes(flashState.status);
 
   const boardUrl = useMemo(() => normalizeBoardUrl(boardIp), [boardIp]);
 
@@ -480,6 +490,10 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
         fileName,
         port,
         expectedChip: target.expectedChip,
+        expectedTarget: target,
+        expectedVersion: customFile
+          ? null
+          : availableVersion || manifest?.images?.[target.key]?.version || null,
       });
       port = null;
 
@@ -560,12 +574,32 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
         return t.flashingErasing;
       case 'flashing':
         return `${t.flashingWriting}... ${flashState.percent}%`;
+      case 'verifying_md5':
+        return t.flashingVerifyingMd5;
       case 'resetting':
         return t.flashingResetting;
+      case 'verifying_boot':
+        return t.flashingVerifyingBoot;
+      case 'verifying_erase':
+        return t.flashingVerifyingErase;
       default:
         return t.flashBtn;
     }
   })();
+
+  const formatPongRole = (r?: string) => {
+    if (r === 'hub') return lang === 'uk' ? 'хаб' : 'hub';
+    if (r === 'node') return lang === 'uk' ? 'вузол' : 'node';
+    if (r === 'repeater') return lang === 'uk' ? 'репітер' : 'repeater';
+    return r || '—';
+  };
+
+  const renderCheckIcon = (st: VerificationCheckStatus) => {
+    if (st === 'pass') return <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />;
+    if (st === 'warn') return <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />;
+    if (st === 'fail') return <XCircle className="w-4 h-4 text-red-500 shrink-0" />;
+    return <Clock className="w-4 h-4 text-slate-400 shrink-0" />;
+  };
 
   const cardClass = isDark
     ? 'bg-slate-900/90 border-slate-800 text-slate-100'
@@ -1043,10 +1077,87 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                 }`}
               >
                 <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
-                <div className="text-xs sm:text-sm">
+                <div className="text-xs sm:text-sm space-y-1">
                   <div className="font-bold">{t.flashDoneTitle}</div>
                   <p className="opacity-90">{t.flashDoneDesc}</p>
+                  {flashState.verificationReport?.bootInfo && (
+                    <p className="font-mono text-xs font-semibold pt-0.5">
+                      {t.bootSuccessPrefix}{' '}
+                      {formatPongRole(flashState.verificationReport.bootInfo.role)}, v
+                      {flashState.verificationReport.bootInfo.version || '?'},{' '}
+                      {flashState.verificationReport.bootInfo.imageKey || '—'}
+                    </p>
+                  )}
                 </div>
+              </div>
+            )}
+
+            {/* Verification checklist (shown after flash start/finish/fail) */}
+            {serialOpMode === 'flash' && flashState.verificationReport && (
+              <div className={`rounded-xl border p-3.5 space-y-2 text-xs ${subtleCardClass}`}>
+                <div className="font-bold opacity-90">{t.verifyChecklistTitle}</div>
+                <ul className="space-y-1.5">
+                  {([
+                    { label: t.verifyChipMatch, status: flashState.verificationReport.chipMatch },
+                    { label: t.verifyWriteImage, status: flashState.verificationReport.writeImage },
+                    {
+                      label: flashState.verificationReport.flashMd5
+                        ? `${t.verifyMd5Match} (${flashState.verificationReport.flashMd5.slice(0, 8)}…)`
+                        : t.verifyMd5Match,
+                      status: flashState.verificationReport.md5Match,
+                    },
+                    { label: t.verifyBoardBooted, status: flashState.verificationReport.boardBooted },
+                    { label: t.verifyRoleVersionMatch, status: flashState.verificationReport.roleVersionMatch },
+                  ] as const).map((item, idx) => (
+                    <li key={idx} className="flex items-center gap-2">
+                      {renderCheckIcon(item.status)}
+                      <span
+                        className={
+                          item.status === 'fail'
+                            ? 'text-red-400 font-semibold'
+                            : item.status === 'warn'
+                            ? 'text-amber-400 font-semibold'
+                            : item.status === 'pass'
+                            ? 'font-medium'
+                            : 'opacity-65'
+                        }
+                      >
+                        {item.label}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+
+                {flashState.verificationReport.bootTimedOut && (
+                  <div
+                    className={`rounded-lg border px-3 py-2 flex items-center gap-2 text-xs font-semibold ${
+                      isDark
+                        ? 'bg-amber-950/35 border-amber-700/50 text-amber-200'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}
+                  >
+                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span>{t.bootTimeoutHint}</span>
+                  </div>
+                )}
+
+                {flashState.verificationReport.mismatchWarnings &&
+                  flashState.verificationReport.mismatchWarnings.length > 0 && (
+                    <div
+                      className={`rounded-lg border px-3 py-2 space-y-1 text-xs ${
+                        isDark
+                          ? 'bg-amber-950/35 border-amber-700/50 text-amber-200'
+                          : 'bg-amber-50 border-amber-200 text-amber-900'
+                      }`}
+                    >
+                      {flashState.verificationReport.mismatchWarnings.map((w, idx) => (
+                        <div key={idx} className="flex items-center gap-2 font-semibold">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>{w}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
               </div>
             )}
 
@@ -1060,7 +1171,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                 }`}
               >
                 <AlertTriangle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
-                <div className="text-xs sm:text-sm leading-relaxed space-y-1.5">
+                <div className="flex-1 text-xs sm:text-sm leading-relaxed space-y-2">
                   <p className="font-bold">{displayedError.title}</p>
                   {displayedError.tips && displayedError.tips.length > 0 && (
                     <ul className="list-disc pl-4 space-y-1 opacity-95">
@@ -1069,6 +1180,17 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                       ))}
                     </ul>
                   )}
+                  <div>
+                    <button
+                      type="button"
+                      disabled={!webSerialSupported || isFlashing}
+                      onClick={handleFlash}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{t.retryFlashBtn}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1187,12 +1309,13 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                     </label>
                     <select
                       value={baudrate}
-                      onChange={(e) => setBaudrate(Number(e.target.value) as 921600 | 460800)}
+                      onChange={(e) => setBaudrate(Number(e.target.value) as 921600 | 460800 | 115200)}
                       disabled={isFlashing}
                       className={`w-full px-3 py-2 rounded-xl border text-xs font-medium outline-none ${inputClass}`}
                     >
                       <option value={921600}>{t.baudFast}</option>
                       <option value={460800}>{t.baudStable}</option>
+                      <option value={115200}>{t.baudMaxStable}</option>
                     </select>
                   </div>
                 </div>
@@ -1269,7 +1392,11 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                         <span className="flex items-center gap-1.5">
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-red-400" />
                           <span>
-                            {flashState.status === 'connecting' ? t.flashingConnecting : t.flashingErasing}
+                            {flashState.status === 'connecting'
+                              ? t.flashingConnecting
+                              : flashState.status === 'verifying_erase'
+                              ? t.flashingVerifyingErase
+                              : t.flashingErasing}
                           </span>
                         </span>
                         <span className="font-mono text-red-400">...</span>
@@ -1282,14 +1409,19 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
 
                   {serialOpMode === 'erase' && flashState.status === 'done' && !displayedError && (
                     <div
-                      className={`rounded-lg border p-2.5 flex items-center gap-2 text-xs font-semibold ${
+                      className={`rounded-lg border p-2.5 space-y-1 text-xs ${
                         isDark
                           ? 'bg-emerald-950/40 border-emerald-700/60 text-emerald-200'
                           : 'bg-emerald-50 border-emerald-200 text-emerald-900'
                       }`}
                     >
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                      <span>{t.eraseOnlyDoneMsg}</span>
+                      {flashState.eraseVerified && (
+                        <div className="flex items-center gap-2 font-bold">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>{t.eraseVerifiedBadge}</span>
+                        </div>
+                      )}
+                      <p className="opacity-95 pl-6">{t.eraseOnlyDoneMsg}</p>
                     </div>
                   )}
 
@@ -1302,7 +1434,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                       }`}
                     >
                       <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-                      <div>
+                      <div className="flex-1 space-y-1.5">
                         <p className="font-bold">{displayedError.title}</p>
                         {displayedError.tips && displayedError.tips.length > 0 && (
                           <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -1311,9 +1443,30 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                             ))}
                           </ul>
                         )}
+                        <div>
+                          <button
+                            type="button"
+                            disabled={!webSerialSupported || isFlashing}
+                            onClick={handleEraseOnly}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{t.retryFlashBtn}</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
+
+                  {/* Manual & web bootloader instructions alongside erase */}
+                  <div className={`rounded-lg border p-2.5 text-xs space-y-1 ${subtleCardClass}`}>
+                    <div className="font-bold">{t.downloadGuideTitle}</div>
+                    <ol className="list-decimal pl-4 space-y-0.5 opacity-90">
+                      {t.downloadGuideSteps.map((step, idx) => (
+                        <li key={idx}>{step}</li>
+                      ))}
+                    </ol>
+                  </div>
                 </div>
 
                 {/* Troubleshooting hint */}

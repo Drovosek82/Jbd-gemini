@@ -59,6 +59,17 @@ export function isNodeKnown(n?: Partial<MeshNodeInfo> | null): boolean {
   return false;
 }
 
+export function isNodeVisibleInFleet(
+  n?: Partial<MeshNodeInfo> | null,
+  isHubBacked: boolean = true
+): boolean {
+  if (!n) return false;
+  if (isHubBacked && !n.local && (n.id ?? 0) >= 2) {
+    return n.bound === true && isNodeKnown(n);
+  }
+  return isNodeKnown(n);
+}
+
 export function getBatteryDisplayName(
   id: number,
   userName?: string,
@@ -509,6 +520,9 @@ class Esp32WifiService {
         cellCount: 16,
         temperatures: s.temps,
         cellVoltages,
+        chem: 'lifepo4',
+        covpMv: 3650,
+        cuvpMv: 2500,
       };
     });
     this.hasHubSnapshot = true;
@@ -1470,51 +1484,57 @@ class Esp32WifiService {
             this.hasHubSnapshot = true;
             this.lastNodesFetchMs = Date.now();
             data.nodes.forEach((n: any) => {
-              const id = Number(n.id || 1);
-              const idx = id - 1;
-              if (idx >= 0 && idx < 10) {
-                const rawOnline = id === 1 && n.local ? true : Boolean(n.online);
-                const lastSeenSec = Number(n.lastSeenSec ?? 999999);
-                const rawName = String(n.name || (langManager.lang === 'uk' ? `Батарея ${id}` : `Battery ${id}`));
-                const bmsName = typeof n.bmsName === 'string' ? n.bmsName.trim() : '';
-                const known = typeof n.known === 'boolean'
-                  ? n.known
-                  : isNodeKnown({ online: rawOnline, lastSeenSec, name: rawName });
-                this.nodesList[idx] = {
-                  id,
-                  name: rawName,
-                  bmsName,
-                  known,
-                  online: rawOnline,
-                  bmsConnected: Boolean(n.bmsConnected),
-                  lastSeenSec,
-                  voltage: Number(n.voltage || 0),
-                  current: Number(n.current || 0),
-                  limitA: typeof n.limitA === 'number' ? Number(n.limitA) : undefined,
-                  loadState: typeof n.loadState === 'number' ? Number(n.loadState) : undefined,
-                  soc: Number(n.soc || 0),
-                  power: Number(n.power || 0),
-                  capacityRemaining: Number(n.capacityRemaining || 0),
-                  capacityTotal: Number(n.capacityTotal || 100),
-                  imageKey: n.imageKey,
-                  version: n.version,
-                  chip: n.chip,
-                  ip: typeof n.ip === 'string' ? n.ip.trim() : '',
-                  chem: typeof n.chem === 'string' ? n.chem.trim() : undefined,
-                  covpMv: typeof n.covpMv === 'number' ? Number(n.covpMv) : undefined,
-                  cuvpMv: typeof n.cuvpMv === 'number' ? Number(n.cuvpMv) : undefined,
-                  mac: (typeof n.boundMac === 'string' && n.boundMac.trim())
-                    ? n.boundMac.trim().toUpperCase()
-                    : (typeof n.mac === 'string' ? n.mac.trim().toUpperCase() : ''),
-                  bound: Boolean(n.bound),
-                  boundMac: typeof n.boundMac === 'string' ? n.boundMac.trim().toUpperCase() : '',
-                  local: Boolean(n.local) || id === 1,
-                };
-              }
-            });
-            this.knownCount = typeof data.knownCount === 'number'
-              ? Number(data.knownCount)
-              : this.nodesList.filter(isNodeKnown).length;
+                const id = Number(n.id || 1);
+                const idx = id - 1;
+                if (idx >= 0 && idx < 10) {
+                  const isLocal = Boolean(n.local) || id === 1;
+                  const isExplicitlyUnboundRemote = !isLocal && typeof n.bound === 'boolean' && !n.bound;
+                  const rawOnline = isExplicitlyUnboundRemote ? false : (id === 1 && n.local ? true : Boolean(n.online));
+                  const lastSeenSec = isExplicitlyUnboundRemote ? 999999 : Number(n.lastSeenSec ?? 999999);
+                  const rawName = String(n.name || (langManager.lang === 'uk' ? `Батарея ${id}` : `Battery ${id}`));
+                  const bmsName = isExplicitlyUnboundRemote ? '' : (typeof n.bmsName === 'string' ? n.bmsName.trim() : '');
+                  const known = isExplicitlyUnboundRemote
+                    ? false
+                    : typeof n.known === 'boolean'
+                    ? n.known
+                    : isNodeKnown({ online: rawOnline, lastSeenSec, name: rawName });
+                  this.nodesList[idx] = {
+                    id,
+                    name: rawName,
+                    bmsName,
+                    known,
+                    online: rawOnline,
+                    bmsConnected: isExplicitlyUnboundRemote ? false : Boolean(n.bmsConnected),
+                    lastSeenSec,
+                    voltage: Number(n.voltage || 0),
+                    current: Number(n.current || 0),
+                    limitA: typeof n.limitA === 'number' ? Number(n.limitA) : undefined,
+                    loadState: typeof n.loadState === 'number' ? Number(n.loadState) : undefined,
+                    soc: Number(n.soc || 0),
+                    power: Number(n.power || 0),
+                    capacityRemaining: Number(n.capacityRemaining || 0),
+                    capacityTotal: Number(n.capacityTotal || 100),
+                    imageKey: n.imageKey,
+                    version: n.version,
+                    chip: n.chip,
+                    ip: typeof n.ip === 'string' ? n.ip.trim() : '',
+                    chem: typeof n.chem === 'string' ? n.chem.trim() : undefined,
+                    covpMv: typeof n.covpMv === 'number' ? Number(n.covpMv) : undefined,
+                    cuvpMv: typeof n.cuvpMv === 'number' ? Number(n.cuvpMv) : undefined,
+                    mac: isExplicitlyUnboundRemote
+                      ? ''
+                      : (typeof n.boundMac === 'string' && n.boundMac.trim())
+                      ? n.boundMac.trim().toUpperCase()
+                      : (typeof n.mac === 'string' ? n.mac.trim().toUpperCase() : ''),
+                    bound: Boolean(n.bound),
+                    boundMac: typeof n.boundMac === 'string' ? n.boundMac.trim().toUpperCase() : '',
+                    local: isLocal,
+                  };
+                }
+              });
+              this.knownCount = typeof data.knownCount === 'number'
+                ? Number(data.knownCount)
+                : this.nodesList.filter((n) => isNodeVisibleInFleet(n, true)).length;
             const canRecoverTimeout =
               this.wifiOtaStatus?.phase === 'error' &&
               this.wifiOtaStatus?.error === 'node_ota_timeout';

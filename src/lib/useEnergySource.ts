@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { bleManager } from './bleManager';
-import { esp32WifiService, MeshNodeInfo, IdConflict, isNodeKnown } from './esp32WifiService';
+import { esp32WifiService, MeshNodeInfo, IdConflict, isNodeVisibleInFleet } from './esp32WifiService';
 import { mqttCloudService } from './mqttCloudService';
 import { langManager, translations } from './i18n';
 
@@ -146,13 +146,7 @@ export function useEnergySource() {
 
   const isHubBackedSource =
     sourceKind === 'wifi' || sourceKind === 'mqtt_online' || sourceKind === 'mqtt_offline';
-  const knownNodes = nodes.filter((n) => {
-    if (!isNodeKnown(n)) return false;
-    if (isHubBackedSource && !n.local && n.id >= 2) {
-      return n.bound === true;
-    }
-    return true;
-  });
+  const knownNodes = nodes.filter((n) => isNodeVisibleInFleet(n, isHubBackedSource));
   const knownCount = knownNodes.length;
   const onlineNodes = knownNodes.filter((n) => n.online);
   const activeBatteryCount =

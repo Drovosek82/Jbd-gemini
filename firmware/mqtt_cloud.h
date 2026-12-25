@@ -2121,23 +2121,45 @@ inline void processPendingMqttCommand() {
       if (!checkControlEnvelope("eeprom_write", n)) return;
     }
     rememberMqttCmdId(cmdId);
+    const char* cmdType = (action == "write") ? "eeprom_write" : "eeprom_read";
     if (n < 1 || n > MESH_MAX_NODES) {
-      mqttPublishCmdResult(cmdId, action == "write" ? "eeprom_write" : "eeprom_read", n, false, false, "invalid_node");
+      mqttPublishCmdResult(cmdId, cmdType, n, false, false, "invalid_node");
       return;
     }
-    if (hubNodes == nullptr || !isHubNodeOnline(n - 1) || !hubNodes[n - 1].bmsConnected) {
-      mqttPublishCmdResult(cmdId, action == "write" ? "eeprom_write" : "eeprom_read", n, false, false, "node_offline");
-      return;
+    if (n == 1) {
+      if (!bmsSlots[0].connected) {
+        mqttPublishCmdResult(cmdId, cmdType, n, false, false, "bms_disconnected");
+        return;
+      }
+    } else {
+      if (hubNodes == nullptr || !hubNodes[n - 1].hasBoundMac || !isHubNodeOnline(n - 1)) {
+        mqttPublishCmdResult(cmdId, cmdType, n, false, false, "node_offline");
+        return;
+      }
+      if (!hubNodes[n - 1].bmsConnected) {
+        mqttPublishCmdResult(cmdId, cmdType, n, false, false, "bms_disconnected");
+        return;
+      }
     }
+
+    auto mapEepromErr = [](uint8_t st, const char* timeoutCode) -> String {
+      if (st == 1) return "bms_disconnected";
+      if (st == 2) return "factory_mode_failed";
+      if (st == 3) return "write_failed_locked";
+      if (st == 4) return "radio_unavailable";
+      if (st == 5) return "node_offline";
+      return timeoutCode;
+    };
 
     if (action == "read") {
       uint16_t regs[MESH_EEPROM_REGS] = {0};
       uint16_t errs[MESH_ERROR_CNTS] = {0};
       uint8_t status = 0;
-      if (!sendMeshEepromReadAndWait((uint8_t)n, regs, errs, status)) {
-        String errMsg = (status == 1) ? "bms_disconnected" :
-                        (status == 2) ? "factory_mode_failed" : "espnow_timeout";
-        mqttPublishCmdResult(cmdId, "eeprom_read", n, false, false, errMsg);
+      bool ok = (n == 1)
+        ? readLocalEeprom(0, 1, regs, errs, status)
+        : sendMeshEepromReadAndWait((uint8_t)n, regs, errs, status);
+      if (!ok) {
+        mqttPublishCmdResult(cmdId, "eeprom_read", n, false, false, mapEepromErr(status, "espnow_timeout"));
         return;
       }
       StaticJsonDocument<2560> regsDoc;
@@ -2172,10 +2194,11 @@ inline void processPendingMqttCommand() {
       uint16_t curRegs[MESH_EEPROM_REGS] = {0};
       uint16_t curErrs[MESH_ERROR_CNTS] = {0};
       uint8_t rSt = 0;
-      if (!sendMeshEepromReadAndWait((uint8_t)n, curRegs, curErrs, rSt)) {
-        String errMsg = (rSt == 1) ? "bms_disconnected" :
-                        (rSt == 2) ? "factory_mode_failed" : "pre_read_timeout";
-        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, errMsg);
+      bool rOk = (n == 1)
+        ? readLocalEeprom(0, 1, curRegs, curErrs, rSt)
+        : sendMeshEepromReadAndWait((uint8_t)n, curRegs, curErrs, rSt);
+      if (!rOk) {
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, mapEepromErr(rSt, "pre_read_timeout"));
         return;
       }
 
@@ -2197,10 +2220,11 @@ inline void processPendingMqttCommand() {
 
       mqttLastEepromWriteMs[n - 1] = millis();
       uint8_t wSt = 0;
-      if (!sendMeshEepromWriteAndWait((uint8_t)n, targetRegs, writeMask, wSt)) {
-        String errMsg = (wSt == 1) ? "bms_disconnected" :
-                        (wSt == 3) ? "write_failed_locked" : "espnow_timeout";
-        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, errMsg);
+      bool wOk = (n == 1)
+        ? writeLocalEeprom(0, 1, targetRegs, writeMask, wSt)
+        : sendMeshEepromWriteAndWait((uint8_t)n, targetRegs, writeMask, wSt);
+      if (!wOk) {
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, mapEepromErr(wSt, "espnow_timeout"));
         return;
       }
 
@@ -2208,7 +2232,10 @@ inline void processPendingMqttCommand() {
       uint16_t verifyRegs[MESH_EEPROM_REGS] = {0};
       uint16_t verifyErrs[MESH_ERROR_CNTS] = {0};
       uint8_t vSt = 0;
-      if (!sendMeshEepromReadAndWait((uint8_t)n, verifyRegs, verifyErrs, vSt)) {
+      bool vOk = (n == 1)
+        ? readLocalEeprom(0, 1, verifyRegs, verifyErrs, vSt)
+        : sendMeshEepromReadAndWait((uint8_t)n, verifyRegs, verifyErrs, vSt);
+      if (!vOk) {
         mqttPublishCmdResult(cmdId, "eeprom_write", n, true, false, "verify_read_failed");
         return;
       }
