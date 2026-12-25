@@ -1206,8 +1206,14 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     return false;
   }
 
+  HubNodeState& nodeSt = hubNodes[targetNode - 1];
   String effVer, imgKey;
   getHubNodeEffectiveFwInfo(targetNode - 1, effVer, imgKey);
+  uint32_t effStaIp = nodeSt.staIp;
+  if (effStaIp == 0 && nodeSt.hasBoundMac) {
+    const HubDeviceEntry* liveDev = findOnlineHubDeviceByMac(nodeSt.boundMac);
+    if (liveDev != nullptr && liveDev->staIp != 0) effStaIp = liveDev->staIp;
+  }
   imgKey.trim();
   if (imgKey.length() == 0 || imgKey == "unknown") {
     failPrecheck("unknown_image_key");
@@ -1335,7 +1341,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
   hubNodeOtaVersion = latestVer.length() > 0 ? latestVer : "latest";
 
   // Check if version is already latest
-  if (latestVer.length() > 0 && String(nodeSt.fwVersion) == latestVer) {
+  if (latestVer.length() > 0 && effVer == latestVer) {
     otaResumeBleIfPaused(blePaused);
     endHubNodeOta(false, "already_latest");
     return false;
@@ -1506,7 +1512,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
 
   // 3. Choose LAN STA transfer when both Hub and target Node have non-zero local STA IPs; else fallback to SoftAP
   bool hubStaReady = (WiFi.status() == WL_CONNECTED && (uint32_t)WiFi.localIP() != 0);
-  bool nodeStaReady = (nodeSt.staIp != 0);
+  bool nodeStaReady = (effStaIp != 0);
   bool useLanSta = (hubStaReady && nodeStaReady);
 
   MeshOtaRequestPayload req;
@@ -1530,11 +1536,11 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     req.hubIp = (uint32_t)hubStaIp;
     Serial.printf("[Hub-Node-OTA] Using LAN STA transfer: http://%s:%u%s (target node=%u, nodeIp=%s)\n",
                   hubStaIp.toString().c_str(), (unsigned)req.port, req.path,
-                  (unsigned)targetNode, IPAddress(nodeSt.staIp).toString().c_str());
+                  (unsigned)targetNode, IPAddress(effStaIp).toString().c_str());
     otaTracePush("start n=%u id=%lu STA ch=%u hub=%s nip=%s sz=%u md5=%.8s",
                  (unsigned)targetNode, (unsigned long)hubNodeOtaId,
                  (unsigned)req.channel, hubStaIp.toString().c_str(),
-                 IPAddress(nodeSt.staIp).toString().c_str(),
+                 IPAddress(effStaIp).toString().c_str(),
                  (unsigned)req.fileSize, req.md5);
   } else {
     hubNodeOtaUsedSta = false;
@@ -1556,7 +1562,7 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId) {
     otaTracePush("start n=%u id=%lu SoftAP ch=%u hub=%s nip=%s sz=%u md5=%.8s",
                  (unsigned)targetNode, (unsigned long)hubNodeOtaId,
                  (unsigned)req.channel, apIp.toString().c_str(),
-                 IPAddress(nodeSt.staIp).toString().c_str(),
+                 IPAddress(effStaIp).toString().c_str(),
                  (unsigned)req.fileSize, req.md5);
   }
 
