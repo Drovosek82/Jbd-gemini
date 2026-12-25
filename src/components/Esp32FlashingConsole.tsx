@@ -1428,6 +1428,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
           if (
             device.role === 'hub' &&
             !mqttCloudService.legacyOnlyDetected &&
+            !mqttCloudService.isCmdSubBlocked &&
             mqttCloudService.isConfigComplete() &&
             (mqttCloudService.connectionState !== 'connected' || mqttCloudService.allowOta)
           ) {

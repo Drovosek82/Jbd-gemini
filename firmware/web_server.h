@@ -1242,7 +1242,7 @@ inline void handleApiCloud() {
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
 
   if (server.method() == HTTP_GET) {
-    StaticJsonDocument<768> doc;
+    StaticJsonDocument<1024> doc;
     doc["mqttEnabled"] = mqttEnabled;
     doc["mqttHost"] = mqttHost;
     doc["mqttPort"] = mqttPort;
@@ -1255,6 +1255,10 @@ inline void handleApiCloud() {
     doc["allowEeprom"] = mqttAllowEeprom;
     doc["mqttConnected"] = mqttConnected;
     doc["mqttLastError"] = mqttLastError;
+    doc["cmdSubChecked"] = mqttCmdSubProbeDone;
+    doc["cmdSubPending"] = mqttCmdSubProbePending;
+    doc["cmdSubscribed"] = mqttCmdSubscribed;
+    doc["cmdSubRule"] = mqttCmdSubAclRule();
     doc["fwVersion"] = FW_VERSION;
     doc["lang"] = STR_LANG_CODE;
     doc["otaState"] = mqttOtaState;
@@ -2666,6 +2670,10 @@ inline void handleApiDiag() {
   mq["rc"] = mqttLastState;
   mq["tlsErr"] = mqttLastTlsErr;
   mq["lastError"] = sanitizeJsonString(mqttLastError);
+  mq["cmdSubChecked"] = mqttCmdSubProbeDone;
+  mq["cmdSubPending"] = mqttCmdSubProbePending;
+  mq["cmdSubscribed"] = mqttCmdSubscribed;
+  mq["cmdSubRule"] = mqttCmdSubAclRule();
   mq["pubOk"] = diagMqttPubOk;
   mq["pubFail"] = diagMqttPubFail;
   mq["reconnectCount"] = diagMqttReconnectCount;

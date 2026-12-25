@@ -92,6 +92,7 @@ interface HubCachedData {
   allowMosfet: boolean;
   allowOta: boolean;
   allowEeprom: boolean;
+  cmdSubscribed: boolean | null;
   auditLog: MqttAuditEntry[];
   lastResult: MqttCommandResult | null;
   nodeOtaStatus: MqttNodeOtaStatus | null;
@@ -324,6 +325,7 @@ class MqttCloudService {
   public allowMosfet: boolean = false;
   public allowOta: boolean = false;
   public allowEeprom: boolean = false;
+  public cmdSubscribed: boolean | null = null;
   public auditLog: MqttAuditEntry[] = [];
   public lastResult: MqttCommandResult | null = null;
   public nodeOtaStatus: MqttNodeOtaStatus | null = null;
@@ -1375,11 +1377,31 @@ class MqttCloudService {
       : 'The Hub is running firmware with the legacy MQTT topic format (before 1.0.56). Remote commands are unavailable for it: update the Hub locally (Wi-Fi Update → open board) or via USB.';
   }
 
+  public getCmdSubAclRule(): string {
+    const p = sanitizeMqttPrefix(this.config.prefix || '');
+    const root = p.split('/')[0] || 'jbd';
+    return `${root}/+/hubs/+/cmd`;
+  }
+
+  public getCmdSubFailedMessage(uk: boolean = langManager.lang === 'uk'): string {
+    const rule = this.getCmdSubAclRule();
+    return uk
+      ? `Підписка на команди не працює: перевірте права облікового запису хаба на підписку ${rule}`
+      : `Command subscription failed: check the Hub account subscribe permission for ${rule}`;
+  }
+
+  public get isCmdSubBlocked(): boolean {
+    return this.connectionState === 'connected' && this.cmdSubscribed === false;
+  }
+
   public getCommandTargetBlockError(
     uk: boolean = langManager.lang === 'uk'
   ): { code: string; message: string } | null {
     if (this.legacyOnlyDetected) {
       return { code: 'legacy_mqtt_format', message: this.getLegacyMqttMessage(uk) };
+    }
+    if (this.cmdSubscribed === false) {
+      return { code: 'cmd_not_subscribed', message: this.getCmdSubFailedMessage(uk) };
     }
     if (!this.selectedHubId) {
       return {
@@ -1423,6 +1445,7 @@ class MqttCloudService {
     this.allowMosfet = false;
     this.allowOta = false;
     this.allowEeprom = false;
+    this.cmdSubscribed = null;
   }
 
   private getOrCreateHubCache(hubId: string): HubCachedData {
@@ -1444,6 +1467,7 @@ class MqttCloudService {
         allowMosfet: false,
         allowOta: false,
         allowEeprom: false,
+        cmdSubscribed: null,
         auditLog: [],
         lastResult: null,
         nodeOtaStatus: null,
@@ -1472,6 +1496,7 @@ class MqttCloudService {
     c.allowMosfet = this.allowMosfet;
     c.allowOta = this.allowOta;
     c.allowEeprom = this.allowEeprom;
+    c.cmdSubscribed = this.cmdSubscribed;
     c.auditLog = this.auditLog;
     c.lastResult = this.lastResult;
     c.nodeOtaStatus = this.nodeOtaStatus;
@@ -1544,6 +1569,7 @@ class MqttCloudService {
     this.allowMosfet = c.allowMosfet;
     this.allowOta = c.allowOta;
     this.allowEeprom = c.allowEeprom;
+    this.cmdSubscribed = c.cmdSubscribed;
     this.auditLog = c.auditLog;
     this.lastResult = c.lastResult;
     this.nodeOtaStatus = c.nodeOtaStatus;
@@ -2341,6 +2367,7 @@ class MqttCloudService {
         if (typeof d.allowMosfet === 'boolean') cache.allowMosfet = d.allowMosfet;
         if (typeof d.allowOta === 'boolean') cache.allowOta = d.allowOta;
         if (typeof d.allowEeprom === 'boolean') cache.allowEeprom = d.allowEeprom;
+        if (typeof d.cmdSubscribed === 'boolean') cache.cmdSubscribed = d.cmdSubscribed;
 
         if (!isSelected && this.maybeAutoSwitchToOnlineHub(hubId, isFreshCache)) {
           isSelected = true;
@@ -2384,6 +2411,7 @@ class MqttCloudService {
         if (typeof d.allowMosfet === 'boolean') this.allowMosfet = d.allowMosfet;
         if (typeof d.allowOta === 'boolean') this.allowOta = d.allowOta;
         if (typeof d.allowEeprom === 'boolean') this.allowEeprom = d.allowEeprom;
+        if (typeof d.cmdSubscribed === 'boolean') this.cmdSubscribed = d.cmdSubscribed;
         if (typeof d.otaState === 'string') {
           const st = String(d.otaState);
           const hubActive = isUnifiedOtaActivePhase(normalizeUnifiedOtaPhase(undefined, st));

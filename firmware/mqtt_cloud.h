@@ -43,6 +43,37 @@ inline bool hubNodeOtaUsedSta = false;
 inline bool hubNodeOtaFallbackDone = false;
 inline unsigned long hubNodeOtaFallbackSendAtMs = 0;
 
+// ─── Command Subscription Self-Check Probe (QoS 0, non-retained) ───
+static const unsigned long MQTT_CMD_PROBE_TIMEOUT_MS  = 4000UL;
+static const unsigned long MQTT_CMD_PROBE_INTERVAL_MS = 600000UL; // 10 min
+inline bool mqttCmdSubProbePending = false;
+inline bool mqttCmdSubProbeDone = false;
+inline bool mqttCmdSubscribed = false;
+inline volatile bool mqttCmdSubProbeMatched = false;
+inline unsigned long mqttCmdSubProbeSentMs = 0;
+inline unsigned long mqttCmdSubLastProbeMs = 0;
+inline char mqttCmdSubProbeId[16] = "";
+
+inline String mqttCmdSubAclRule() {
+  String p = mqttPrefix;
+  p.trim();
+  while (p.startsWith("/")) p.remove(0, 1);
+  int slash = p.indexOf('/');
+  String root = (slash > 0) ? p.substring(0, slash) : p;
+  if (root.length() == 0) root = "jbd";
+  return root + "/+/hubs/+/cmd";
+}
+
+inline void mqttResetCmdSubProbe() {
+  mqttCmdSubProbePending = false;
+  mqttCmdSubProbeDone = false;
+  mqttCmdSubscribed = false;
+  mqttCmdSubProbeMatched = false;
+  mqttCmdSubProbeSentMs = 0;
+  mqttCmdSubLastProbeMs = 0;
+  mqttCmdSubProbeId[0] = '\0';
+}
+
 inline String defaultMqttPrefix() {
   return String(DEFAULT_MQTT_PREFIX);
 }
@@ -385,6 +416,9 @@ inline void mqttPublishState() {
   doc["allowMosfet"] = mqttAllowMosfet;
   doc["allowOta"] = mqttAllowOta;
   doc["allowEeprom"] = mqttAllowEeprom;
+  if (mqttCmdSubProbeDone) {
+    doc["cmdSubscribed"] = mqttCmdSubscribed;
+  }
   doc["otaState"] = mqttOtaState;
   doc["otaMessage"] = mqttOtaMessage;
   doc["otaPercent"] = mqttOtaPercent;
@@ -1728,6 +1762,25 @@ inline void handleHubNodeOtaLoop() {
   }
 }
 
+inline void mqttStartCmdSubProbe() {
+  if (!mqttClient.connected()) return;
+  uint32_t rnd = esp_random();
+  snprintf(mqttCmdSubProbeId, sizeof(mqttCmdSubProbeId), "%08lx", (unsigned long)rnd);
+  mqttCmdSubProbeMatched = false;
+  mqttCmdSubProbePending = true;
+  mqttCmdSubProbeSentMs = millis();
+  mqttCmdSubLastProbeMs = mqttCmdSubProbeSentMs;
+  String probePayload = String("{\"probe\":\"") + mqttCmdSubProbeId + "\"}";
+  bool pubOk = mqttClient.publish(mqttTopic("cmd").c_str(), probePayload.c_str(), false);
+  if (!pubOk) {
+    mqttCmdSubProbePending = false;
+    mqttCmdSubProbeDone = true;
+    mqttCmdSubscribed = false;
+    diagLogEvent(DIAG_EVT_MQTT, DIAG_LVL_WARN, "MQTT cmd probe publish failed");
+    Serial.printf("[MQTT] Cmd sub probe publish failed (ACL %s)\n", mqttCmdSubAclRule().c_str());
+  }
+}
+
 inline void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   String t = String(topic);
   if (t != mqttTopic("cmd")) return;
@@ -1737,6 +1790,20 @@ inline void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   if (!buf) return;
   memcpy(buf, payload, length);
   buf[length] = '\0';
+
+  // Intercept self-check probe packets immediately: never execute or audit them
+  if (length <= 96 && strstr(buf, "\"probe\"") != nullptr) {
+    StaticJsonDocument<128> probeDoc;
+    if (!deserializeJson(probeDoc, buf) && probeDoc.containsKey("probe")) {
+      const char* pid = probeDoc["probe"] | "";
+      if (mqttCmdSubProbePending && mqttCmdSubProbeId[0] != '\0' && strcmp(pid, mqttCmdSubProbeId) == 0) {
+        mqttCmdSubProbeMatched = true;
+      }
+      free(buf);
+      return;
+    }
+  }
+
   mqttPendingCmdPayload = String(buf);
   free(buf);
   mqttPendingCmd = true;
@@ -1752,6 +1819,11 @@ inline void processPendingMqttCommand() {
   if (deserializeJson(doc, raw)) {
     Serial.println("[MQTT] Invalid JSON in /cmd");
     mqttPublishCmdResult("", "unknown", 0, false, false, "invalid_json");
+    return;
+  }
+
+  // Defensive guard: never execute or audit probe packets
+  if (doc.containsKey("probe")) {
     return;
   }
 
@@ -2179,7 +2251,17 @@ inline void mqttReconnectNonBlocking() {
     bool presenceOk = mqttPublishPresence(true);
     if (presenceOk) diagMqttPubOk++; else diagMqttPubFail++;
     Serial.printf("[MQTT] Topics prefix=%s/hubs/%s (presence_ok=%d)\n", mqttPrefix.c_str(), clientId.c_str(), presenceOk ? 1 : 0);
-    mqttClient.subscribe(mqttTopic("cmd").c_str());
+    mqttResetCmdSubProbe();
+    bool subOk = mqttClient.subscribe(mqttTopic("cmd").c_str());
+    if (subOk) {
+      mqttStartCmdSubProbe();
+    } else {
+      mqttCmdSubProbeDone = true;
+      mqttCmdSubscribed = false;
+      mqttCmdSubLastProbeMs = millis();
+      diagLogEvent(DIAG_EVT_MQTT, DIAG_LVL_WARN, "MQTT cmd subscribe call failed");
+      Serial.printf("[MQTT] Cmd subscribe FAILED: check subscribe ACL %s\n", mqttCmdSubAclRule().c_str());
+    }
     mqttPublishOtaStatus(mqttOtaState.c_str(), mqttOtaMessage.length() > 0 ? mqttOtaMessage : "Ready");
     mqttPublishState();
     lastMqttPublishMs = millis();
@@ -2237,6 +2319,7 @@ inline void resetMqttConnection() {
   }
   mqttConnected = false;
   mqttClientConfigured = false;
+  mqttResetCmdSubProbe();
   lastMqttReconnectAttempt = 0;
   if (wasConn) {
     diagLogEvent(DIAG_EVT_MQTT, DIAG_LVL_WARN, "MQTT reset/disconnected");
@@ -2271,12 +2354,38 @@ inline void handleMqttCloud() {
       diagLogEventf(DIAG_EVT_MQTT, DIAG_LVL_WARN, "MQTT lost rc=%d", mqttClient.state());
     }
     mqttConnected = false;
+    mqttResetCmdSubProbe();
     mqttReconnectNonBlocking();
     return;
   }
 
   mqttConnected = true;
   mqttClient.loop();
+
+  if (mqttCmdSubProbeMatched) {
+    mqttCmdSubProbeMatched = false;
+    mqttCmdSubProbePending = false;
+    bool changed = (!mqttCmdSubProbeDone || !mqttCmdSubscribed);
+    mqttCmdSubProbeDone = true;
+    mqttCmdSubscribed = true;
+    mqttCmdSubLastProbeMs = millis();
+    if (changed) {
+      diagLogEvent(DIAG_EVT_MQTT, DIAG_LVL_INFO, "MQTT cmd sub OK");
+      Serial.println("[MQTT] Cmd subscription self-check OK");
+      mqttPublishState();
+    }
+  } else if (mqttCmdSubProbePending && (millis() - mqttCmdSubProbeSentMs >= MQTT_CMD_PROBE_TIMEOUT_MS)) {
+    mqttCmdSubProbePending = false;
+    bool changed = (!mqttCmdSubProbeDone || mqttCmdSubscribed);
+    mqttCmdSubProbeDone = true;
+    mqttCmdSubscribed = false;
+    mqttCmdSubLastProbeMs = millis();
+    if (changed) {
+      diagLogEvent(DIAG_EVT_MQTT, DIAG_LVL_WARN, "MQTT cmd sub FAILED (ACL)");
+      Serial.printf("[MQTT] Cmd subscription self-check FAILED: check ACL %s\n", mqttCmdSubAclRule().c_str());
+      mqttPublishState();
+    }
+  }
 
   if (mqttPendingCmd) {
     processPendingMqttCommand();
@@ -2292,6 +2401,10 @@ inline void handleMqttCloud() {
   handleHubNodeOtaLoop();
 
   unsigned long now = millis();
+  if (!mqttCmdSubProbePending && !hubNodeOtaActive && !mqttOtaRequested &&
+      (mqttCmdSubLastProbeMs == 0 || (now - mqttCmdSubLastProbeMs >= MQTT_CMD_PROBE_INTERVAL_MS))) {
+    mqttStartCmdSubProbe();
+  }
   if (!hubNodeOtaActive && !mqttOtaRequested) {
     if (hubNodeOtaErrorAtMs > 0 && (now - hubNodeOtaErrorAtMs >= 60000UL)) {
       hubNodeOtaErrorAtMs = 0;
@@ -2335,6 +2448,10 @@ inline bool mqttAllowMosfet = false;
 inline bool mqttAllowOta = false;
 inline bool mqttAllowEeprom = false;
 inline String mqttLastError = "";
+inline bool mqttCmdSubProbePending = false;
+inline bool mqttCmdSubProbeDone = false;
+inline bool mqttCmdSubscribed = false;
+inline String mqttCmdSubAclRule() { return "jbd/+/hubs/+/cmd"; }
 inline String mqttOtaState = "idle";
 inline String mqttOtaMessage = "";
 inline uint8_t mqttOtaPercent = 0;

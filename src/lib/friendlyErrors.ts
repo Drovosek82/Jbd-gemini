@@ -222,6 +222,18 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       techDetail,
     };
   }
+  if (low.includes('cmd_not_subscribed')) {
+    return {
+      title: uk ? 'Підписка на команди не працює' : 'Command subscription failed',
+      whatHappened: uk
+        ? 'Хаб не отримав власний пробний пакет у темі команд.'
+        : 'The Hub did not receive its own probe packet on the command topic.',
+      whatToDo: uk
+        ? 'Підписка на команди не працює: перевірте права облікового запису хаба на підписку jbd/+/hubs/+/cmd (або замініть jbd на свій префікс).'
+        : 'Command subscription failed: check the Hub account subscribe permission for jbd/+/hubs/+/cmd (or replace jbd with your prefix).',
+      techDetail,
+    };
+  }
   if (low.includes('no_hub_selected')) {
     return {
       title: uk ? 'Не обрано конкретний хаб' : 'No specific Hub selected',

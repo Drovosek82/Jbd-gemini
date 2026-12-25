@@ -578,6 +578,9 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
           }
         };
 
+        const cmdSubBlocked = mqttCloudService.isCmdSubBlocked;
+        const cmdSubBlockMsg = cmdSubBlocked ? mqttCloudService.getCmdSubFailedMessage(uk) : undefined;
+
         const handleRefreshTrace = async () => {
           setTraceRefreshing(true);
           setTraceRefreshErr(null);
@@ -589,6 +592,8 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                   ? uk
                     ? 'Підключіть акаунт керування MQTT'
                     : 'Connect MQTT control account'
+                  : res.error === 'cmd_not_subscribed'
+                  ? mqttCloudService.getCmdSubFailedMessage(uk)
                   : res.error || (uk ? 'Помилка запиту лога' : 'Failed to refresh log')
               );
             }
@@ -616,6 +621,8 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                     ? uk
                       ? 'Підключіть акаунт керування MQTT'
                       : 'Connect MQTT control account'
+                    : res.error === 'cmd_not_subscribed'
+                    ? mqttCloudService.getCmdSubFailedMessage(uk)
                     : res.error || (uk ? 'Помилка команди' : 'Command failed'),
               });
             }
@@ -712,7 +719,9 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                   <button
                     type="button"
                     onClick={handleRetryOta}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/45 text-[11px] font-bold text-rose-100 cursor-pointer"
+                    disabled={cmdSubBlocked}
+                    title={cmdSubBlockMsg}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/45 text-[11px] font-bold text-rose-100 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <RefreshCw className="w-3 h-3" />
                     <span>{uk ? 'Спробувати ще раз' : 'Try again'}</span>
@@ -722,8 +731,9 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                   <button
                     type="button"
                     onClick={handleRefreshTrace}
-                    disabled={traceRefreshing}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-rose-100 disabled:opacity-50 cursor-pointer"
+                    disabled={traceRefreshing || cmdSubBlocked}
+                    title={cmdSubBlockMsg}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-rose-100 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${traceRefreshing ? 'animate-spin' : ''}`} />
                     <span>{uk ? 'Оновити лог' : 'Refresh log'}</span>
@@ -737,8 +747,9 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                         setConfirmReboot(true);
                         setRebootMsg(null);
                       }}
-                      disabled={rebootSending}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-[11px] font-semibold text-amber-200 disabled:opacity-50 cursor-pointer"
+                      disabled={rebootSending || cmdSubBlocked}
+                      title={cmdSubBlockMsg}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-[11px] font-semibold text-amber-200 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
                       <span>{uk ? 'Перезавантажити вузол' : 'Reboot node'}</span>
@@ -748,8 +759,9 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                       <button
                         type="button"
                         onClick={handleRebootNode}
-                        disabled={rebootSending}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-[11px] font-bold text-white disabled:opacity-50 cursor-pointer"
+                        disabled={rebootSending || cmdSubBlocked}
+                        title={cmdSubBlockMsg}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-[11px] font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                       >
                         <RotateCcw className={`w-3 h-3 ${rebootSending ? 'animate-spin' : ''}`} />
                         <span>{uk ? 'Підтвердити' : 'Confirm'}</span>

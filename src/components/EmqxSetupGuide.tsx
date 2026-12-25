@@ -242,14 +242,6 @@ export const EmqxSetupGuide: React.FC<EmqxSetupGuideProps> = ({
             <div className={`space-y-1.5 ${mutedClass}`}>
               <p>
                 {uk ? '• Спочатку у вкладці ' : '• First, in the '}
-                <b>All Users</b> (+ Add){' '}
-                {uk ? 'заблокуйте все зайве: ' : 'tab, deny everything by default: '}
-                Topic <TopicCopyChip topic="#" isDark={isDark} /> → Action{' '}
-                <code className="font-mono font-semibold">All</code> → Permission{' '}
-                <code className="font-mono font-semibold text-rose-400">Deny</code>.
-              </p>
-              <p>
-                {uk ? '• Потім у вкладці ' : '• Then, in the '}
                 <b>Username</b> (+ Add){' '}
                 {uk ? 'додайте 4 дозволи:' : 'tab, add 4 allow rules:'}
               </p>
@@ -262,7 +254,7 @@ export const EmqxSetupGuide: React.FC<EmqxSetupGuideProps> = ({
                 </li>
                 <li>
                   <code className="font-mono font-semibold">hub_user</code>: Topic{' '}
-                  <TopicCopyChip topic="jbd/+/cmd" isDark={isDark} /> → Action{' '}
+                  <TopicCopyChip topic="jbd/+/hubs/+/cmd" isDark={isDark} /> → Action{' '}
                   <code className="font-mono font-semibold">Subscribe</code> → Permission{' '}
                   <code className="font-mono font-semibold text-emerald-400">Allow</code>
                 </li>
@@ -274,11 +266,24 @@ export const EmqxSetupGuide: React.FC<EmqxSetupGuideProps> = ({
                 </li>
                 <li>
                   <code className="font-mono font-semibold">admin_user</code>: Topic{' '}
-                  <TopicCopyChip topic="jbd/+/cmd" isDark={isDark} /> → Action{' '}
+                  <TopicCopyChip topic="jbd/+/hubs/+/cmd" isDark={isDark} /> → Action{' '}
                   <code className="font-mono font-semibold">Publish</code> → Permission{' '}
                   <code className="font-mono font-semibold text-emerald-400">Allow</code>
                 </li>
               </ul>
+              <p>
+                {uk ? '• Нижче у вкладці ' : '• Below them, in the '}
+                <b>All Users</b> (+ Add){' '}
+                {uk ? 'додайте заборону за замовчуванням: ' : 'tab, add the default deny rule: '}
+                Topic <TopicCopyChip topic="#" isDark={isDark} /> → Action{' '}
+                <code className="font-mono font-semibold">All</code> → Permission{' '}
+                <code className="font-mono font-semibold text-rose-400">Deny</code>.
+              </p>
+              <p className="text-[11px] opacity-80">
+                {uk
+                  ? 'Важливо: якщо ви змінюєте префікс теми (перший сегмент перед «/»), замініть jbd у всіх правилах вище на свій префікс.'
+                  : 'Note: if you change the topic prefix (the first segment before "/"), replace jbd in all rules above with your custom prefix.'}
+              </p>
             </div>
           </div>
 

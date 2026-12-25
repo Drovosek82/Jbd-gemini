@@ -117,7 +117,7 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
           const errText =
             mRes.error === 'control_not_connected'
               ? (uk ? 'Підключіть акаунт керування MQTT' : 'Connect MQTT control account')
-              : mRes.error === 'legacy_mqtt_format' || mRes.error === 'no_hub_selected' || mRes.error === 'hub_version_unknown'
+              : mRes.error === 'legacy_mqtt_format' || mRes.error === 'cmd_not_subscribed' || mRes.error === 'no_hub_selected' || mRes.error === 'hub_version_unknown'
               ? (mqttCloudService.getCommandTargetBlockError(uk)?.message || mRes.error)
               : mRes.error === 'timeout'
               ? (uk ? 'Хаб не відповів на команду' : 'Hub did not respond to the command')
@@ -268,8 +268,10 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    disabled={!esp32WifiService.isDemoMode && !isWifiConnected && isMqttConnected && mqttCloudService.isCmdSubBlocked}
+                    title={(!esp32WifiService.isDemoMode && !isWifiConnected && isMqttConnected && mqttCloudService.isCmdSubBlocked) ? mqttCloudService.getCmdSubFailedMessage(uk) : undefined}
                     onClick={() => handleConfirmForget(selectedNode.id)}
-                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     {uk ? 'Підтвердити' : 'Confirm'}
                   </button>
@@ -285,8 +287,10 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
               ) : (
                 <button
                   type="button"
+                  disabled={!esp32WifiService.isDemoMode && !isWifiConnected && isMqttConnected && mqttCloudService.isCmdSubBlocked}
+                  title={(!esp32WifiService.isDemoMode && !isWifiConnected && isMqttConnected && mqttCloudService.isCmdSubBlocked) ? mqttCloudService.getCmdSubFailedMessage(uk) : undefined}
                   onClick={() => setConfirmForgetId(selectedNode.id)}
-                  className="px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 font-bold inline-flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{uk ? 'Забути' : 'Forget'}</span>

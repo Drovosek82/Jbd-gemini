@@ -1082,10 +1082,12 @@ function gNav(id, el) {
     <h3>☁ {{Хмара MQTT (TLS, для Wi-Fi Хаба)||MQTT Cloud (TLS, Wi-Fi Hub only)}}</h3>
     <div class="strow">
       <span class="chip" id="mStatusChip">{{Статус||Status}}: --</span>
+      <span class="chip" id="mCmdSubChip" style="display:none"></span>
       <span class="chip" id="mFwChip">FW: --</span>
       <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mEnabled"> {{Увімкнути MQTT||Enable MQTT}}</label>
     </div>
     <div class="hint" id="mErrHint" style="color:var(--err);display:none;margin-bottom:6px"></div>
+    <div class="hint" id="mCmdSubHint" style="display:none;margin-bottom:6px"></div>
     <div class="frow">
       <div class="field">
         <label>{{Host брокера (EMQX Cloud)||Broker Host (EMQX Cloud)}}</label>
@@ -2253,6 +2255,29 @@ function loadCloudConfig() {
           eh.style.display = 'none';
           eh.textContent = '';
         }
+      }
+      const csc = document.getElementById('mCmdSubChip');
+      const csh = document.getElementById('mCmdSubHint');
+      const cmdRule = d.cmdSubRule || 'jbd/+/hubs/+/cmd';
+      if (d.mqttEnabled && d.mqttConnected) {
+        if (d.cmdSubChecked) {
+          if (d.cmdSubscribed) {
+            if (csc) { csc.style.display = ''; csc.className = 'chip ok'; csc.textContent = '{{Команди: OK||Cmd: OK}}'; }
+            if (csh) { csh.style.display = 'block'; csh.style.color = 'var(--ac2)'; csh.textContent = '{{Підписка на команди: працює||Command subscription: working}}'; }
+          } else {
+            if (csc) { csc.style.display = ''; csc.className = 'chip er'; csc.textContent = '{{Команди: ERR||Cmd: ERR}}'; }
+            if (csh) { csh.style.display = 'block'; csh.style.color = 'var(--err)'; csh.textContent = '{{Підписка на команди не працює: перевірте права облікового запису хаба на підписку||Command subscription failed: check the Hub account subscribe permission for}} ' + cmdRule; }
+          }
+        } else if (d.cmdSubPending) {
+          if (csc) { csc.style.display = ''; csc.className = 'chip wn'; csc.textContent = '{{Команди: ...||Cmd: ...}}'; }
+          if (csh) { csh.style.display = 'block'; csh.style.color = 'var(--warn)'; csh.textContent = '{{Підписка на команди: перевірка...||Command subscription: checking...}}'; }
+        } else {
+          if (csc) csc.style.display = 'none';
+          if (csh) { csh.style.display = 'none'; csh.textContent = ''; }
+        }
+      } else {
+        if (csc) csc.style.display = 'none';
+        if (csh) { csh.style.display = 'none'; csh.textContent = ''; }
       }
       if (typeof updateOpenAppMqttLink === 'function') updateOpenAppMqttLink();
       /*/ROLE:hub*/
@@ -4360,10 +4385,20 @@ function renderDiag(d) {
   if (mq && smq) smq.textContent = mq.enabled ? (mq.connected ? 'ON' : ('ERR rc=' + (mq.rc ?? 0))) : 'OFF';
   const mqEl = document.getElementById('diagSecMqtt');
   if (mq && mqEl) {
+    const cmdRule = mq.cmdSubRule || 'jbd/+/hubs/+/cmd';
+    const cmdSubText = !mq.connected
+      ? '—'
+      : mq.cmdSubChecked
+        ? (mq.cmdSubscribed
+            ? '{{Підписка на команди: працює||Command subscription: working}}'
+            : '{{Підписка на команди не працює: перевірте права облікового запису хаба на підписку||Command subscription failed: check the Hub account subscribe permission for}} ' + cmdRule)
+        : (mq.cmdSubPending ? '{{Перевірка...||Checking...}}' : '—');
+    const cmdSubCls = !mq.connected ? '' : (mq.cmdSubChecked ? (mq.cmdSubscribed ? 'ok' : 'er') : (mq.cmdSubPending ? 'wn' : ''));
     mqEl.innerHTML =
       diagRowHtml('{{Увімкнено / Підключено||Enabled / Connected}}', (mq.enabled ? '{{Так||Yes}}' : '{{Ні||No}}') + ' / ' + (mq.connected ? '{{Так||Yes}}' : '{{Ні||No}}'), mq.connected ? 'ok' : (mq.enabled ? 'wn' : '')) +
       diagRowHtml('{{Брокер||Broker}}', (mq.host || '—') + ':' + (mq.port ?? 8883)) +
       diagRowHtml('rc / TLS err', (mq.rc ?? 0) + ' / ' + (mq.tlsErr ?? 0), (mq.enabled && !mq.connected) ? 'er' : '') +
+      diagRowHtml('{{Підписка на команди||Command subscription}}', cmdSubText, cmdSubCls) +
       diagRowHtml('{{Остання помилка||Last error}}', mq.lastError || '—') +
       diagRowHtml('Pub OK / Fail / Reconn', (mq.pubOk ?? 0) + ' / ' + (mq.pubFail ?? 0) + ' / ' + (mq.reconnectCount ?? 0)) +
       diagRowHtml('{{Наступна спроба||Next retry}}', mq.nextRetryMs > 0 ? ((mq.nextRetryMs / 1000).toFixed(1) + ' {{с||s}}') : '—') +
@@ -4565,7 +4600,8 @@ function buildDiagReportText() {
   }
   if (d.mqtt) {
     lines.push('\n[MQTT & NTP]');
-    lines.push('Enabled=' + !!d.mqtt.enabled + ', Connected=' + !!d.mqtt.connected + ', Host=' + d.mqtt.host + ':' + d.mqtt.port + ', rc=' + d.mqtt.rc + ', tlsErr=' + d.mqtt.tlsErr + ', Err=' + d.mqtt.lastError + ', Pub=' + d.mqtt.pubOk + '/' + d.mqtt.pubFail + ', Reconn=' + d.mqtt.reconnectCount + ', NTP=' + !!d.mqtt.ntpSynced + ' ' + (d.mqtt.utcIso || ''));
+    const cmdSubState = !d.mqtt.connected ? 'n/a' : (d.mqtt.cmdSubChecked ? (d.mqtt.cmdSubscribed ? 'OK' : ('FAIL(' + (d.mqtt.cmdSubRule || 'jbd/+/hubs/+/cmd') + ')')) : (d.mqtt.cmdSubPending ? 'checking' : 'unknown'));
+    lines.push('Enabled=' + !!d.mqtt.enabled + ', Connected=' + !!d.mqtt.connected + ', CmdSub=' + cmdSubState + ', Host=' + d.mqtt.host + ':' + d.mqtt.port + ', rc=' + d.mqtt.rc + ', tlsErr=' + d.mqtt.tlsErr + ', Err=' + d.mqtt.lastError + ', Pub=' + d.mqtt.pubOk + '/' + d.mqtt.pubFail + ', Reconn=' + d.mqtt.reconnectCount + ', NTP=' + !!d.mqtt.ntpSynced + ' ' + (d.mqtt.utcIso || ''));
   }
   lines.push('\n[Display]');
   lines.push('Supported=' + !!dsp.supported + ', Enabled=' + !!dsp.enabled + ', Active=' + !!dsp.active + ', Detected=' + !!dsp.detected + ', SafeDisabled=' + !!dsp.safeDisabled + ', BootFail=' + !!dsp.bootFail + ', Reason=' + (dsp.reason || ''));

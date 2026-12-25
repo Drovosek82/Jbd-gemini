@@ -428,6 +428,13 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     : 'bg-slate-50 border-slate-200 text-slate-800';
 
   const isLegacyMqtt = mqttCloudService.legacyOnlyDetected;
+  const isCmdSubBlocked = !isLegacyMqtt && mqttCloudService.isCmdSubBlocked;
+  const isCmdBlocked = isLegacyMqtt || isCmdSubBlocked;
+  const cmdBlockMessage = isLegacyMqtt
+    ? mqttCloudService.getLegacyMqttMessage(lang === 'uk')
+    : isCmdSubBlocked
+    ? mqttCloudService.getCmdSubFailedMessage(lang === 'uk')
+    : '';
   const updatableCount = nodes.filter((n) => n.hasUpdate).length;
   const lastCheckText = firmwareUpdates.lastCheckedAt
     ? new Date(firmwareUpdates.lastCheckedAt).toLocaleString(
@@ -505,13 +512,13 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
 
             <button
               type="button"
-              disabled={isLegacyMqtt || updatableCount === 0 || isOtaInProgress || isUpdatingAll || (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)}
+              disabled={isCmdBlocked || updatableCount === 0 || isOtaInProgress || isUpdatingAll || (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)}
               onClick={() => {
-                if (isLegacyMqtt) return;
+                if (isCmdBlocked) return;
                 setConfirmUpdateAllOpen(true);
               }}
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                !isLegacyMqtt && updatableCount > 0 && !isOtaInProgress && !isUpdatingAll && !(mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
+                !isCmdBlocked && updatableCount > 0 && !isOtaInProgress && !isUpdatingAll && !(mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
                   ? 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-md shadow-cyan-500/20'
                   : 'bg-slate-700/40 text-slate-400 opacity-60 cursor-not-allowed'
               }`}
@@ -790,9 +797,9 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                       <div className="inline-flex flex-col items-end gap-1">
                         <button
                           type="button"
-                          disabled={isLegacyMqtt || !hubRow.online || hubRow.isUpToDate || isOtaInProgress}
+                          disabled={isCmdBlocked || !hubRow.online || hubRow.isUpToDate || isOtaInProgress}
                           onClick={() => {
-                            if (isLegacyMqtt) return;
+                            if (isCmdBlocked) return;
                             if (
                               mqttCloudService.isConfigComplete() &&
                               (mqttCloudService.connectionState !== 'connected' || mqttCloudService.allowOta)
@@ -806,7 +813,7 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                             }
                           }}
                           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                            !isLegacyMqtt && hubRow.hasUpdate
+                            !isCmdBlocked && hubRow.hasUpdate
                               ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
                               : 'bg-slate-800 text-slate-400 opacity-50 cursor-not-allowed'
                           }`}
@@ -814,9 +821,9 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                           <ArrowUpCircle className="w-3.5 h-3.5" />
                           <span>{t.nodeUpdateBtn}</span>
                         </button>
-                        {isLegacyMqtt ? (
-                          <span className="text-[11px] text-amber-400 max-w-[260px] text-right leading-snug">
-                            {mqttCloudService.getLegacyMqttMessage(lang === 'uk')}
+                        {isCmdBlocked ? (
+                          <span className={`text-[11px] max-w-[260px] text-right leading-snug ${isCmdSubBlocked ? 'text-rose-400' : 'text-amber-400'}`}>
+                            {cmdBlockMessage}
                           </span>
                         ) : !hubRow.online ? (
                           <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
@@ -995,7 +1002,7 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                           <button
                             type="button"
                             disabled={
-                              isLegacyMqtt ||
+                              isCmdBlocked ||
                               !node.online ||
                               !node.imageKey ||
                               node.isUpToDate ||
@@ -1005,13 +1012,13 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                               (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
                             }
                             onClick={() => {
-                              if (isLegacyMqtt) return;
+                              if (isCmdBlocked) return;
                               setSelectedNodeForOta(node);
                             }}
                             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                               isNodeUpdating || isQueued
                                 ? 'bg-cyan-600 text-white animate-pulse'
-                                : !isLegacyMqtt &&
+                                : !isCmdBlocked &&
                                   node.hasUpdate &&
                                   mqttCloudService.isConfigComplete() &&
                                   !(mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
@@ -1031,9 +1038,9 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                               </>
                             )}
                           </button>
-                          {isLegacyMqtt ? (
-                            <span className="text-[11px] text-amber-400 max-w-[260px] text-right leading-snug">
-                              {mqttCloudService.getLegacyMqttMessage(lang === 'uk')}
+                          {isCmdBlocked ? (
+                            <span className={`text-[11px] max-w-[260px] text-right leading-snug ${isCmdSubBlocked ? 'text-rose-400' : 'text-amber-400'}`}>
+                              {cmdBlockMessage}
                             </span>
                           ) : !node.online ? (
                             <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
@@ -1068,9 +1075,9 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                               {confirmRebootNodeId !== node.id ? (
                                 <button
                                   type="button"
-                                  disabled={isLegacyMqtt || rebootingNodeId === node.id}
+                                  disabled={isCmdBlocked || rebootingNodeId === node.id}
                                   onClick={() => {
-                                    if (isLegacyMqtt) return;
+                                    if (isCmdBlocked) return;
                                     setConfirmRebootNodeId(node.id);
                                   }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-semibold text-amber-400 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"

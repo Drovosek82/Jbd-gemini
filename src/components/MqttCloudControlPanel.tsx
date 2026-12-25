@@ -115,17 +115,26 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   const allowMosfet = mqttCloudService.allowMosfet;
   const allowEeprom = mqttCloudService.allowEeprom;
   const isLegacyMqtt = mqttCloudService.legacyOnlyDetected;
+  const isCmdSubBlocked = !isLegacyMqtt && mqttCloudService.isCmdSubBlocked;
+  const isCmdBlocked = isLegacyMqtt || isCmdSubBlocked;
+  const cmdBlockMessage = isLegacyMqtt
+    ? mqttCloudService.getLegacyMqttMessage(uk)
+    : isCmdSubBlocked
+    ? mqttCloudService.getCmdSubFailedMessage(uk)
+    : '';
 
   const formatCmdError = (err?: string) => {
     if (!err) return '';
     if (
       err === 'legacy_mqtt_format' ||
+      err === 'cmd_not_subscribed' ||
       err === 'no_hub_selected' ||
       err === 'hub_version_unknown'
     ) {
       const block = mqttCloudService.getCommandTargetBlockError(uk);
       if (block && block.code === err) return block.message;
       if (err === 'legacy_mqtt_format') return mqttCloudService.getLegacyMqttMessage(uk);
+      if (err === 'cmd_not_subscribed') return mqttCloudService.getCmdSubFailedMessage(uk);
       if (err === 'no_hub_selected') {
         return uk
           ? 'Не обрано конкретний хаб. Дочекайтеся появи хаба у списку та виберіть його вгорі.'
@@ -187,7 +196,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   };
 
   const handleMosfetToggle = (nextChg: boolean, nextDsg: boolean) => {
-    if (isLegacyMqtt || !allowMosfet || !nodeOnline) return;
+    if (isCmdBlocked || !allowMosfet || !nodeOnline) return;
     if (!isCtrlConn) {
       mqttCloudService.runWithControlAuth(
         () => runMosfetCommand(nextChg, nextDsg),
@@ -233,7 +242,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   };
 
   const handleReadEeprom = () => {
-    if (isLegacyMqtt || !nodeOnline) return;
+    if (isCmdBlocked || !nodeOnline) return;
     mqttCloudService.runWithControlAuth(
       () => runReadEeprom(),
       uk ? `Читання EEPROM (вузол ${selectedNode})` : `Read EEPROM (node ${selectedNode})`
@@ -286,7 +295,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   };
 
   const handlePrepareWrite = () => {
-    if (isLegacyMqtt) return;
+    if (isCmdBlocked) return;
     const err = validateChanges();
     if (err) {
       setValidationError(err);
@@ -312,7 +321,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   };
 
   const handleConfirmWrite = () => {
-    if (isLegacyMqtt || !allowEeprom || !nodeOnline || changes.length === 0) return;
+    if (isCmdBlocked || !allowEeprom || !nodeOnline || changes.length === 0) return;
     mqttCloudService.runWithControlAuth(
       () => runWriteEeprom(),
       uk ? `Запис EEPROM (вузол ${selectedNode})` : `Write EEPROM (node ${selectedNode})`
@@ -529,10 +538,10 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           )}
         </div>
 
-        {isLegacyMqtt ? (
-          <p className="text-xs text-amber-400 flex items-center gap-1.5">
+        {isCmdBlocked ? (
+          <p className={`text-xs flex items-center gap-1.5 ${isCmdSubBlocked ? 'text-rose-400' : 'text-amber-400'}`}>
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span>{mqttCloudService.getLegacyMqttMessage(uk)}</span>
+            <span>{cmdBlockMessage}</span>
           </p>
         ) : !allowMosfet ? (
           <p className="text-xs text-amber-400 flex items-center gap-1.5">
@@ -548,7 +557,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={isLegacyMqtt || !allowMosfet || !nodeOnline || mosBusy}
+            disabled={isCmdBlocked || !allowMosfet || !nodeOnline || mosBusy}
             onClick={() => handleMosfetToggle(!curChgOn, curDsgOn)}
             className="px-3.5 py-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
           >
@@ -556,7 +565,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           </button>
           <button
             type="button"
-            disabled={isLegacyMqtt || !allowMosfet || !nodeOnline || mosBusy}
+            disabled={isCmdBlocked || !allowMosfet || !nodeOnline || mosBusy}
             onClick={() => handleMosfetToggle(curChgOn, !curDsgOn)}
             className="px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
           >
@@ -568,12 +577,12 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             {mqttCloudService.getControlStatusLabel(uk)}
           </span>
         </div>
-        {!isLegacyMqtt && allowMosfet && !nodeOnline && (
+        {!isCmdBlocked && allowMosfet && !nodeOnline && (
           <p className="text-[11px] text-amber-400">
             {uk ? 'Причина: вузол офлайн або BMS не підключено.' : 'Reason: node is offline or BMS is disconnected.'}
           </p>
         )}
-        {!isLegacyMqtt && allowMosfet && nodeOnline && !isCtrlConn && (
+        {!isCmdBlocked && allowMosfet && nodeOnline && !isCtrlConn && (
           <p className="text-[11px] opacity-75">
             {uk
               ? 'Керування не підключено — натискання відкриє вікно входу і виконає команду автоматично.'
@@ -623,7 +632,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             </span>
             <button
               type="button"
-              disabled={isLegacyMqtt || !nodeOnline || eepromBusy}
+              disabled={isCmdBlocked || !nodeOnline || eepromBusy}
               onClick={handleReadEeprom}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
             >
@@ -632,19 +641,19 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             </button>
           </div>
         </div>
-        {isLegacyMqtt && (
-          <p className="text-xs text-amber-400 flex items-center gap-1.5">
+        {isCmdBlocked && (
+          <p className={`text-xs flex items-center gap-1.5 ${isCmdSubBlocked ? 'text-rose-400' : 'text-amber-400'}`}>
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span>{mqttCloudService.getLegacyMqttMessage(uk)}</span>
+            <span>{cmdBlockMessage}</span>
           </p>
         )}
-        {!isLegacyMqtt && !nodeOnline && (
+        {!isCmdBlocked && !nodeOnline && (
           <p className="text-[11px] text-amber-400">
             {uk ? 'Причина: вузол офлайн або BMS не підключено.' : 'Reason: node is offline or BMS is disconnected.'}
           </p>
         )}
 
-        {!isLegacyMqtt && !allowEeprom && (
+        {!isCmdBlocked && !allowEeprom && (
           <p className="text-xs text-amber-400 flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>
@@ -692,7 +701,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
-                disabled={isLegacyMqtt || !allowEeprom || !nodeOnline || eepromBusy || changes.length === 0}
+                disabled={isCmdBlocked || !allowEeprom || !nodeOnline || eepromBusy || changes.length === 0}
                 onClick={handlePrepareWrite}
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
               >
@@ -701,8 +710,8 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
                   : `Write changes (${changes.length})`}
               </button>
               <span className="text-[11px] opacity-65">
-                {isLegacyMqtt
-                  ? mqttCloudService.getLegacyMqttMessage(uk)
+                {isCmdBlocked
+                  ? cmdBlockMessage
                   : !allowEeprom
                   ? (uk ? 'Причина: запис EEPROM вимкнено на платі.' : 'Reason: EEPROM write is disabled on board.')
                   : !nodeOnline

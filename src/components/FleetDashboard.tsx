@@ -215,7 +215,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     if (err === 'control_not_connected') {
       return uk ? 'Підключіть акаунт керування MQTT' : 'Connect MQTT control account';
     }
-    if (err === 'legacy_mqtt_format' || err === 'no_hub_selected' || err === 'hub_version_unknown') {
+    if (err === 'legacy_mqtt_format' || err === 'cmd_not_subscribed' || err === 'no_hub_selected' || err === 'hub_version_unknown') {
       return mqttCloudService.getCommandTargetBlockError(uk)?.message || err;
     }
     if (err === 'timeout') {

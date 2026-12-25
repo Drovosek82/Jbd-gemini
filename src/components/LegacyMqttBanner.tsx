@@ -20,17 +20,28 @@ export const LegacyMqttBanner: React.FC<LegacyMqttBannerProps> = ({ className = 
     };
   }, []);
 
-  if (!mqttCloudService.legacyOnlyDetected) return null;
+  const isLegacy = mqttCloudService.legacyOnlyDetected;
+  const isCmdSubFail = !isLegacy && mqttCloudService.isCmdSubBlocked;
+  if (!isLegacy && !isCmdSubFail) return null;
 
   const uk = langManager.lang === 'uk';
   return (
     <div
       role="alert"
-      className={`rounded-2xl border border-amber-500/50 bg-amber-500/12 p-3.5 sm:p-4 flex items-start gap-3 text-xs sm:text-sm ${className}`}
+      className={`rounded-2xl border p-3.5 sm:p-4 flex items-start gap-3 text-xs sm:text-sm ${
+        isCmdSubFail
+          ? 'border-rose-500/50 bg-rose-500/12'
+          : 'border-amber-500/50 bg-amber-500/12'
+      } ${className}`}
     >
-      <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-      <p className="text-amber-200 leading-relaxed font-medium">
-        {mqttCloudService.getLegacyMqttMessage(uk)}
+      <AlertTriangle
+        className={`w-5 h-5 shrink-0 mt-0.5 ${isCmdSubFail ? 'text-rose-400' : 'text-amber-400'}`}
+        aria-hidden="true"
+      />
+      <p className={`leading-relaxed font-medium ${isCmdSubFail ? 'text-rose-200' : 'text-amber-200'}`}>
+        {isCmdSubFail
+          ? mqttCloudService.getCmdSubFailedMessage(uk)
+          : mqttCloudService.getLegacyMqttMessage(uk)}
       </p>
     </div>
   );

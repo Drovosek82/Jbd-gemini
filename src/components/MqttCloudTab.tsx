@@ -696,9 +696,9 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             <div className="space-y-1.5">
               <button
                 type="button"
-                disabled={mqttCloudService.legacyOnlyDetected || !mqttCloudService.allowOta}
+                disabled={mqttCloudService.legacyOnlyDetected || mqttCloudService.isCmdSubBlocked || !mqttCloudService.allowOta}
                 onClick={() => {
-                  if (mqttCloudService.legacyOnlyDetected || !mqttCloudService.allowOta) return;
+                  if (mqttCloudService.legacyOnlyDetected || mqttCloudService.isCmdSubBlocked || !mqttCloudService.allowOta) return;
                   const targetBlock = mqttCloudService.getCommandTargetBlockError(uk);
                   if (targetBlock) {
                     mqttCloudService.setUnifiedOtaError('hub', 1, targetBlock.code);
@@ -716,6 +716,10 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
               {mqttCloudService.legacyOnlyDetected ? (
                 <p className="text-[11px] text-amber-400">
                   {mqttCloudService.getLegacyMqttMessage(uk)}
+                </p>
+              ) : mqttCloudService.isCmdSubBlocked ? (
+                <p className="text-[11px] text-rose-400">
+                  {mqttCloudService.getCmdSubFailedMessage(uk)}
                 </p>
               ) : !mqttCloudService.allowOta ? (
                 <p className="text-[11px] text-amber-400">
@@ -740,6 +744,22 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
 
       {/* Setup Guide (shared component with Onboarding Wizard) */}
       <div className="space-y-3">
+        <div className={`rounded-2xl border p-4 space-y-2 text-xs leading-relaxed ${subtleCardClass}`}>
+          <h3 className="text-sm font-bold">
+            {uk ? 'Правила доступу MQTT (Authorization / ACL)' : 'MQTT Access Rules (Authorization / ACL)'}
+          </h3>
+          <ul className="list-disc pl-5 space-y-1 opacity-90">
+            <li><b>{uk ? 'Хаб' : 'Hub'}</b> (<code className="font-mono">hub_user</code>): Publish <code className="font-mono">jbd/#</code>, Subscribe <code className="font-mono">jbd/+/hubs/+/cmd</code></li>
+            <li><b>{uk ? 'Читання' : 'Viewer'}</b> (<code className="font-mono">viewer_user</code>): Subscribe <code className="font-mono">jbd/#</code></li>
+            <li><b>{uk ? 'Керування' : 'Control'}</b> (<code className="font-mono">admin_user</code>): Publish <code className="font-mono">jbd/+/hubs/+/cmd</code></li>
+            <li><b>{uk ? 'Для всіх (нижче дозволів)' : 'All Users (below allow rules)'}</b>: All <code className="font-mono">#</code> → <span className="text-rose-400 font-semibold">Deny</span></li>
+          </ul>
+          <p className="opacity-75">
+            {uk
+              ? 'Якщо ви змінили префікс теми (перший сегмент перед «/»), замініть jbd у всіх правилах на свій префікс.'
+              : 'If you changed the topic prefix (the first segment before "/"), replace jbd in all rules with your prefix.'}
+          </p>
+        </div>
         <EmqxSetupGuide isDark={isDark} />
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-400 p-3 text-xs leading-relaxed">
           <b>{uk ? 'Застереження щодо EEPROM:' : 'EEPROM warning:'}</b>{' '}
@@ -756,7 +776,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           <span>{uk ? 'Часті проблеми' : 'Troubleshooting'}</span>
         </h3>
         <ul className="list-disc pl-5 space-y-1.5 text-xs sm:text-sm opacity-90">
-          <li><b>{uk ? 'Не підключається до брокера:' : 'Cannot connect to broker:'}</b> {uk ? 'перевірте host без https://, логін/пароль і права (ACL) для плати.' : 'verify host without https://, credentials, and ACL permissions for the board.'}</li>
+          <li><b>{uk ? 'Не підключається до брокера:' : 'Cannot connect to broker:'}</b> {uk ? 'перевірте host без https://, логін/пароль і права (ACL) для плати (publish jbd/#, subscribe jbd/+/hubs/+/cmd).' : 'verify host without https://, credentials, and ACL permissions for the board (publish jbd/#, subscribe jbd/+/hubs/+/cmd).'}</li>
           <li><b>{uk ? 'Годинник / сертифікат TLS:' : 'Clock / TLS certificate:'}</b> {uk ? 'ESP32 перевіряє дійсність сертифіката по NTP — потрібен доступ Wi-Fi роутера в інтернет (UDP 123).' : 'ESP32 validates TLS certs via NTP — router must allow internet time sync (UDP 123).'}</li>
           <li><b>{uk ? 'Помилка порту WebSocket:' : 'WebSocket port error:'}</b> {uk ? 'додаток працює в браузері по wss://<host>:<port>/mqtt (типово 8084, 8884 або 9001, а не TCP 1883 / 8883).' : 'the browser app uses wss://<host>:<port>/mqtt (typically 8084, 8884, or 9001, not TCP 1883 / 8883).'}</li>
           <li><b>{uk ? 'Плата офлайн:' : 'Board offline:'}</b> {uk ? 'якщо Last Will = offline або дані старші 30 с — перевірте живлення хаба, домашній Wi-Fi та статус на екрані ST7789.' : 'if Last Will is offline or data is older than 30s, check hub power, home Wi-Fi, and ST7789 status.'}</li>

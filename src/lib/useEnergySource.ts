@@ -357,7 +357,7 @@ export function useEnergySource() {
       const errText =
         res.error === 'control_not_connected'
           ? (uk ? 'Підключіть акаунт керування MQTT' : 'Connect MQTT control account')
-          : res.error === 'legacy_mqtt_format' || res.error === 'no_hub_selected' || res.error === 'hub_version_unknown'
+          : res.error === 'legacy_mqtt_format' || res.error === 'cmd_not_subscribed' || res.error === 'no_hub_selected' || res.error === 'hub_version_unknown'
           ? (mqttCloudService.getCommandTargetBlockError(uk)?.message || res.error)
           : res.error === 'timeout'
           ? (uk ? 'Хаб не відповів на команду' : 'Hub did not respond to the command')
