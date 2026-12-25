@@ -453,6 +453,7 @@ inline void mqttPublishState() {
       HubNodeState& st = hubNodes[i];
       st.name[sizeof(st.name) - 1] = '\0';
       bool isBoundOrLocal = (i == 0) || st.hasBoundMac;
+      bool isReserved = (i == 0) || st.hasBoundMac || isHubNodeKnown(i) || isHubNodeOnline(i);
       bool online = isBoundOrLocal && isHubNodeOnline(i);
       bool known = (i == 0) ? isHubNodeKnown(i) : (isHubNodeKnown(i) && st.hasBoundMac);
       if (known) knownCnt++;
@@ -469,6 +470,8 @@ inline void mqttPublishState() {
       o["id"] = i + 1;
       if (i == 0) o["local"] = true;
       o["known"] = known;
+      o["reserved"] = isReserved;
+      o["reserveReason"] = getHubSlotReserveReason(i);
       o["name"] = String(st.name);
       o["bmsName"] = String(st.bmsName);
       o["online"] = online;
@@ -521,6 +524,7 @@ inline void mqttPublishState() {
   doc["knownCount"] = (hubNodes != nullptr) ? knownCnt : getHubKnownCount();
   doc["breakerTotalA"] = hubBreakerTotalA;
   doc["totalLoadState"] = hubTotalLoadState;
+  doc["reservedMask"] = getHubReservedSlotsMask();
 
   JsonArray confArr = doc.createNestedArray("idConflicts");
   unsigned long confNow = millis();
@@ -536,6 +540,29 @@ inline void mqttPublishState() {
       co["lastSeenSec"] = (unsigned long)((confNow - hubIdConflicts[i].lastSeenMs) / 1000UL);
       co["count"] = hubIdConflicts[i].count;
       co["message"] = String(msgBuf);
+    }
+  }
+
+  JsonArray sConfArr = doc.createNestedArray("slotConflicts");
+  for (int i = 0; i < HUB_SLOT_CONFLICT_MAX; i++) {
+    if (hubSlotConflicts[i].used && (confNow - hubSlotConflicts[i].lastSeenMs) <= HUB_ID_CONFLICT_TTL_MS) {
+      const HubSlotConflict& sc = hubSlotConflicts[i];
+      char macStr[18];
+      formatMacAddress(sc.mac, macStr, sizeof(macStr));
+      char msgBuf[220];
+      if (sc.reason == 1) snprintf(msgBuf, sizeof(msgBuf), STR_HUB_ID1_CONFLICT_FMT, macStr);
+      else if (sc.reason == 4) snprintf(msgBuf, sizeof(msgBuf), STR_HUB_SLOT_UNBOUND_FMT, (int)sc.nodeId, macStr);
+      else if (sc.reason == 3) snprintf(msgBuf, sizeof(msgBuf), STR_HUB_SLOT_UNVERIFIED_FMT, (int)sc.nodeId, macStr);
+      else snprintf(msgBuf, sizeof(msgBuf), STR_HUB_SLOT_CONFLICT_FMT, (int)sc.nodeId, macStr);
+      JsonObject so = sConfArr.createNestedObject();
+      so["nodeId"] = sc.nodeId;
+      so["mac"] = macStr;
+      if (sc.staIp != 0) so["ip"] = IPAddress(sc.staIp).toString();
+      if (sc.nodeName[0] != '\0') so["name"] = String(sc.nodeName);
+      so["reason"] = sc.reason;
+      so["lastSeenSec"] = (unsigned long)((confNow - sc.lastSeenMs) / 1000UL);
+      so["count"] = sc.count;
+      so["message"] = String(msgBuf);
     }
   }
 
@@ -1671,12 +1698,7 @@ inline void handleHubNodeOtaLoop() {
     hubNodeOtaRebootWaitStartMs = 0;
 
     MeshHeartbeatPayload hb;
-    memset(&hb, 0, sizeof(hb));
-    hb.wifiChannel = hubChannel;
-    hb.hubTimestamp = (uint32_t)(fbSendNow / 1000UL);
-    if (wifiConnected) {
-      hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
-    }
+    fillHubHeartbeatPayload(hb, fbSendNow);
     sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
     delay(40);
 
@@ -1701,12 +1723,7 @@ inline void handleHubNodeOtaLoop() {
       (now >= hubNodeOtaLastReqTxMs) && (now - hubNodeOtaLastReqTxMs >= 500UL)) {
     if (hubNodeOtaFallbackDone && hubNodeOtaReqAttempts == 3) {
       MeshHeartbeatPayload hb;
-      memset(&hb, 0, sizeof(hb));
-      hb.wifiChannel = hubChannel;
-      hb.hubTimestamp = (uint32_t)(millis() / 1000UL);
-      if (wifiConnected) {
-        hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
-      }
+      fillHubHeartbeatPayload(hb, millis());
       sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
       delay(40);
     }
@@ -1949,12 +1966,7 @@ inline void processPendingMqttCommand() {
       return;
     }
     MeshHeartbeatPayload hb;
-    memset(&hb, 0, sizeof(hb));
-    hb.wifiChannel = hubChannel;
-    hb.hubTimestamp = (uint32_t)(millis() / 1000UL);
-    if (wifiConnected) {
-      hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
-    }
+    fillHubHeartbeatPayload(hb, millis());
     sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
     delay(40);
     bool txOk = sendMeshNodeReboot((uint8_t)n);
@@ -1986,12 +1998,7 @@ inline void processPendingMqttCommand() {
     bindHubNodeMac((uint8_t)n, targetMac);
 
     MeshHeartbeatPayload hb;
-    memset(&hb, 0, sizeof(hb));
-    hb.wifiChannel = hubChannel;
-    hb.hubTimestamp = (uint32_t)(millis() / 1000UL);
-    if (wifiConnected) {
-      hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
-    }
+    fillHubHeartbeatPayload(hb, millis());
     sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
     delay(40);
 

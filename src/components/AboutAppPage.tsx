@@ -21,10 +21,14 @@ import {
   Moon,
   Globe,
   HardDrive,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
+import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
 
 export const AboutAppPage: React.FC = () => {
   const [, setTick] = useState(0);
+  const [showWiring, setShowWiring] = useState(false);
 
   useEffect(() => {
     const unsubLang = langManager.subscribe(() => setTick((t) => t + 1));
@@ -391,6 +395,40 @@ export const AboutAppPage: React.FC = () => {
             <p>{t.step3}</p>
           </div>
         </div>
+      </div>
+
+      {/* Collapsible ST7789 Display Wiring Reference */}
+      <div
+        className={`rounded-2xl border overflow-hidden ${
+          isDark ? 'bg-slate-900/80 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setShowWiring((prev) => !prev)}
+          className={`w-full px-5 py-3.5 flex items-center justify-between text-sm font-semibold transition-colors cursor-pointer ${
+            isDark ? 'hover:bg-slate-800/60 text-slate-200' : 'hover:bg-slate-50 text-slate-800'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {showWiring ? (
+              <ChevronDown className="w-4 h-4 text-cyan-500" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-cyan-500" aria-hidden="true" />
+            )}
+            <Monitor className="w-4 h-4 text-cyan-500" aria-hidden="true" />
+            <span>
+              {lang === 'uk'
+                ? 'Схема підключення дисплея ST7789 (240×320 SPI)'
+                : 'ST7789 Display Wiring Diagram (240×320 SPI)'}
+            </span>
+          </span>
+        </button>
+        {showWiring && (
+          <div className="p-4 pt-0">
+            <Esp32DisplayWiringDiagram isDark={isDark} />
+          </div>
+        )}
       </div>
 
       {/* Footer Note */}

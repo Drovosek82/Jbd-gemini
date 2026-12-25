@@ -17,6 +17,7 @@ import { DataStoragePage } from './components/DataStoragePage';
 import { BleConnectModal } from './components/BleConnectModal';
 import { ControlLoginModal } from './components/ControlLoginModal';
 import { AlertToast } from './components/AlertToast';
+import { MqttCloudTab } from './components/MqttCloudTab';
 import { bleManager } from './lib/bleManager';
 import { esp32WifiService } from './lib/esp32WifiService';
 import { mqttCloudService } from './lib/mqttCloudService';
@@ -27,6 +28,7 @@ import { appSettings } from './lib/appSettings';
 import { currentLimits } from './lib/currentLimits';
 import { runCurrentLimitCheck } from './lib/currentLimitMonitor';
 import { FirmwareRole } from './lib/espWebFlasher';
+import { LS_KEYS, safeGetItem } from './lib/storageManager';
 import {
   Sparkles,
   X,
@@ -36,6 +38,7 @@ import {
   Bell,
   Menu,
   Lock,
+  ArrowLeft,
 } from 'lucide-react';
 
 // Map legacy route names into the new 5-tab structure
@@ -51,7 +54,7 @@ export default function App() {
   const [activeTab, setActiveTabRaw] = useState('home');
   const [batSubReq, setBatSubReq] = useState<{ sub: BatteriesSubTab; seq: number }>({ sub: 'overview', seq: 0 });
   const [flasherSubTabReq, setFlasherSubTabReq] = useState<{
-    tab: 'usb' | 'wifi' | 'nodes' | 'cloud';
+    tab: 'usb' | 'wifi' | 'nodes';
     focusDeviceId?: string;
     scrollToUpdate?: boolean;
     seq: number;
@@ -63,8 +66,32 @@ export default function App() {
   const [connectModalIsHashPrefill, setConnectModalIsHashPrefill] = useState(false);
   const [, setTick] = useState(0);
 
+  const openFirmwareUpdateTarget = (focusDeviceId?: string) => {
+    const updatable = firmwareUpdates.getUpdatableDevices();
+    const focus = focusDeviceId
+      ? updatable.find((d) => d.id === focusDeviceId)
+      : updatable[0];
+    const targetTab: 'wifi' | 'nodes' =
+      focus && focus.nodeId !== undefined ? 'nodes' : 'wifi';
+    setFlasherSubTabReq((prev) => ({
+      tab: targetTab,
+      focusDeviceId: focus?.id || focusDeviceId,
+      scrollToUpdate: updatable.length > 0,
+      seq: (prev?.seq || 0) + 1,
+    }));
+    setActiveTabRaw('flasher');
+  };
+
   const setActiveTab = (raw: string) => {
     const mapped = normalizeTab(raw);
+    if (mapped.tab === 'more' && firmwareUpdates.getUpdateCount() > 0 && activeTab !== 'flasher') {
+      openFirmwareUpdateTarget();
+      return;
+    }
+    if (mapped.tab === 'flasher') {
+      openFirmwareUpdateTarget();
+      return;
+    }
     if (mapped.batSub) {
       setBatSubReq((prev) => ({ sub: mapped.batSub!, seq: prev.seq + 1 }));
     }
@@ -138,7 +165,7 @@ export default function App() {
     setIsConnectModalOpen(true);
   };
 
-  const moreSubIds = ['more', 'connection', 'devices', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'data_storage', 'about'];
+  const moreSubIds = ['more', 'connection', 'cloud', 'devices', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'data_storage', 'about'];
 
   const bottomItems = [
     { id: 'home', label: uk ? 'Головна' : 'Home', icon: Home, badge: 0 },
@@ -198,13 +225,7 @@ export default function App() {
             onOpenConnectModal={() => openConnectModalWithTab('ble')}
             onOpenConnectWithTab={(tab, opts) => openConnectModalWithTab(tab, opts)}
             onOpenFirmwareUpdates={(focusDeviceId) => {
-              setFlasherSubTabReq((prev) => ({
-                tab: 'wifi',
-                focusDeviceId,
-                scrollToUpdate: true,
-                seq: (prev?.seq || 0) + 1,
-              }));
-              setActiveTab('flasher');
+              openFirmwareUpdateTarget(focusDeviceId);
             }}
             onOpenAlerts={() => setActiveTab('alerts')}
             onOpenDevices={() => setActiveTab('devices')}
@@ -236,13 +257,31 @@ export default function App() {
           <DevicesPage onBack={() => setActiveTab('connection')} />
         )}
 
+        {activeTab === 'cloud' && (
+          <div className="max-w-3xl mx-auto pb-10 space-y-4">
+            <button
+              type="button"
+              onClick={() => setActiveTabRaw('more')}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer hover:bg-slate-500/10"
+              style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              <span>{uk ? 'Назад до «Ще»' : 'Back to More'}</span>
+            </button>
+            <MqttCloudTab
+              boardIp={safeGetItem(LS_KEYS.FLASHER_BOARD_ADDRESS) || '192.168.4.1'}
+              isDark={isDark}
+            />
+          </div>
+        )}
+
         {activeTab === 'add_device' && (
           <AddDeviceWizard
             onBack={() => setActiveTab('connection')}
             onOpenConnectModal={() => openConnectModalWithTab('wifi')}
             onOpenUsbFlasher={(_role: FirmwareRole) => {
               setFlasherSubTabReq((prev) => ({ tab: 'usb', seq: (prev?.seq || 0) + 1 }));
-              setActiveTab('flasher');
+              setActiveTabRaw('flasher');
             }}
           />
         )}

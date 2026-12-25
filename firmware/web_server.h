@@ -435,6 +435,7 @@ inline void handleApiNodes() {
       HubNodeState& st = hubNodes[i];
       st.name[sizeof(st.name) - 1] = '\0';
       bool isBoundOrLocal = (i == 0) || st.hasBoundMac;
+      bool isReserved = (i == 0) || st.hasBoundMac || isHubNodeKnown(i) || isHubNodeOnline(i);
       bool online = isBoundOrLocal && isHubNodeOnline(i);
       bool known = (i == 0) ? isHubNodeKnown(i) : (isHubNodeKnown(i) && st.hasBoundMac);
       float pwr = st.totalVoltage * st.current;
@@ -451,6 +452,8 @@ inline void handleApiNodes() {
       o["id"] = i + 1;
       if (i == 0) o["local"] = true;
       o["known"] = known;
+      o["reserved"] = isReserved;
+      o["reserveReason"] = getHubSlotReserveReason(i);
       o["name"] = sanitizeJsonString(String(st.name));
       o["bmsName"] = sanitizeJsonString(String(st.bmsName));
       o["online"] = online;
@@ -505,6 +508,30 @@ inline void handleApiNodes() {
     }
   }
 
+  JsonArray sConfArr = doc.createNestedArray("slotConflicts");
+  for (int i = 0; i < HUB_SLOT_CONFLICT_MAX; i++) {
+    if (hubSlotConflicts[i].used && (confNow - hubSlotConflicts[i].lastSeenMs) <= HUB_ID_CONFLICT_TTL_MS) {
+      const HubSlotConflict& sc = hubSlotConflicts[i];
+      char macStr[18];
+      formatMacAddress(sc.mac, macStr, sizeof(macStr));
+      char msgBuf[220];
+      if (sc.reason == 1) snprintf(msgBuf, sizeof(msgBuf), STR_HUB_ID1_CONFLICT_FMT, macStr);
+      else if (sc.reason == 4) snprintf(msgBuf, sizeof(msgBuf), STR_HUB_SLOT_UNBOUND_FMT, (int)sc.nodeId, macStr);
+      else if (sc.reason == 3) snprintf(msgBuf, sizeof(msgBuf), STR_HUB_SLOT_UNVERIFIED_FMT, (int)sc.nodeId, macStr);
+      else snprintf(msgBuf, sizeof(msgBuf), STR_HUB_SLOT_CONFLICT_FMT, (int)sc.nodeId, macStr);
+      JsonObject so = sConfArr.createNestedObject();
+      so["nodeId"] = sc.nodeId;
+      so["mac"] = macStr;
+      if (sc.staIp != 0) so["ip"] = IPAddress(sc.staIp).toString();
+      if (sc.nodeName[0] != '\0') so["name"] = sanitizeJsonString(String(sc.nodeName));
+      so["reason"] = sc.reason;
+      so["lastSeenSec"] = (unsigned long)((confNow - sc.lastSeenMs) / 1000UL);
+      so["count"] = sc.count;
+      so["message"] = String(msgBuf);
+    }
+  }
+
+  doc["reservedMask"] = getHubReservedSlotsMask();
   doc["totalPower"] = totalPower;
   doc["totalCapacityAh"] = totalCap;
   doc["remainingCapacityAh"] = remCap;
@@ -571,6 +598,13 @@ inline void handleApiNodes() {
   doc["onlineCount"] = onlineCnt;
   doc["knownCount"] = onlineCnt;
   doc["maxSlots"] = MAX_LOCAL_BMS;
+#if defined(FW_ROLE_NODE)
+  doc["hubReservedMask"] = hubReservedSlotsMask;
+  doc["hubReservedKnown"] = isHubReservedMaskFresh();
+  doc["localUsedMask"] = getNodeLocalUsedSlotsMask(-1);
+  doc["nodeConflictMask"] = getNodeConflictingSlotsMask();
+  doc["unverifiedSlotsMask"] = nodeOfflineSelectedMask;
+#endif
 
   String response;
   serializeJson(doc, response);
@@ -764,12 +798,7 @@ inline void handleApiNodesBind() {
   bindHubNodeMac((uint8_t)id, targetMac);
 
   MeshHeartbeatPayload hb;
-  memset(&hb, 0, sizeof(hb));
-  hb.wifiChannel = hubChannel;
-  hb.hubTimestamp = (uint32_t)(millis() / 1000UL);
-  if (wifiConnected) {
-    hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
-  }
+  fillHubHeartbeatPayload(hb, millis());
   sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
   delay(40);
 
@@ -1089,6 +1118,13 @@ inline void handleData() {
   doc["bmsSavedName"] = sanitizeJsonString(sl.name);
   doc["autoPolling"] = autoPolling;
   doc["hubOnline"] = (lastHubHeartbeat > 0) && ((millis() - lastHubHeartbeat) <= NODE_HUB_LOST_MS);
+#if defined(FW_ROLE_NODE)
+  doc["hubReservedMask"] = hubReservedSlotsMask;
+  doc["hubReservedKnown"] = isHubReservedMaskFresh();
+  doc["localUsedMask"] = getNodeLocalUsedSlotsMask(-1);
+  doc["nodeConflictMask"] = getNodeConflictingSlotsMask();
+  doc["unverifiedSlotsMask"] = nodeOfflineSelectedMask;
+#endif
 
   JsonArray slotsArr = doc.createNestedArray("slots");
   for (int i = 0; i < MAX_LOCAL_BMS; i++) {
@@ -1276,6 +1312,13 @@ inline void handleApiCloud() {
 #else
     doc["hubAllowed"] = false;
 #endif
+#if defined(FW_ROLE_NODE)
+    doc["hubReservedMask"] = hubReservedSlotsMask;
+    doc["hubReservedKnown"] = isHubReservedMaskFresh();
+    doc["localUsedMask"] = getNodeLocalUsedSlotsMask(-1);
+    doc["nodeConflictMask"] = getNodeConflictingSlotsMask();
+    doc["unverifiedSlotsMask"] = nodeOfflineSelectedMask;
+#endif
     String res;
     serializeJson(doc, res);
     server.send(200, "application/json", res);
@@ -1308,6 +1351,21 @@ inline void handleApiCloud() {
     if (newId < 2 || newId > MESH_MAX_NODES) {
       server.send(400, "application/json", jsonErr(STR_ERR_NODE_ID_RESERVED));
       return;
+    }
+    if (newId != nodeId || (nodeOfflineSelectedMask & (uint16_t)(1u << (newId - 1))) != 0) {
+      if (isHubReservedMaskFresh()) {
+        uint16_t bit = (uint16_t)(1u << (newId - 1));
+        bool ownedByOwnBms = ((getNodeLocalUsedSlotsMask(-1) & bit) != 0) && ((nodeOfflineSelectedMask & bit) == 0);
+        if ((hubReservedSlotsMask & bit) != 0 && !ownedByOwnBms) {
+          char errBuf[96];
+          snprintf(errBuf, sizeof(errBuf), STR_ERR_NODE_ID_TAKEN_HUB_FMT, (unsigned)newId);
+          server.send(409, "application/json", jsonErr(errBuf));
+          return;
+        }
+        clearNodeOfflineSlotSelected(newId);
+      } else if (newId != nodeId) {
+        markNodeOfflineSlotSelected(newId);
+      }
     }
 #endif
 
@@ -1502,12 +1560,30 @@ inline void handleConnect() {
       server.send(400, "application/json", jsonErr(vErr));
       return;
     }
+    if (nextNid >= 2 && nextNid != prevNid) {
+      if (isHubReservedMaskFresh() && isNodeSlotReservedByOther(nextNid, slot)) {
+        char errBuf[96];
+        snprintf(errBuf, sizeof(errBuf), STR_ERR_NODE_ID_TAKEN_HUB_FMT, (unsigned)nextNid);
+        server.send(409, "application/json", jsonErr(errBuf));
+        return;
+      }
+    }
     bmsSlots[slot].virtualNodeId = nextNid;
   }
 #endif
 
   if (connectToBMS(slot, mac, name)) {
     selectedLocalSlot = (uint8_t)slot;
+#if defined(FW_ROLE_NODE)
+    if (nextNid != prevNid) {
+      if (prevNid >= 2) clearNodeOfflineSlotSelected(prevNid);
+      if (nextNid >= 2) {
+        if (!isHubReservedMaskFresh()) markNodeOfflineSlotSelected(nextNid);
+        else clearNodeOfflineSlotSelected(nextNid);
+      }
+      nodeForceDeviceInfoNow = true;
+    }
+#endif
 #if defined(FW_ROLE_HUB)
     markHubNodeKnown(1);
     if (bmsSlots[0].bmsName.length() > 0) {
@@ -1567,12 +1643,35 @@ inline void handleApiBmsSlot() {
       server.send(400, "application/json", jsonErr(vErr));
       return;
     }
+#if defined(FW_ROLE_NODE)
+    if (newNid >= 2 && newNid != sl.virtualNodeId) {
+      if (isHubReservedMaskFresh() && isNodeSlotReservedByOther(newNid, slot)) {
+        char errBuf[96];
+        snprintf(errBuf, sizeof(errBuf), STR_ERR_NODE_ID_TAKEN_HUB_FMT, (unsigned)newNid);
+        server.send(409, "application/json", jsonErr(errBuf));
+        return;
+      }
+    }
+#endif
   }
 
+#if defined(FW_ROLE_NODE)
+  uint8_t oldSlotNid = sl.virtualNodeId;
+#endif
   if (!saveBMSConfig(slot, sl.mac, newName, newNid, sl.addrType)) {
     server.send(500, "application/json", "{\"status\":\"error\",\"message\":\"NVS save failed\"}");
     return;
   }
+#if defined(FW_ROLE_NODE)
+  if (doc.containsKey("virtualNodeId") && newNid != oldSlotNid) {
+    if (oldSlotNid >= 2) clearNodeOfflineSlotSelected(oldSlotNid);
+    if (newNid >= 2) {
+      if (!isHubReservedMaskFresh()) markNodeOfflineSlotSelected(newNid);
+      else clearNodeOfflineSlotSelected(newNid);
+    }
+    nodeForceDeviceInfoNow = true;
+  }
+#endif
   if (doc.containsKey("limitA")) {
     int rawLimit = doc["limitA"].as<int>();
     if (rawLimit < 0) rawLimit = 0;

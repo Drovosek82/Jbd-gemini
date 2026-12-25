@@ -11,7 +11,6 @@ import {
   ExternalLink,
   FolderOpen,
   Github,
-  Globe,
   Languages,
   Loader2,
   Lock,
@@ -49,15 +48,12 @@ import { esp32WifiService } from '../lib/esp32WifiService';
 import { mqttCloudService } from '../lib/mqttCloudService';
 import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
-import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
 import { LegacyMqttBanner } from './LegacyMqttBanner';
-import { MqttCloudTab } from './MqttCloudTab';
 import { NodesOtaTab } from './NodesOtaTab';
-import { OnboardingWizard } from './OnboardingWizard';
 import { LS_KEYS, safeGetItem, safeSetItem } from '../lib/storageManager';
 
-type FlasherTab = 'usb' | 'wifi' | 'nodes' | 'cloud';
+type FlasherTab = 'wifi' | 'nodes' | 'usb';
 
 const STORAGE_KEY_ROLE = LS_KEYS.FLASHER_ROLE;
 const STORAGE_KEY_BOARD = LS_KEYS.FLASHER_BOARD;
@@ -159,9 +155,10 @@ function formatErrorMessage(rawError: string | null, lang: 'uk' | 'en'): Formatt
 type AvailabilityStatus = 'checking' | 'ready' | 'unavailable';
 
 export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
+  onChangeTab,
   requestedSubTab,
 }) => {
-  const [activeTab, setActiveTab] = useState<FlasherTab>(requestedSubTab?.tab || 'usb');
+  const [activeTab, setActiveTab] = useState<FlasherTab>(requestedSubTab?.tab || 'wifi');
   const [isDark, setIsDark] = useState(themeManager.theme === 'dark');
 
   // Target selection (Role x Board x Firmware Language = 10 images)
@@ -172,7 +169,6 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
     return savedBoard === 'c3' && savedRole === 'hub' ? 'node' : savedRole;
   });
   const [fwLang, setFwLang] = useState<FirmwareLang>(() => loadSavedFwLang(langManager.lang));
-  const [showWiring, setShowWiring] = useState(false);
 
   const effectiveRole: FirmwareRole = board === 'c3' && role === 'hub' ? 'node' : role;
   const target = useMemo(
@@ -626,77 +622,11 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
         : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-cyan-500/60 cursor-pointer'
     }`;
 
-  return (
-    <div className="max-w-3xl mx-auto pb-10 space-y-5 animate-fadeIn">
-      {/* Mode switcher: First Install (USB) / WiFi Update / Nodes (OTA) / Cloud (MQTT) */}
-      <div
-        className={`grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 rounded-2xl border ${
-          isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-100 border-slate-200'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setActiveTab('usb')}
-          className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-            activeTab === 'usb'
-              ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/20'
-              : isDark
-              ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
-          }`}
-        >
-          <Usb className="w-4 h-4 shrink-0" />
-          <span className="truncate">{t.tabUsb}</span>
-        </button>
+  const updatableDevices = firmwareUpdates.getUpdatableDevices();
+  const hubUpdateCount = updatableDevices.filter((d) => d.nodeId === undefined).length;
+  const nodeUpdateCount = updatableDevices.filter((d) => d.nodeId !== undefined).length;
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('wifi')}
-          className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-            activeTab === 'wifi'
-              ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/20'
-              : isDark
-              ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
-          }`}
-        >
-          <Wifi className="w-4 h-4 shrink-0" />
-          <span className="truncate">{t.tabWifi}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('nodes')}
-          className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-            activeTab === 'nodes'
-              ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/20'
-              : isDark
-              ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
-          }`}
-        >
-          <Cpu className="w-4 h-4 shrink-0" />
-          <span className="truncate">{t.tabNodes}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('cloud')}
-          className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-            activeTab === 'cloud'
-              ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/20'
-              : isDark
-              ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
-          }`}
-        >
-          <Globe className="w-4 h-4 shrink-0" />
-          <span className="truncate">{t.tabCloud}</span>
-        </button>
-      </div>
-
-      {/* Role, Board & Firmware Language Selector (shared between USB and WiFi tabs) */}
-      {(activeTab === 'usb' || activeTab === 'wifi') && (
+  const targetSelectorCard = (
       <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
         {/* 1. Compile-time Role Selector */}
         <div className="space-y-2">
@@ -923,11 +853,76 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
           );
         })()}
       </div>
-      )}
+  );
 
-      {/* TAB 1: FIRST INSTALL (USB) */}
+  return (
+    <div className="max-w-3xl mx-auto pb-10 space-y-5 animate-fadeIn">
+      {/* Mode switcher: WiFi Update / Nodes (OTA) / First Install (USB) */}
+      <div
+        className={`grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1.5 rounded-2xl border ${
+          isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-100 border-slate-200'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setActiveTab('wifi')}
+          className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+            activeTab === 'wifi'
+              ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/20'
+              : isDark
+              ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+          }`}
+        >
+          <Wifi className="w-4 h-4 shrink-0" />
+          <span className="truncate">{t.tabWifi}</span>
+          {hubUpdateCount > 0 && (
+            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold inline-flex items-center justify-center leading-none">
+              {hubUpdateCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('nodes')}
+          className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+            activeTab === 'nodes'
+              ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/20'
+              : isDark
+              ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+          }`}
+        >
+          <Cpu className="w-4 h-4 shrink-0" />
+          <span className="truncate">{t.tabNodes}</span>
+          {nodeUpdateCount > 0 && (
+            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold inline-flex items-center justify-center leading-none">
+              {nodeUpdateCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('usb')}
+          className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+            activeTab === 'usb'
+              ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/20'
+              : isDark
+              ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+          }`}
+        >
+          <Usb className="w-4 h-4 shrink-0" />
+          <span className="truncate">{t.tabUsb}</span>
+        </button>
+      </div>
+
+      {/* TAB: FIRST INSTALL (USB) */}
       {activeTab === 'usb' && (
         <div className="space-y-4">
+          {targetSelectorCard}
           {/* Browser & Reset Warning */}
           <div
             className={`rounded-2xl border p-4 flex items-start gap-3 ${
@@ -954,13 +949,6 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
             </div>
           </div>
 
-          {/* Onboarding Wizard (mode selector + pre-flash WSS check + USB/BLE auto-provisioning) */}
-          <OnboardingWizard
-            isDark={isDark}
-            flashDone={flashState.status === 'done'}
-            selectedRole={effectiveRole}
-            onSaveBoardIp={(ip) => setBoardIp(ip)}
-          />
 
           {/* Step 1: Connect board via USB */}
           <div className={`rounded-2xl border p-5 space-y-2.5 ${cardClass}`}>
@@ -1520,31 +1508,6 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
             )}
           </div>
 
-          {/* Collapsible Visual ST7789 Display Wiring Reference */}
-          <div className={`rounded-2xl border overflow-hidden ${cardClass}`}>
-            <button
-              type="button"
-              onClick={() => setShowWiring((prev) => !prev)}
-              className={`w-full px-5 py-3.5 flex items-center justify-between text-sm font-semibold transition-colors cursor-pointer ${
-                isDark ? 'hover:bg-slate-800/60 text-slate-300' : 'hover:bg-slate-50 text-slate-700'
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                {showWiring ? (
-                  <ChevronDown className="w-4 h-4 text-cyan-500" />
-                ) : (
-                  <ChevronRight className="w-4 h-4 text-cyan-500" />
-                )}
-                <Monitor className="w-4 h-4 text-cyan-500" />
-                <span>ST7789 (240×320 SPI)</span>
-              </span>
-            </button>
-            {showWiring && (
-              <div className="p-4 pt-0">
-                <Esp32DisplayWiringDiagram isDark={isDark} />
-              </div>
-            )}
-          </div>
         </div>
       )}
 
@@ -1949,6 +1912,9 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
             )}
           </div>
 
+          {/* Manual firmware image selector (for downloading app.bin) */}
+          {targetSelectorCard}
+
           {/* 1. Download app.bin */}
           <div ref={wifiStep1Ref} className={`rounded-2xl border p-5 space-y-3 ${cardClass}`}>
             <div className="space-y-1">
@@ -2040,18 +2006,15 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
         );
       })()}
 
-      {/* TAB 3: MESH NODES (OTA) */}
+      {/* TAB: MESH NODES (OTA) */}
       {activeTab === 'nodes' && (
         <NodesOtaTab
           isDark={isDark}
           manifest={manifest}
-          onNavigateToMqtt={() => setActiveTab('cloud')}
+          onNavigateToMqtt={onChangeTab ? () => onChangeTab('cloud') : undefined}
           onTriggerHubOta={() => setActiveTab('wifi')}
         />
       )}
-
-      {/* TAB 4: MQTT CLOUD */}
-      {activeTab === 'cloud' && <MqttCloudTab boardIp={boardIp} isDark={isDark} />}
 
       {/* Page Footer */}
       <div className="pt-2 flex justify-center">

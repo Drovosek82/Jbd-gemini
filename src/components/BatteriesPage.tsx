@@ -254,8 +254,29 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
             }}
           >
             <span>
-              {uk ? 'Офлайн, остання відома:' : 'Offline, last seen:'}{' '}
-              <b style={{ color: 'var(--text-primary)' }}>{formatLastSeen(selectedNode.lastSeenSec, uk)}</b>
+              {!selectedNode.local && selectedNode.reserved && !selectedNode.bound ? (
+                <>
+                  <b className="text-amber-600 dark:text-amber-300">
+                    {uk ? 'Зарезервовано без прив’язаної батареї' : 'Reserved without a bound battery'}
+                  </b>
+                  {' — '}
+                  {uk
+                    ? 'невідомо, чи її не прив’язано, чи вона зникла.'
+                    : 'unknown whether it was never bound or went missing.'}
+                  {selectedNode.lastSeenSec < 999999 && (
+                    <>
+                      {' '}
+                      ({uk ? 'остання відома:' : 'last seen:'}{' '}
+                      <b style={{ color: 'var(--text-primary)' }}>{formatLastSeen(selectedNode.lastSeenSec, uk)}</b>)
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  {uk ? 'Офлайн, остання відома:' : 'Offline, last seen:'}{' '}
+                  <b style={{ color: 'var(--text-primary)' }}>{formatLastSeen(selectedNode.lastSeenSec, uk)}</b>
+                </>
+              )}
             </span>
             {!selectedNode.local && selectedNode.id >= 2 && (
               confirmForgetId === selectedNode.id ? (

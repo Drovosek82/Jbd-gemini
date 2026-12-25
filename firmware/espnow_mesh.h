@@ -355,6 +355,8 @@ struct MeshDeviceInfoPayload {
   uint32_t uptimeSec;
   uint8_t  hubBound;      // 1 = bound to boundHubMac (optional tail for backward compatibility)
   uint8_t  boundHubMac[6];
+  uint16_t usedSlotsMask;       // Optional tail: bit (id-1) for Node's configured slot IDs (2..10)
+  uint16_t unverifiedSlotsMask; // Optional tail: bit (id-1) picked while Hub was offline
 };
 #define MESH_DEVICE_INFO_MIN_SIZE offsetof(MeshDeviceInfoPayload, hubBound)
 
@@ -362,6 +364,7 @@ struct MeshHeartbeatPayload {
   uint8_t  wifiChannel;
   uint32_t hubTimestamp;
   uint8_t  hubIp[4];
+  uint16_t reservedSlotsMask;   // Optional tail: bit (id-1) = reserved on Hub (1..10)
 };
 
 struct MeshCmdMosfetPayload {
@@ -668,6 +671,46 @@ inline void updateHubNodeBmsName(uint8_t nodeId, const char* bmsName) {
 }
 
 inline void saveHubNodeBindingsNvs();
+inline void clearHubSlotConflictsForNode(uint8_t nodeId);
+
+inline uint16_t getHubReservedSlotsMask() {
+  uint16_t mask = (1u << 0); // Slot #1 is ALWAYS reserved for the Hub's local battery
+  if (hubNodes != nullptr) {
+    for (uint8_t i = 1; i < MESH_MAX_NODES; i++) {
+      if (hubNodes[i].hasBoundMac || isHubNodeKnown(i) || isHubNodeOnline(i)) {
+        mask |= (uint16_t)(1u << i);
+      }
+    }
+  }
+  return mask;
+}
+
+inline const char* getHubSlotReserveReason(uint8_t idx0to9) {
+  if (idx0to9 >= MESH_MAX_NODES) return "free";
+  if (idx0to9 == 0) return "hub";
+  if (hubNodes == nullptr) return "free";
+  const HubNodeState& st = hubNodes[idx0to9];
+  bool onl = isHubNodeOnline(idx0to9);
+  if (st.hasBoundMac) {
+    return onl ? "bound_online" : "bound_offline";
+  }
+  if (onl) return "online_unbound";
+  if (isHubNodeKnown(idx0to9)) return "known_unbound";
+  return "free";
+}
+
+inline void fillHubHeartbeatPayload(MeshHeartbeatPayload& hb, unsigned long nowMs) {
+  memset(&hb, 0, sizeof(hb));
+  hb.wifiChannel = hubChannel;
+  hb.hubTimestamp = (uint32_t)(nowMs / 1000UL);
+  if (wifiConnected) {
+    hb.hubIp[0] = localIP[0];
+    hb.hubIp[1] = localIP[1];
+    hb.hubIp[2] = localIP[2];
+    hb.hubIp[3] = localIP[3];
+  }
+  hb.reservedSlotsMask = getHubReservedSlotsMask();
+}
 
 inline bool forgetHubNode(uint8_t nodeId) {
   if (nodeId < 2 || nodeId > MESH_MAX_NODES) return false;
@@ -697,6 +740,7 @@ inline bool forgetHubNode(uint8_t nodeId) {
     hubNodes[idx].staIp = 0;
   }
   saveHubNodeBindingsNvs();
+  clearHubSlotConflictsForNode(nodeId);
   Serial.printf("[Hub] Node #%u forgotten (mask=0x%03X)\n", (unsigned)nodeId, (unsigned)hubKnownMask);
   return true;
 }
@@ -805,6 +849,7 @@ inline bool unbindHubNodeMac(uint8_t nodeId) {
   st.hasMac = false;
   memset(st.mac, 0, 6);
   saveHubNodeBindingsNvs();
+  clearHubSlotConflictsForNode(nodeId);
   Serial.printf("[Hub] Node #%u unbound\n", (unsigned)nodeId);
   return true;
 }
@@ -1030,7 +1075,7 @@ inline bool forgetHubDevice(const uint8_t mac[6], int& outErrCode) {
 }
 
 inline bool isForeignBoundDeviceInfo(const MeshDeviceInfoPayload& di, size_t payloadLen) {
-  if (payloadLen < sizeof(MeshDeviceInfoPayload)) return false;
+  if (payloadLen < offsetof(MeshDeviceInfoPayload, usedSlotsMask)) return false;
   if (di.hubBound == 0 || !isMacNonZero(di.boundHubMac)) return false;
   uint8_t selfMac[6];
   _getLocalStaMac(selfMac);
@@ -1064,9 +1109,90 @@ struct HubIdConflict {
 };
 inline HubIdConflict hubIdConflicts[HUB_ID_CONFLICT_MAX];
 
+// Hub slot conflict tracking (ID=1 reserved + IDs 2..10 collisions / unbound claims / offline-picked overlaps)
+#define HUB_SLOT_CONFLICT_MAX 12
+struct HubSlotConflict {
+  bool          used;
+  uint8_t       nodeId;      // 1..10
+  uint8_t       mac[6];
+  uint32_t      staIp;
+  char          nodeName[24];
+  uint8_t       reason;      // 1=id1_reserved, 2=bound_mac_mismatch, 3=unverified_slot_collision, 4=reserved_unbound_claimed
+  unsigned long lastSeenMs;
+  uint32_t      count;
+};
+inline HubSlotConflict hubSlotConflicts[HUB_SLOT_CONFLICT_MAX];
+
+inline void clearHubSlotConflictsForNode(uint8_t nodeId) {
+  for (int i = 0; i < HUB_SLOT_CONFLICT_MAX; i++) {
+    if (hubSlotConflicts[i].used && hubSlotConflicts[i].nodeId == nodeId) {
+      hubSlotConflicts[i].used = false;
+    }
+  }
+}
+
+inline void enrichHubSlotConflictInfo(const uint8_t mac[6], uint32_t staIp, const char* name) {
+  if (!mac) return;
+  for (int i = 0; i < HUB_SLOT_CONFLICT_MAX; i++) {
+    HubSlotConflict& c = hubSlotConflicts[i];
+    if (c.used && memcmp(c.mac, mac, 6) == 0) {
+      if (staIp != 0) c.staIp = staIp;
+      if (name && name[0] != '\0') {
+        strncpy(c.nodeName, name, sizeof(c.nodeName) - 1);
+        c.nodeName[sizeof(c.nodeName) - 1] = '\0';
+      }
+    }
+  }
+}
+
+inline void recordHubSlotConflict(uint8_t nodeId, const uint8_t* mac, uint32_t staIp, const char* name, uint8_t reason) {
+  if (!mac || nodeId < 1 || nodeId > MESH_MAX_NODES) return;
+  unsigned long now = millis();
+  int emptyIdx = -1;
+  int oldestIdx = 0;
+  unsigned long oldestMs = 0xFFFFFFFFUL;
+  for (int i = 0; i < HUB_SLOT_CONFLICT_MAX; i++) {
+    HubSlotConflict& c = hubSlotConflicts[i];
+    if (c.used) {
+      if (c.nodeId == nodeId && memcmp(c.mac, mac, 6) == 0) {
+        c.lastSeenMs = now;
+        c.count++;
+        c.reason = reason;
+        if (staIp != 0) c.staIp = staIp;
+        if (name && name[0] != '\0') {
+          strncpy(c.nodeName, name, sizeof(c.nodeName) - 1);
+          c.nodeName[sizeof(c.nodeName) - 1] = '\0';
+        }
+        return;
+      }
+      if (c.lastSeenMs < oldestMs) {
+        oldestMs = c.lastSeenMs;
+        oldestIdx = i;
+      }
+    } else if (emptyIdx < 0) {
+      emptyIdx = i;
+    }
+  }
+  int target = (emptyIdx >= 0) ? emptyIdx : oldestIdx;
+  HubSlotConflict& dst = hubSlotConflicts[target];
+  memset(&dst, 0, sizeof(dst));
+  dst.used = true;
+  dst.nodeId = nodeId;
+  memcpy(dst.mac, mac, 6);
+  dst.staIp = staIp;
+  if (name && name[0] != '\0') {
+    strncpy(dst.nodeName, name, sizeof(dst.nodeName) - 1);
+    dst.nodeName[sizeof(dst.nodeName) - 1] = '\0';
+  }
+  dst.reason = reason;
+  dst.lastSeenMs = now;
+  dst.count = 1;
+}
+
 inline void recordHubId1Conflict(const uint8_t* mac) {
   unsigned long now = millis();
   if (!mac) return;
+  recordHubSlotConflict(1, mac, 0, nullptr, 1);
   int emptyIdx = -1;
   int oldestIdx = 0;
   unsigned long oldestMs = 0xFFFFFFFFUL;
@@ -1092,6 +1218,54 @@ inline void recordHubId1Conflict(const uint8_t* mac) {
   memcpy(dst.mac, mac, 6);
   dst.lastSeenMs = now;
   dst.count = 1;
+}
+
+inline void checkHubDeviceInfoSlotConflicts(const MeshDeviceInfoPayload& di, size_t payloadLen, uint8_t hdrNodeId, const uint8_t* srcMac) {
+  if (!hubNodes) return;
+  uint8_t devMac[6];
+  if (isMacNonZero(di.mac)) memcpy(devMac, di.mac, 6);
+  else if (srcMac != nullptr) memcpy(devMac, srcMac, 6);
+  else return;
+  uint8_t selfMac[6];
+  _getLocalStaMac(selfMac);
+  if (memcmp(devMac, selfMac, 6) == 0) return;
+
+  uint32_t ipVal = (uint32_t)IPAddress(di.staIp[0], di.staIp[1], di.staIp[2], di.staIp[3]);
+  char safeName[24];
+  memset(safeName, 0, sizeof(safeName));
+  strncpy(safeName, di.name, sizeof(safeName) - 1);
+  enrichHubSlotConflictInfo(devMac, ipVal, safeName);
+
+  if (di.role != ROLE_BMS_NODE) return;
+
+  bool hasExtMask = (payloadLen >= sizeof(MeshDeviceInfoPayload));
+  uint16_t usedMask = hasExtMask ? di.usedSlotsMask : 0;
+  uint16_t unvMask  = hasExtMask ? di.unverifiedSlotsMask : 0;
+  if (!hasExtMask && hdrNodeId >= 1 && hdrNodeId <= MESH_MAX_NODES) {
+    usedMask |= (uint16_t)(1u << (hdrNodeId - 1));
+  }
+  uint16_t reservedMask = getHubReservedSlotsMask();
+
+  for (uint8_t s = 1; s <= MESH_MAX_NODES; s++) {
+    uint16_t bit = (uint16_t)(1u << (s - 1));
+    if ((usedMask & bit) == 0) continue;
+    if (s == 1) {
+      recordHubId1Conflict(devMac);
+      recordHubSlotConflict(1, devMac, ipVal, safeName, 1);
+      continue;
+    }
+    const HubNodeState& st = hubNodes[s - 1];
+    if (st.hasBoundMac) {
+      if (memcmp(st.boundMac, devMac, 6) != 0) {
+        recordHubSlotConflict(s, devMac, ipVal, safeName, 2);
+      }
+      // If bound to THIS device, it is legitimately occupying this slot
+    } else if (isHubNodeKnown(s - 1)) {
+      recordHubSlotConflict(s, devMac, ipVal, safeName, 4);
+    } else if ((unvMask & bit) != 0 && (reservedMask & bit) != 0) {
+      recordHubSlotConflict(s, devMac, ipVal, safeName, 3);
+    }
+  }
 }
 
 inline uint8_t getActiveHubId1Conflicts(char* firstMacOut = nullptr, size_t firstMacLen = 0) {
@@ -1311,6 +1485,7 @@ inline void loadMeshConfig() {
   if (hubChannel < 1 || hubChannel > 13) hubChannel = MESH_DEFAULT_CH;
 #if defined(FW_ROLE_NODE)
   hubBound = (p.getUChar("hub_bound", 0) != 0);
+  nodeOfflineSelectedMask = p.getUShort("off_mask", 0) & 0x03FEu;
   memset(boundHubMac, 0, 6);
   if (hubBound && p.getBytesLength("hub_mac") == 6) {
     p.getBytes("hub_mac", boundHubMac, 6);
@@ -1372,6 +1547,100 @@ inline void clearNodeHubBinding() {
   p.putUChar("hub_bound", 0);
   p.end();
   Serial.println("[Node] Hub MAC binding CLEARED (now open to bind)");
+}
+
+inline void saveNodeOfflineMask() {
+  Preferences p;
+  p.begin("mesh_cfg", false);
+  p.putUShort("off_mask", nodeOfflineSelectedMask & 0x03FEu);
+  p.end();
+}
+
+inline bool isHubReservedMaskFresh() {
+  return hubReservedMaskValid && lastHubReservedMaskMs > 0 &&
+         (millis() - lastHubReservedMaskMs) <= NODE_HUB_LOST_MS;
+}
+
+inline uint16_t getNodeLocalUsedSlotsMask(int excludeBmsSlot) {
+  uint16_t mask = 0;
+  for (int i = 0; i < MAX_LOCAL_BMS; i++) {
+    if (i == excludeBmsSlot) continue;
+    uint8_t vid = bmsSlots[i].virtualNodeId;
+    if (vid >= 2 && vid <= MESH_MAX_NODES) {
+      mask |= (uint16_t)(1u << (vid - 1));
+    }
+  }
+  return mask;
+}
+
+inline uint16_t getNodeAllUsedSlotsMask() {
+  uint16_t mask = getNodeLocalUsedSlotsMask(-1);
+  if (nodeId >= 1 && nodeId <= MESH_MAX_NODES) {
+    mask |= (uint16_t)(1u << (nodeId - 1));
+  }
+  return mask;
+}
+
+inline bool isNodeSlotReservedByOther(uint8_t nid, int excludeBmsSlot) {
+  if (nid == 1) return true;
+  if (nid < 2 || nid > MESH_MAX_NODES) return false;
+  uint16_t bit = (uint16_t)(1u << (nid - 1));
+  if ((getNodeLocalUsedSlotsMask(excludeBmsSlot) & bit) != 0) return true;
+  if (!isHubReservedMaskFresh()) return false;
+  if ((hubReservedSlotsMask & bit) == 0) return false;
+  // Already assigned to this exact BMS slot and not picked offline? Keep allowed.
+  if (excludeBmsSlot >= 0 && excludeBmsSlot < MAX_LOCAL_BMS &&
+      bmsSlots[excludeBmsSlot].virtualNodeId == nid &&
+      (nodeOfflineSelectedMask & bit) == 0) {
+    return false;
+  }
+  // When checking primary nodeId (excludeBmsSlot == -1): allow keeping current verified ID or own BMS slot ID
+  if (excludeBmsSlot < 0 &&
+      (nodeId == nid || (getNodeLocalUsedSlotsMask(-1) & bit) != 0) &&
+      (nodeOfflineSelectedMask & bit) == 0) {
+    return false;
+  }
+  return true;
+}
+
+inline uint16_t getNodeConflictingSlotsMask() {
+  if (!isHubReservedMaskFresh()) return 0;
+  uint16_t used = getNodeAllUsedSlotsMask();
+  uint16_t overlap = used & hubReservedSlotsMask;
+  // Slot #1 is always a conflict if primary nodeId == 1
+  uint16_t conflicts = (overlap & 0x0001u);
+  // Any slot picked while Hub was offline that now appears reserved on Hub is a conflict
+  conflicts |= (overlap & nodeOfflineSelectedMask);
+  return conflicts;
+}
+
+inline void markNodeOfflineSlotSelected(uint8_t nid) {
+  if (nid < 2 || nid > MESH_MAX_NODES) return;
+  uint16_t bit = (uint16_t)(1u << (nid - 1));
+  if ((nodeOfflineSelectedMask & bit) == 0) {
+    nodeOfflineSelectedMask |= bit;
+    saveNodeOfflineMask();
+  }
+}
+
+inline void clearNodeOfflineSlotSelected(uint8_t nid) {
+  if (nid < 2 || nid > MESH_MAX_NODES) return;
+  uint16_t bit = (uint16_t)(1u << (nid - 1));
+  if ((nodeOfflineSelectedMask & bit) != 0) {
+    nodeOfflineSelectedMask &= (uint16_t)(~bit);
+    saveNodeOfflineMask();
+  }
+}
+
+inline void clearNodeOfflineSlotsVerifiedFree() {
+  if (!isHubReservedMaskFresh() || nodeOfflineSelectedMask == 0) return;
+  uint16_t nextMask = nodeOfflineSelectedMask & hubReservedSlotsMask;
+  // Also drop bits no longer configured on this Node
+  nextMask &= getNodeAllUsedSlotsMask();
+  if (nextMask != nodeOfflineSelectedMask) {
+    nodeOfflineSelectedMask = nextMask;
+    saveNodeOfflineMask();
+  }
 }
 #endif
 
@@ -1609,7 +1878,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     memset(&hb, 0, sizeof(hb));
     memcpy(&hb, payload, min(payloadLen, sizeof(hb)));
     lastHubHeartbeat = millis();
-    if (payloadLen >= sizeof(MeshHeartbeatPayload)) {
+    if (payloadLen >= offsetof(MeshHeartbeatPayload, reservedSlotsMask)) {
       uint32_t hip = (uint32_t)IPAddress(hb.hubIp[0], hb.hubIp[1], hb.hubIp[2], hb.hubIp[3]);
       if (hip != 0) knownHubIp = hip;
     }
@@ -1697,9 +1966,19 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     memcpy(&hb, payload, min(payloadLen, sizeof(hb)));
     lastHubHeartbeat = millis();
     diagNodeLastHubAckMs = lastHubHeartbeat;
-    if (payloadLen >= sizeof(MeshHeartbeatPayload)) {
+    if (payloadLen >= offsetof(MeshHeartbeatPayload, reservedSlotsMask)) {
       uint32_t hip = (uint32_t)IPAddress(hb.hubIp[0], hb.hubIp[1], hb.hubIp[2], hb.hubIp[3]);
       if (hip != 0) knownHubIp = hip;
+    }
+    if (payloadLen >= sizeof(MeshHeartbeatPayload)) {
+      bool wasFresh = isHubReservedMaskFresh();
+      hubReservedSlotsMask = hb.reservedSlotsMask;
+      hubReservedMaskValid = true;
+      lastHubReservedMaskMs = millis();
+      if (!wasFresh) {
+        nodeForceDeviceInfoNow = true;
+      }
+      clearNodeOfflineSlotsVerifiedFree();
     }
     if (!wifiConnected && hb.wifiChannel >= 1 && hb.wifiChannel <= 13 && hb.wifiChannel != hubChannel) {
       hubChannel = hb.wifiChannel;
@@ -1814,6 +2093,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       return;
     }
     upsertHubDeviceFromInfo(di, srcMac);
+    checkHubDeviceInfoSlotConflicts(di, payloadLen, hdr.nodeId, srcMac);
     return;
   }
 
@@ -1829,7 +2109,8 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   }
   if (hdr.nodeId < 2 || hdr.nodeId > MESH_MAX_NODES) return;
   if (!isHubNodeMacAllowed(hdr.nodeId, srcMac)) {
-    // Neighboring system's node shares the same nodeId: drop telemetry, staIp, OTA_STATUS, and ACK
+    // Neighboring or conflicting node shares the same nodeId: record conflict & drop telemetry
+    recordHubSlotConflict(hdr.nodeId, srcMac, 0, nullptr, 2);
     return;
   }
   uint8_t idx = hdr.nodeId - 1;
@@ -1840,6 +2121,9 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     memcpy(&p, payload, min(payloadLen, sizeof(p)));
     HubNodeState& st = hubNodes[idx];
     if (!st.hasBoundMac) {
+      if (isHubNodeKnown(idx)) {
+        recordHubSlotConflict(hdr.nodeId, srcMac, 0, p.nodeName, 4);
+      }
       // Do not populate telemetry, MAC, or mark known for unbound slots.
       return;
     }
@@ -3011,7 +3295,14 @@ inline void sendDeviceInfoIfDue(unsigned long now) {
   static uint32_t lastSentIp = 0;
   uint32_t curIp = wifiConnected ? (uint32_t)localIP : 0;
   bool ipChanged = (curIp != lastSentIp);
-  if (sentOnce && !ipChanged && (now - lastSentMs) < DEVICE_INFO_INTERVAL_MS) return;
+  bool forceNow = false;
+#if defined(FW_ROLE_NODE)
+  if (nodeForceDeviceInfoNow) {
+    forceNow = true;
+    nodeForceDeviceInfoNow = false;
+  }
+#endif
+  if (sentOnce && !ipChanged && !forceNow && (now - lastSentMs) < DEVICE_INFO_INTERVAL_MS) return;
 
   sentOnce = true;
   lastSentMs = now;
@@ -3050,6 +3341,8 @@ inline void sendDeviceInfoIfDue(unsigned long now) {
     di.hubBound = 1;
     memcpy(di.boundHubMac, boundHubMac, 6);
   }
+  di.usedSlotsMask = getNodeAllUsedSlotsMask();
+  di.unverifiedSlotsMask = nodeOfflineSelectedMask & di.usedSlotsMask;
 #endif
 
   // Use nodeId=0 ("no battery") or Node ID 2..10; Hub always keys MSG_DEVICE_INFO by MAC
@@ -3120,12 +3413,7 @@ inline void handleMesh() {
   if (now - lastHb >= HUB_HEARTBEAT_INTERVAL) {
     lastHb = now;
     MeshHeartbeatPayload hb;
-    memset(&hb, 0, sizeof(hb));
-    hb.wifiChannel = hubChannel;
-    hb.hubTimestamp = (uint32_t)(now / 1000UL);
-    if (wifiConnected) {
-      hb.hubIp[0] = localIP[0]; hb.hubIp[1] = localIP[1]; hb.hubIp[2] = localIP[2]; hb.hubIp[3] = localIP[3];
-    }
+    fillHubHeartbeatPayload(hb, now);
     sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
   }
 

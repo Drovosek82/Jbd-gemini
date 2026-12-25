@@ -1431,6 +1431,8 @@ class MqttCloudService {
     esp32WifiService.selectedNodeId = 1;
     esp32WifiService.nodesList = [];
     esp32WifiService.idConflicts = [];
+    esp32WifiService.slotConflicts = [];
+    esp32WifiService.reservedMask = 0;
     esp32WifiService.devicesRegistry = {
       total: 0,
       online: 0,
@@ -1794,6 +1796,25 @@ class MqttCloudService {
       } else {
         esp32WifiService.idConflicts = [];
       }
+      if (Array.isArray(d.slotConflicts)) {
+        esp32WifiService.slotConflicts = d.slotConflicts
+          .filter((x: any) => x && typeof x.mac === 'string' && x.mac.trim())
+          .map((x: any) => ({
+            nodeId: Number(x.nodeId || 0),
+            mac: String(x.mac).trim().toUpperCase(),
+            ip: typeof x.ip === 'string' ? x.ip.trim() : undefined,
+            name: typeof x.name === 'string' ? x.name.trim() : undefined,
+            reason: typeof x.reason === 'number' ? x.reason : undefined,
+            lastSeenSec: typeof x.lastSeenSec === 'number' ? x.lastSeenSec : undefined,
+            count: typeof x.count === 'number' ? x.count : undefined,
+            message: typeof x.message === 'string' ? x.message : undefined,
+          }));
+      } else {
+        esp32WifiService.slotConflicts = [];
+      }
+      if (typeof d.reservedMask === 'number') {
+        esp32WifiService.reservedMask = Number(d.reservedMask) || 0;
+      }
       this.applyNodesFromState(d, hubIsOnline);
       this.applyDevicesRegistryFromState(d, hubIsOnline);
       esp32WifiService.notifyExternal();
@@ -1900,12 +1921,15 @@ class MqttCloudService {
     const mapped: MeshNodeInfo[] = d.nodes.slice(0, 10).map((n: any, idx: number) => {
       const id = Number(n.id || idx + 1);
       const isLocal = Boolean(n.local) || id === 1;
-      const isExplicitlyUnboundRemote = !isLocal && typeof n.bound === 'boolean' && !n.bound;
-      const rawOnline = isExplicitlyUnboundRemote ? false : (id === 1 && n.local ? true : Boolean(n.online));
-      const lastSeenSec = isExplicitlyUnboundRemote ? 999999 : Number(n.lastSeenSec ?? 999999);
+      const isReserved = isLocal || Boolean(n.reserved);
+      const reserveReason = typeof n.reserveReason === 'string' ? n.reserveReason : undefined;
+      const isExplicitlyUnboundEmptyRemote =
+        !isLocal && typeof n.bound === 'boolean' && !n.bound && !isReserved;
+      const rawOnline = isExplicitlyUnboundEmptyRemote ? false : (id === 1 && n.local ? true : Boolean(n.online));
+      const lastSeenSec = isExplicitlyUnboundEmptyRemote ? 999999 : Number(n.lastSeenSec ?? 999999);
       const rawName = String(n.name || `Battery-${idx + 1}`);
-      const bmsName = isExplicitlyUnboundRemote ? '' : (typeof n.bmsName === 'string' ? n.bmsName.trim() : '');
-      const known = isExplicitlyUnboundRemote
+      const bmsName = isExplicitlyUnboundEmptyRemote ? '' : (typeof n.bmsName === 'string' ? n.bmsName.trim() : '');
+      const known = isExplicitlyUnboundEmptyRemote
         ? false
         : typeof n.known === 'boolean'
         ? n.known
@@ -1915,8 +1939,10 @@ class MqttCloudService {
         name: rawName,
         bmsName,
         known,
+        reserved: isReserved,
+        reserveReason,
         online: hubIsOnline ? rawOnline : false,
-        bmsConnected: isExplicitlyUnboundRemote ? false : Boolean(n.bmsConnected),
+        bmsConnected: isExplicitlyUnboundEmptyRemote ? false : Boolean(n.bmsConnected),
         lastSeenSec,
         voltage: Number(n.voltage || 0),
         current: Number(n.current || 0),
@@ -1937,7 +1963,7 @@ class MqttCloudService {
         chem: typeof n.chem === 'string' ? n.chem.trim() : undefined,
         covpMv: typeof n.covpMv === 'number' ? Number(n.covpMv) : undefined,
         cuvpMv: typeof n.cuvpMv === 'number' ? Number(n.cuvpMv) : undefined,
-        mac: isExplicitlyUnboundRemote
+        mac: isExplicitlyUnboundEmptyRemote
           ? ''
           : (typeof n.boundMac === 'string' && n.boundMac.trim())
           ? n.boundMac.trim().toUpperCase()
@@ -2696,6 +2722,25 @@ class MqttCloudService {
             }));
         } else {
           esp32WifiService.idConflicts = [];
+        }
+        if (Array.isArray(d.slotConflicts)) {
+          esp32WifiService.slotConflicts = d.slotConflicts
+            .filter((c: any) => c && typeof c.mac === 'string' && c.mac.trim())
+            .map((c: any) => ({
+              nodeId: Number(c.nodeId || 0),
+              mac: String(c.mac).trim().toUpperCase(),
+              ip: typeof c.ip === 'string' ? c.ip.trim() : undefined,
+              name: typeof c.name === 'string' ? c.name.trim() : undefined,
+              reason: typeof c.reason === 'number' ? c.reason : undefined,
+              lastSeenSec: typeof c.lastSeenSec === 'number' ? c.lastSeenSec : undefined,
+              count: typeof c.count === 'number' ? c.count : undefined,
+              message: typeof c.message === 'string' ? c.message : undefined,
+            }));
+        } else {
+          esp32WifiService.slotConflicts = [];
+        }
+        if (typeof d.reservedMask === 'number') {
+          esp32WifiService.reservedMask = Number(d.reservedMask) || 0;
         }
 
         this.applyNodesFromState(d, hubIsOnline);

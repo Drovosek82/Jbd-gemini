@@ -388,12 +388,12 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   const verdict = (() => {
     const tempWarnThreshold = bleManager.thresholds?.tempHigh ?? 45;
 
-    if (warnings.idConflicts.length > 0) {
+    if (warnings.idConflicts.length > 0 || warnings.slotConflicts.length > 0) {
       return {
         level: 'red' as const,
         text: uk
-          ? 'Потрібна дія: конфлікт номерів батарей у мережі'
-          : 'Action needed: duplicate battery IDs detected',
+          ? 'Потрібна дія: перейдіть на вузол та змініть номер батареї'
+          : 'Action needed: open the node page and change battery ID',
       };
     }
     if (warnings.activeProtections.length > 0) {
@@ -507,6 +507,13 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   if (warnings.idConflicts.length > 0) {
     const macs = warnings.idConflicts.map((c) => c.mac).join(', ');
     warningParts.push(`${t.warnings.idConflict} (MAC ${macs})`);
+  }
+  if (warnings.reservedUnboundIds.length > 0) {
+    warningParts.push(
+      uk
+        ? `Зарезервовано без прив’язаної батареї: ${warnings.reservedUnboundIds.map((id) => `#${id}`).join(', ')} (невідомо, чи не прив’язано, чи зникла)`
+        : `Reserved without bound battery: ${warnings.reservedUnboundIds.map((id) => `#${id}`).join(', ')} (unknown if unbound or missing)`
+    );
   }
   if (warnings.noBmsCount > 0) {
     warningParts.push(
@@ -1035,8 +1042,71 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
           {/* Live Hub / Node OTA Status Banner */}
           <HubOtaStatusBanner />
 
+          {/* Slot Conflict Banner (instructs user to open Node web page and change battery ID) */}
+          {warnings.slotConflicts.length > 0 && (
+            <div
+              role="alert"
+              className="rounded-2xl p-3.5 sm:p-4 border border-rose-500/55 bg-rose-500/12 flex items-start gap-3"
+            >
+              <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-rose-500" aria-hidden="true" />
+              <div className="text-xs sm:text-sm min-w-0 flex-1 space-y-2">
+                <div>
+                  <div className="font-bold text-rose-600 dark:text-rose-300">
+                    {uk
+                      ? 'Потрібно змінити номер батареї на вузлі'
+                      : 'Change battery number on the node'}
+                  </div>
+                  <div className="mt-0.5 leading-snug" style={{ color: 'var(--text-primary)' }}>
+                    {uk
+                      ? 'Після появи хаба виявлено конфлікт або номер, обраний без хаба. Перейдіть на веб-сторінку вузла та змініть номер батареї на вільний.'
+                      : 'After the Hub appeared, a slot conflict or number picked offline was detected. Open the Node web page and change the battery number to a free one.'}
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  {warnings.slotConflicts.map((sc, idx) => {
+                    const nodeUrl = getNodeWebUrl(sc.ip);
+                    const reasonLabel =
+                      sc.reason === 1
+                        ? (uk ? 'ID #1 зарезервовано хабом' : 'ID #1 reserved by Hub')
+                        : sc.reason === 4
+                        ? (uk ? 'Слот зарезервовано без прив’язаної батареї' : 'Slot reserved without bound battery')
+                        : sc.reason === 3
+                        ? (uk ? 'Номер було обрано без хаба' : 'Number was picked while Hub was offline')
+                        : (uk ? 'Конфлікт із прив’язаним вузлом' : 'Conflicts with a bound node');
+                    return (
+                      <div
+                        key={`${sc.nodeId}-${sc.mac}-${idx}`}
+                        className="rounded-xl border border-rose-500/30 bg-rose-500/5 px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold">
+                            #{sc.nodeId}{sc.name ? ` · ${sc.name}` : ''}
+                          </span>
+                          <span className="mx-1.5 opacity-60">·</span>
+                          <span className="font-mono opacity-85">{sc.mac}</span>
+                          <div className="text-[11px] opacity-85 mt-0.5">{reasonLabel}</div>
+                        </div>
+                        {nodeUrl && !isRemoteMqtt && (
+                          <a
+                            href={nodeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                          >
+                            <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                            <span>{uk ? 'Відкрити вузол' : 'Open Node'}</span>
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* 4. DETAILED WARNING BANNER */}
-          {warnings.hasAny && (
+          {warnings.hasAny && warningParts.length > 0 && (
             <div
               role="alert"
               className="rounded-2xl p-3.5 sm:p-4 border flex items-start gap-3"
@@ -1167,6 +1237,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                     const nodeMac = (node.boundMac || node.mac || '').trim().toUpperCase();
                     const shortMac = formatShortMac(nodeMac);
                     const isBound = Boolean(node.bound);
+                    const isReservedUnbound = isRemoteNode && Boolean(node.reserved) && !isBound;
                     const canBind = isRemoteNode && !isBound && Boolean(nodeMac);
                     const canUnbind = isRemoteNode && (isBound || node.online);
                     const canForget = !node.online && isRemoteNode;
@@ -1183,7 +1254,11 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                           tempWarningThreshold={tempWarnThreshold}
                           variant={cnt === 1 ? 'large' : 'compact'}
                           subtitleOverride={
-                            !node.online
+                            isReservedUnbound
+                              ? `${uk ? 'Невідомо: не прив’язано або зникла' : 'Unknown: unbound or missing'}${
+                                  node.lastSeenSec < 999999 ? ` · ${formatLastSeen(node.lastSeenSec, uk)}` : ''
+                                }`
+                              : !node.online
                               ? `${uk ? 'Офлайн, остання відома:' : 'Offline, last seen:'} ${formatLastSeen(node.lastSeenSec, uk)}`
                               : undefined
                           }
@@ -1203,11 +1278,15 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                               className={`px-1.5 py-0.5 rounded border font-semibold leading-tight ${
                                 isBound
                                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                  : isReservedUnbound
+                                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
                                   : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                               }`}
                             >
                               {isBound
                                 ? (uk ? 'Прив’язаний' : 'Bound')
+                                : isReservedUnbound
+                                ? (uk ? 'Зарезервовано · без прив’язки' : 'Reserved · unbound')
                                 : (uk ? 'Не прив’язаний' : 'Unbound')}
                             </span>
                           </div>

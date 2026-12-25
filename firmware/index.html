@@ -215,8 +215,20 @@ nav::-webkit-scrollbar{display:none}
 @media(min-width:768px){.tab{flex:1;padding:13px 8px}}
 .ebanner{display:none;background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.55);border-radius:14px;padding:11px 13px;gap:10px;align-items:flex-start;margin-bottom:14px}
 .ebanner.show{display:flex}
+.ebanner.warn{background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.55)}
+.ebanner.warn .ebanner-t{color:var(--warn)}
 .ebanner-t{font-size:12px;font-weight:700;color:var(--err)}
 .ebanner-d{font-size:11px;color:var(--txt);margin-top:2px;line-height:1.4}
+.slot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px;margin-bottom:8px}
+.slot-opt{background:var(--sur2);border:1px solid var(--brd);color:var(--txt);border-radius:9px;padding:6px 4px;font-size:11px;font-weight:700;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;line-height:1.15;min-height:42px}
+.slot-opt small{font-size:8.5px;font-weight:600;color:var(--mut)}
+.slot-opt.on{border-color:var(--ac);background:rgba(34,211,238,.16);color:var(--ac)}
+.slot-opt.on small{color:var(--ac)}
+.slot-opt.taken{opacity:.48;cursor:not-allowed;border-style:dashed}
+.slot-opt.own{opacity:.6;cursor:not-allowed;border-color:rgba(34,211,238,.35)}
+.slot-opt.conflict{border-color:var(--err);background:rgba(248,113,113,.16);color:var(--err);opacity:1}
+.slot-opt.conflict small{color:var(--err)}
+.slot-opt:disabled{pointer-events:none}
 /*ROLE:hub,node*/
 .src-sw{display:none;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 .src-sw.show{display:flex}
@@ -576,6 +588,21 @@ function gNav(id, el) {
     </div>
     <button type="button" class="ber" style="padding:5px 10px" onclick="gNav('espnow',document.getElementById('tab-espnow'))">ESP-NOW</button>
   </div>
+  <div class="ebanner warn" id="hubMissingBannerHome" role="alert">
+    <span style="font-size:18px;line-height:1">📡</span>
+    <div style="flex:1">
+      <div class="ebanner-t">{{Немає зв’язку з хабом||No connection to Hub}}</div>
+      <div class="ebanner-d">{{Неможливо перевірити, які номери батарей уже зарезервовані. Можна обрати номер вручну, але після появи хаба перевірте конфлікти.||Cannot verify which battery numbers are already reserved. You can pick a number manually, but check for conflicts once the Hub appears.}}</div>
+    </div>
+  </div>
+  <div class="ebanner" id="slotConflictBannerHome" role="alert">
+    <span style="font-size:18px;line-height:1">⚠️</span>
+    <div style="flex:1">
+      <div class="ebanner-t">{{Конфлікт номерів батарей на хабі||Battery number conflict on Hub}}</div>
+      <div class="ebanner-d" id="slotConflictHomeSub"></div>
+    </div>
+    <button type="button" class="ber" style="padding:5px 10px" onclick="gNav('bms',document.getElementById('tab-bms'))">BMS</button>
+  </div>
   <div class="ebanner brownout" id="brownoutBannerHome" role="alert">
     <span style="font-size:18px;line-height:1">⚡</span>
     <div style="flex:1">
@@ -788,9 +815,24 @@ function gNav(id, el) {
     <div class="src-sw show" id="nodeSlotBarBle" role="tablist" aria-label="{{Слот BMS||BMS slot}}" style="margin-bottom:10px"></div>
 
     <div class="field" style="margin-bottom:10px">
-      <label>{{ESP-NOW Node ID та власна назва для слота (0 — вимк, 2–10 — активно; 1 зарезервовано)||ESP-NOW Node ID and custom name for slot (0 = off, 2–10 = active; 1 reserved)}}</label>
+      <label>{{Номер батареї для слота на хабі (0 — вимк, 2–10 — активно; #1 зайнятий хабом)||Battery number for slot on Hub (0 = off, 2–10 = active; #1 reserved by Hub)}}</label>
+      <div class="ebanner warn" id="hubMissingWarnBle" style="margin-bottom:8px;padding:8px 10px">
+        <span style="font-size:15px;line-height:1">📡</span>
+        <div style="flex:1">
+          <div class="ebanner-t">{{Хаб не на зв’язку||Hub not reachable}}</div>
+          <div class="ebanner-d">{{Неможливо перевірити зайняті номери батарей. Після появи хаба перевірте конфлікти.||Cannot verify reserved battery numbers. Check for conflicts once the Hub appears.}}</div>
+        </div>
+      </div>
+      <div class="ebanner" id="slotConflictWarnBle" style="margin-bottom:8px;padding:8px 10px">
+        <span style="font-size:15px;line-height:1">⚠️</span>
+        <div style="flex:1">
+          <div class="ebanner-t">{{Номер зайнятий на хабі||Number is reserved on Hub}}</div>
+          <div class="ebanner-d" id="slotConflictBleSub"></div>
+        </div>
+      </div>
+      <div class="slot-grid" id="bSlotIdGrid"></div>
+      <input id="bSlotNodeId" type="hidden" value="0">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <input id="bSlotNodeId" type="number" min="0" max="10" placeholder="0" style="width:82px">
         <input id="bSlotCustomName" type="text" maxlength="23" placeholder="{{Власна назва (необов'язково)||Custom name (optional)}}" style="flex:1;min-width:140px">
         <button type="button" class="bac2" id="bSlotSaveBtn" onclick="saveNodeSlotMeta()">💾 {{Зберегти||Save}}</button>
         <button type="button" class="ber" id="bSlotResetBtn" onclick="bleResetSlot()">🗑 {{Очистити слот||Clear slot}}</button>
@@ -944,9 +986,24 @@ function gNav(id, el) {
         <input id="tChannel" type="number" min="1" max="13" placeholder="6">
       </div>
       <!--ROLE:node-->
-      <div class="field" id="nodeIdWrap">
-        <label>{{Node ID (2–10; ID 1 зарезервовано для хаба)||Node ID (2–10; ID 1 reserved for Hub)}}</label>
-        <input id="tNodeId" type="number" min="2" max="10" placeholder="2">
+      <div class="field" id="nodeIdWrap" style="grid-column:1/-1">
+        <label>{{Основний Node ID (2–10; ID 1 зарезервовано для хаба)||Primary Node ID (2–10; ID 1 reserved for Hub)}}</label>
+        <div class="ebanner warn" id="hubMissingWarnEsp" style="margin-bottom:8px;padding:8px 10px">
+          <span style="font-size:15px;line-height:1">📡</span>
+          <div style="flex:1">
+            <div class="ebanner-t">{{Хаб не на зв’язку||Hub not reachable}}</div>
+            <div class="ebanner-d">{{Неможливо перевірити зайняті номери. Можна обрати вручну, але перевірте конфлікти після появи хаба.||Cannot verify reserved numbers. Manual selection allowed; verify conflicts when Hub appears.}}</div>
+          </div>
+        </div>
+        <div class="ebanner" id="slotConflictWarnEsp" style="margin-bottom:8px;padding:8px 10px">
+          <span style="font-size:15px;line-height:1">⚠️</span>
+          <div style="flex:1">
+            <div class="ebanner-t">{{Номер зайнятий на хабі||Number is reserved on Hub}}</div>
+            <div class="ebanner-d" id="slotConflictEspSub"></div>
+          </div>
+        </div>
+        <div class="slot-grid" id="tNodeIdGrid"></div>
+        <input id="tNodeId" type="hidden" value="2">
       </div>
       <!--/ROLE:node-->
     </div>
@@ -1935,9 +1992,14 @@ function updateNodeIdWarning(warn) {
 /*/ROLE:node*/
 
 /*ROLE:hub*/
-function updateHubConflicts(conflicts) {
-  const list = Array.isArray(conflicts) ? conflicts : [];
-  const msg = list.map(c => c.message || ('MAC ' + (c.mac || '?'))).join(' · ');
+function updateHubConflicts(conflicts, slotConflicts) {
+  const list = []
+    .concat(Array.isArray(conflicts) ? conflicts : [])
+    .concat(Array.isArray(slotConflicts) ? slotConflicts : []);
+  const msg = list.map(c => {
+    const base = c.message || ((c.nodeId ? '#' + c.nodeId + ' ' : '') + 'MAC ' + (c.mac || '?'));
+    return c.ip ? (base + ' (http://' + c.ip + ')') : base;
+  }).join(' · ');
   const b1 = document.getElementById('idConflictBanner');
   const t1 = document.getElementById('idConflictText');
   const b2 = document.getElementById('idConflictBanner2');
@@ -2254,8 +2316,11 @@ function loadCloudConfig() {
     .then(d => {
       /*ROLE:node*/
       const nid = Number(d.nodeId || 2);
+      primaryNodeIdState = nid;
       const idEl = document.getElementById('tNodeId');
-      if (idEl) idEl.value = nid === 1 ? '' : nid;
+      if (idEl) idEl.value = nid === 1 ? '' : String(nid);
+      if (d.hubReservedMask !== undefined) applyNodeReservationState(d);
+      renderPrimaryNodeIdGrid();
       updateNodeIdWarning(nid === 1);
       /*/ROLE:node*/
       if (document.getElementById('tNodeName')) document.getElementById('tNodeName').value = d.nodeName || '';
@@ -2448,6 +2513,10 @@ function saveCloudConfig() {
   }
   if (rawId < 2 || rawId > 10) {
     toast('{{Введіть Node ID від 2 до 10||Enter Node ID between 2 and 10}}', 'er');
+    return;
+  }
+  if (hubReservedKnown && isPrimaryIdTakenOnHub(rawId)) {
+    toast('{{Node ID #||Node ID #}}' + rawId + ' {{вже зарезервовано на хабі||is already reserved on the Hub}}', 'er');
     return;
   }
   payload.nodeId = rawId;
@@ -3371,6 +3440,177 @@ let nodeSlotsState = [
   { slot: 1, mac: '', name: '', virtualNodeId: 0, connected: false, soc: 0, voltage: 0 },
   { slot: 2, mac: '', name: '', virtualNodeId: 0, connected: false, soc: 0, voltage: 0 }
 ];
+let hubReservedMask = 0;
+let hubReservedKnown = false;
+let localUsedMask = 0;
+let nodeConflictMask = 0;
+let unverifiedSlotsMask = 0;
+let primaryNodeIdState = 2;
+
+function applyNodeReservationState(d) {
+  if (!d) return;
+  if (d.hubReservedMask !== undefined) hubReservedMask = Number(d.hubReservedMask) || 0;
+  if (d.hubReservedKnown !== undefined) hubReservedKnown = !!d.hubReservedKnown;
+  if (d.localUsedMask !== undefined) localUsedMask = Number(d.localUsedMask) || 0;
+  if (d.nodeConflictMask !== undefined) nodeConflictMask = Number(d.nodeConflictMask) || 0;
+  if (d.unverifiedSlotsMask !== undefined) unverifiedSlotsMask = Number(d.unverifiedSlotsMask) || 0;
+  if (d.primaryNodeId !== undefined) primaryNodeIdState = Number(d.primaryNodeId) || primaryNodeIdState;
+  updateNodeHubAndConflictBanners();
+}
+
+function getConflictIdsList() {
+  const ids = [];
+  for (let i = 1; i <= 10; i++) {
+    if (nodeConflictMask & (1 << (i - 1))) ids.push('#' + i);
+  }
+  return ids;
+}
+
+function updateNodeHubAndConflictBanners() {
+  const missing = !hubReservedKnown;
+  ['hubMissingBannerHome', 'hubMissingWarnBle', 'hubMissingWarnEsp'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.className = 'ebanner warn' + (missing ? ' show' : '');
+  });
+  const cIds = getConflictIdsList();
+  const hasConf = hubReservedKnown && cIds.length > 0;
+  const cMsg = hasConf
+    ? ('{{Номери, що конфліктують із хабом||Numbers conflicting with Hub}}: ' + cIds.join(', ') + '. {{Оберіть інший вільний номер.||Choose another free number.}}')
+    : '';
+  const pairs = [
+    ['slotConflictBannerHome', 'slotConflictHomeSub'],
+    ['slotConflictWarnBle', 'slotConflictBleSub'],
+    ['slotConflictWarnEsp', 'slotConflictEspSub']
+  ];
+  pairs.forEach(([bid, sid]) => {
+    const b = document.getElementById(bid);
+    const s = document.getElementById(sid);
+    if (b) b.className = 'ebanner' + (hasConf ? ' show' : '');
+    if (s) s.textContent = cMsg;
+  });
+}
+
+function isSlotIdReservedOnHubForSlot(slotIdx, nid) {
+  if (!hubReservedKnown || nid < 2 || nid > 10) return false;
+  const bit = 1 << (nid - 1);
+  if ((hubReservedMask & bit) === 0) return false;
+  const curSlot = nodeSlotsState[slotIdx];
+  if (curSlot && Number(curSlot.virtualNodeId) === nid && (unverifiedSlotsMask & bit) === 0) {
+    return false;
+  }
+  return true;
+}
+
+function isPrimaryIdTakenOnHub(nid) {
+  if (!hubReservedKnown || nid < 2 || nid > 10) return false;
+  const bit = 1 << (nid - 1);
+  if ((hubReservedMask & bit) === 0) return false;
+  const ownVerified = (Number(primaryNodeIdState) === nid || (localUsedMask & bit) !== 0) && (unverifiedSlotsMask & bit) === 0;
+  return !ownVerified;
+}
+
+function renderNodeSlotIdGrid() {
+  const grid = document.getElementById('bSlotIdGrid');
+  const inp = document.getElementById('bSlotNodeId');
+  if (!grid || !inp) return;
+  const curVal = Number(inp.value || 0);
+  let html = `<button type="button" class="slot-opt${curVal === 0 ? ' on' : ''}" onclick="selectNodeSlotIdOpt(0)"><span>0</span><small>{{вимк||off}}</small></button>`;
+  for (let id = 1; id <= 10; id++) {
+    const bit = 1 << (id - 1);
+    const isSel = (curVal === id);
+    const ownSlot = nodeSlotsState.find(s => Number(s.slot) !== Number(selectedNodeSlot) && Number(s.virtualNodeId) === id);
+    const isHub = (id === 1);
+    const isHubTaken = !isHub && hubReservedKnown && (hubReservedMask & bit) !== 0;
+    const curSlotOwned = nodeSlotsState[selectedNodeSlot] && Number(nodeSlotsState[selectedNodeSlot].virtualNodeId) === id;
+    const isConflict = curSlotOwned && hubReservedKnown && (nodeConflictMask & bit) !== 0;
+    const isTakenByOther = isHubTaken && !(curSlotOwned && (unverifiedSlotsMask & bit) === 0);
+    let cls = 'slot-opt';
+    let sub = hubReservedKnown ? '{{вільно||free}}' : '{{?||?}}';
+    let dis = false;
+    if (isHub) {
+      cls += ' taken';
+      sub = '{{Хаб||Hub}}';
+      dis = true;
+    } else if (ownSlot) {
+      cls += ' own';
+      sub = 'S' + (Number(ownSlot.slot) + 1);
+      dis = true;
+    } else if (isConflict) {
+      cls += ' conflict' + (isSel ? ' on' : '');
+      sub = '{{конфлікт||conflict}}';
+    } else if (isTakenByOther) {
+      cls += ' taken';
+      sub = '{{зайнято||taken}}';
+      dis = true;
+    } else if (isSel) {
+      cls += ' on';
+      sub = curSlotOwned && (unverifiedSlotsMask & bit) ? '{{неперев.||unver.}}' : '{{обрано||selected}}';
+    }
+    html += `<button type="button" class="${cls}"${dis ? ' disabled' : ` onclick="selectNodeSlotIdOpt(${id})"`}><span>#${id}</span><small>${sub}</small></button>`;
+  }
+  grid.innerHTML = html;
+}
+
+function selectNodeSlotIdOpt(nid) {
+  const err = validateNodeSlotId(selectedNodeSlot, nid);
+  if (err) { setSlotErr(err); toast(err, 'er'); return; }
+  setSlotErr('');
+  const inp = document.getElementById('bSlotNodeId');
+  if (inp) {
+    inp.value = String(nid);
+    inp.dataset.userEdited = '1';
+  }
+  renderNodeSlotIdGrid();
+}
+
+function renderPrimaryNodeIdGrid() {
+  const grid = document.getElementById('tNodeIdGrid');
+  const inp = document.getElementById('tNodeId');
+  if (!grid || !inp) return;
+  const curVal = Number(inp.value || 0);
+  let html = '';
+  for (let id = 1; id <= 10; id++) {
+    const bit = 1 << (id - 1);
+    const isSel = (curVal === id);
+    const isHub = (id === 1);
+    const isTaken = !isHub && isPrimaryIdTakenOnHub(id);
+    const isConflict = isSel && hubReservedKnown && (nodeConflictMask & bit) !== 0;
+    let cls = 'slot-opt';
+    let sub = hubReservedKnown ? '{{вільно||free}}' : '{{?||?}}';
+    let dis = false;
+    if (isHub) {
+      cls += ' taken';
+      sub = '{{Хаб||Hub}}';
+      dis = true;
+    } else if (isConflict) {
+      cls += ' conflict on';
+      sub = '{{конфлікт||conflict}}';
+    } else if (isTaken) {
+      cls += ' taken';
+      sub = '{{зайнято||taken}}';
+      dis = true;
+    } else if (isSel) {
+      cls += ' on';
+      sub = '{{обрано||selected}}';
+    }
+    html += `<button type="button" class="${cls}"${dis ? ' disabled' : ` onclick="selectPrimaryNodeIdOpt(${id})"`}><span>#${id}</span><small>${sub}</small></button>`;
+  }
+  grid.innerHTML = html;
+}
+
+function selectPrimaryNodeIdOpt(nid) {
+  if (nid === 1) { toast('{{ID 1 зарезервовано для батареї хаба||ID 1 is reserved for the Hub battery}}', 'er'); return; }
+  if (hubReservedKnown && isPrimaryIdTakenOnHub(nid)) {
+    toast('{{Node ID #||Node ID #}}' + nid + ' {{вже зарезервовано на хабі||is already reserved on the Hub}}', 'er');
+    return;
+  }
+  const inp = document.getElementById('tNodeId');
+  if (inp) {
+    inp.value = String(nid);
+    inp.dataset.userEdited = '1';
+  }
+  renderPrimaryNodeIdGrid();
+}
 
 function setSlotErr(msg) {
   const el = document.getElementById('bSlotErr');
@@ -3390,6 +3630,9 @@ function validateNodeSlotId(slotIdx, nid) {
     const dup = nodeSlotsState.find(s => Number(s.slot) !== Number(slotIdx) && Number(s.virtualNodeId) === nid);
     if (dup) {
       return '{{Дублікат Node ID: уже використовується у слоті ||Duplicate Node ID: already used by slot }}' + (Number(dup.slot) + 1);
+    }
+    if (isSlotIdReservedOnHubForSlot(slotIdx, nid)) {
+      return '{{Node ID #||Node ID #}}' + nid + ' {{вже зарезервовано на хабі||is already reserved on the Hub}}';
     }
   }
   return '';
@@ -3506,6 +3749,7 @@ function selectNodeSlot(slotIdx) {
   const nameEl = document.getElementById('bDevName');
   if (nameEl) nameEl.textContent = s.bmsName || savedBmsName || '—';
   renderNodeSlotBars();
+  renderNodeSlotIdGrid();
   if (lastBleDevices.length) renderBleList(lastBleDevices);
   pollData();
 }
@@ -3539,6 +3783,7 @@ function saveNodeSlotMeta() {
         nodeSlotsState[selectedNodeSlot].name = customName;
       }
       renderNodeSlotBars();
+      renderNodeSlotIdGrid();
       toast('✓ S' + (selectedNodeSlot + 1) + ' → ' + (nid || '{{вимк||off}}') + (customName ? (' · ' + customName) : ''), 'ok');
       pollData();
     })
@@ -4016,6 +4261,7 @@ function renderWifiStatus(d) {
 function renderBmsStatus(d) {
   const ok = !!d.bmsConnected;
   /*ROLE:node*/
+  if (d.hubReservedMask !== undefined) applyNodeReservationState(d);
   if (Array.isArray(d.slots) && d.slots.length) {
     nodeSlotsState = d.slots;
     if (d.slot !== undefined) selectedNodeSlot = Number(d.slot) || 0;
@@ -4028,6 +4274,8 @@ function renderBmsStatus(d) {
     if (nameInp && document.activeElement !== nameInp && nameInp.dataset.userEdited !== '1' && d.slots[selectedNodeSlot]) {
       nameInp.value = d.slots[selectedNodeSlot].name || '';
     }
+    renderNodeSlotIdGrid();
+    renderPrimaryNodeIdGrid();
   }
   savedBmsMac = d.bmsMac || '';
   savedBmsName = d.bmsName || d.bmsInfo || d.bmsSavedName || '';
@@ -4250,7 +4498,7 @@ function loadNodes() {
       const nodes = d.nodes || [];
       cachedNodes = nodes;
       idConflictsList = d.idConflicts || [];
-      updateHubConflicts(idConflictsList);
+      updateHubConflicts(idConflictsList, d.slotConflicts || []);
       const knownNodes = nodes.filter(isNodeKnown);
       const onlineCnt = d.onlineCount ?? knownNodes.filter(n => n.online).length;
       const bankLbl = document.getElementById('hubBankCountLbl');
@@ -4351,7 +4599,10 @@ function loadNodes() {
       /*ROLE:node*/
       const nodes = d.nodes || [];
       cachedNodes = nodes;
+      if (d.hubReservedMask !== undefined) applyNodeReservationState(d);
       if (nodes.length === 1) selectedNode = nodes[0].id || selectedNode;
+      renderNodeSlotIdGrid();
+      renderPrimaryNodeIdGrid();
       /*/ROLE:node*/
     })
     .catch(() => {});

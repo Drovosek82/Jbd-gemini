@@ -34,6 +34,8 @@ export interface MeshNodeInfo {
   chem?: string;
   covpMv?: number;
   cuvpMv?: number;
+  reserved?: boolean;
+  reserveReason?: string;
 }
 
 export function formatShortMac(mac?: string): string {
@@ -65,7 +67,7 @@ export function isNodeVisibleInFleet(
 ): boolean {
   if (!n) return false;
   if (isHubBacked && !n.local && (n.id ?? 0) >= 2) {
-    return n.bound === true && isNodeKnown(n);
+    return (n.bound === true && isNodeKnown(n)) || n.reserved === true;
   }
   return isNodeKnown(n);
 }
@@ -124,6 +126,17 @@ export function formatBatteryCountLabel(
 export interface IdConflict {
   mac: string;
   ageSec?: number;
+}
+
+export interface SlotConflict {
+  nodeId: number;
+  mac: string;
+  ip?: string;
+  name?: string;
+  reason?: number;
+  lastSeenSec?: number;
+  count?: number;
+  message?: string;
 }
 
 export function getNodeWebUrl(ip?: string): string | null {
@@ -314,6 +327,8 @@ class Esp32WifiService {
   public hasHubSnapshot: boolean = false;
   public lastNodesFetchMs: number = 0;
   public idConflicts: IdConflict[] = [];
+  public slotConflicts: SlotConflict[] = [];
+  public reservedMask: number = 0;
   public isDemoMode: boolean = false;
   public hubOtaState: string = 'idle';
   public hubAllowOta: boolean | null = null;
@@ -770,7 +785,7 @@ class Esp32WifiService {
       }
       const idx = nid - 1;
       if (this.nodesList[idx]) {
-        this.nodesList[idx] = { ...this.nodesList[idx], known: false, online: false, lastSeenSec: 999999, bmsName: '' };
+        this.nodesList[idx] = { ...this.nodesList[idx], known: false, reserved: false, reserveReason: 'free', online: false, lastSeenSec: 999999, bmsName: '' };
       }
       this.knownCount = this.nodesList.filter(isNodeKnown).length;
       if (this.selectedNodeId === nid) {
@@ -793,6 +808,8 @@ class Esp32WifiService {
       this.nodesList[idx] = {
         ...this.nodesList[idx],
         known: false,
+        reserved: false,
+        reserveReason: 'free',
         bound: false,
         boundMac: '',
         mac: '',
@@ -1480,6 +1497,27 @@ class Esp32WifiService {
             this.idConflicts = [];
           }
 
+          if (Array.isArray(data.slotConflicts)) {
+            this.slotConflicts = data.slotConflicts
+              .filter((c: any) => c && typeof c.mac === 'string' && c.mac.trim())
+              .map((c: any) => ({
+                nodeId: Number(c.nodeId || 0),
+                mac: String(c.mac).trim().toUpperCase(),
+                ip: typeof c.ip === 'string' ? c.ip.trim() : undefined,
+                name: typeof c.name === 'string' ? c.name.trim() : undefined,
+                reason: typeof c.reason === 'number' ? c.reason : undefined,
+                lastSeenSec: typeof c.lastSeenSec === 'number' ? c.lastSeenSec : undefined,
+                count: typeof c.count === 'number' ? c.count : undefined,
+                message: typeof c.message === 'string' ? c.message : undefined,
+              }));
+          } else {
+            this.slotConflicts = [];
+          }
+
+          if (typeof data.reservedMask === 'number') {
+            this.reservedMask = Number(data.reservedMask) || 0;
+          }
+
           if (Array.isArray(data.nodes)) {
             this.hasHubSnapshot = true;
             this.lastNodesFetchMs = Date.now();
@@ -1488,12 +1526,15 @@ class Esp32WifiService {
                 const idx = id - 1;
                 if (idx >= 0 && idx < 10) {
                   const isLocal = Boolean(n.local) || id === 1;
-                  const isExplicitlyUnboundRemote = !isLocal && typeof n.bound === 'boolean' && !n.bound;
-                  const rawOnline = isExplicitlyUnboundRemote ? false : (id === 1 && n.local ? true : Boolean(n.online));
-                  const lastSeenSec = isExplicitlyUnboundRemote ? 999999 : Number(n.lastSeenSec ?? 999999);
+                  const isReserved = isLocal || Boolean(n.reserved);
+                  const reserveReason = typeof n.reserveReason === 'string' ? n.reserveReason : undefined;
+                  const isExplicitlyUnboundEmptyRemote =
+                    !isLocal && typeof n.bound === 'boolean' && !n.bound && !isReserved;
+                  const rawOnline = isExplicitlyUnboundEmptyRemote ? false : (id === 1 && n.local ? true : Boolean(n.online));
+                  const lastSeenSec = isExplicitlyUnboundEmptyRemote ? 999999 : Number(n.lastSeenSec ?? 999999);
                   const rawName = String(n.name || (langManager.lang === 'uk' ? `Батарея ${id}` : `Battery ${id}`));
-                  const bmsName = isExplicitlyUnboundRemote ? '' : (typeof n.bmsName === 'string' ? n.bmsName.trim() : '');
-                  const known = isExplicitlyUnboundRemote
+                  const bmsName = isExplicitlyUnboundEmptyRemote ? '' : (typeof n.bmsName === 'string' ? n.bmsName.trim() : '');
+                  const known = isExplicitlyUnboundEmptyRemote
                     ? false
                     : typeof n.known === 'boolean'
                     ? n.known
@@ -1503,8 +1544,10 @@ class Esp32WifiService {
                     name: rawName,
                     bmsName,
                     known,
+                    reserved: isReserved,
+                    reserveReason,
                     online: rawOnline,
-                    bmsConnected: isExplicitlyUnboundRemote ? false : Boolean(n.bmsConnected),
+                    bmsConnected: isExplicitlyUnboundEmptyRemote ? false : Boolean(n.bmsConnected),
                     lastSeenSec,
                     voltage: Number(n.voltage || 0),
                     current: Number(n.current || 0),
@@ -1521,7 +1564,7 @@ class Esp32WifiService {
                     chem: typeof n.chem === 'string' ? n.chem.trim() : undefined,
                     covpMv: typeof n.covpMv === 'number' ? Number(n.covpMv) : undefined,
                     cuvpMv: typeof n.cuvpMv === 'number' ? Number(n.cuvpMv) : undefined,
-                    mac: isExplicitlyUnboundRemote
+                    mac: isExplicitlyUnboundEmptyRemote
                       ? ''
                       : (typeof n.boundMac === 'string' && n.boundMac.trim())
                       ? n.boundMac.trim().toUpperCase()

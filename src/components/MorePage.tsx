@@ -16,6 +16,7 @@ import {
   PlusCircle,
   Network,
   HardDrive,
+  Cloud,
 } from 'lucide-react';
 import { appSettings, FontScale } from '../lib/appSettings';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
@@ -86,6 +87,15 @@ export const MorePage: React.FC<MorePageProps> = ({ onNavigate }) => {
         : 'All boards on the network (Hub, Nodes, Repeaters) and their web UIs',
       color: 'text-cyan-500',
       badge: esp32WifiService.devicesRegistry.total > 0 ? String(esp32WifiService.devicesRegistry.total) : undefined,
+    },
+    {
+      id: 'cloud',
+      icon: Cloud,
+      title: uk ? 'Хмара (MQTT)' : 'Cloud (MQTT)',
+      desc: uk
+        ? 'Налаштування брокера, ACL, віддаленого керування та інструкція EMQX'
+        : 'Broker setup, ACL rules, remote control, and EMQX guide',
+      color: 'text-emerald-500',
     },
     {
       id: 'thresholds',

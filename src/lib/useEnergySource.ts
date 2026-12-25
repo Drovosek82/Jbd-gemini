@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { bleManager } from './bleManager';
-import { esp32WifiService, MeshNodeInfo, IdConflict, isNodeVisibleInFleet } from './esp32WifiService';
+import { esp32WifiService, MeshNodeInfo, IdConflict, SlotConflict, isNodeVisibleInFleet } from './esp32WifiService';
 import { mqttCloudService } from './mqttCloudService';
 import { langManager, translations } from './i18n';
 
@@ -25,6 +25,8 @@ export interface SystemWarnings {
   highTempC: number | null;
   activeProtections: string[];
   idConflicts: IdConflict[];
+  slotConflicts: SlotConflict[];
+  reservedUnboundIds: number[];
   hasAny: boolean;
 }
 
@@ -248,6 +250,17 @@ export function useEnergySource() {
       ? esp32WifiService.idConflicts || []
       : [];
 
+  const slotConflicts =
+    sourceKind === 'wifi' || sourceKind === 'mqtt_online'
+      ? esp32WifiService.slotConflicts || []
+      : [];
+
+  const reservedUnboundIds = isHubBackedSource
+    ? knownNodes
+        .filter((n) => !n.local && n.id >= 2 && n.reserved && !n.bound)
+        .map((n) => n.id)
+    : [];
+
   const warnings: SystemWarnings = {
     noBmsCount: noBmsNodes.length,
     noBmsIds: noBmsNodes.map((n) => n.id),
@@ -256,12 +269,16 @@ export function useEnergySource() {
     highTempC,
     activeProtections,
     idConflicts,
+    slotConflicts,
+    reservedUnboundIds,
     hasAny:
       noBmsNodes.length > 0 ||
       offlineNodesInMesh.length > 0 ||
       highTempC !== null ||
       activeProtections.length > 0 ||
-      idConflicts.length > 0,
+      idConflicts.length > 0 ||
+      slotConflicts.length > 0 ||
+      reservedUnboundIds.length > 0,
   };
 
   // Power chart series (only real recorded points; demo points only in demo mode)

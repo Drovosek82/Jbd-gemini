@@ -282,6 +282,13 @@ inline volatile bool meshRadioScanLocked = false;
 inline uint32_t repeaterRelayedCount = 0;
 inline uint32_t repeaterDedupCount = 0;
 inline uint8_t selectedHubNode = 1;
+#if defined(FW_ROLE_NODE)
+inline uint16_t hubReservedSlotsMask = 0;       // Bit (id-1) = reserved on Hub (1..10)
+inline bool     hubReservedMaskValid = false;
+inline unsigned long lastHubReservedMaskMs = 0;
+inline uint16_t nodeOfflineSelectedMask = 0;    // Bit (id-1) = slot picked while Hub was unreachable
+inline bool     nodeForceDeviceInfoNow = false;
+#endif
 
 // Display State (inline definitions)
 inline bool displayDetected = false;
@@ -752,6 +759,14 @@ bool startEspnowScan(bool channelsMode);
 
 #if defined(FW_ROLE_NODE)
 void meshBroadcastTelemetry(int slotIdx = 0);
+bool isHubReservedMaskFresh();
+uint16_t getNodeLocalUsedSlotsMask(int excludeBmsSlot = -1);
+uint16_t getNodeAllUsedSlotsMask();
+bool isNodeSlotReservedByOther(uint8_t nid, int excludeBmsSlot = -1);
+uint16_t getNodeConflictingSlotsMask();
+void markNodeOfflineSlotSelected(uint8_t nid);
+void clearNodeOfflineSlotSelected(uint8_t nid);
+void clearNodeOfflineSlotsVerifiedFree();
 #endif
 
 #if defined(FW_ROLE_HUB)
@@ -765,6 +780,8 @@ uint8_t getHubKnownCount();
 void markHubNodeKnown(uint8_t nodeId);
 void updateHubNodeBmsName(uint8_t nodeId, const char* bmsName);
 bool forgetHubNode(uint8_t nodeId);
+uint16_t getHubReservedSlotsMask();
+const char* getHubSlotReserveReason(uint8_t idx0to9);
 void saveHubBreakerTotalA(uint16_t amps);
 float getHubTotalAbsCurrent();
 void updateHubTotalLoadState(unsigned long nowMs);
