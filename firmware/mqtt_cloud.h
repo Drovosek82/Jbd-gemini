@@ -2036,21 +2036,6 @@ inline void processPendingMqttCommand() {
     return;
   }
 
-  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "set_hub_bat") {
-    if (!checkControlEnvelope("set_hub_bat", 1)) return;
-    rememberMqttCmdId(cmdId);
-    bool en = doc.containsKey("enabled") ? doc["enabled"].as<bool>() : true;
-    setHubLocalBatEnabled(en);
-    if (meshInitialized && !meshRadioScanLocked) {
-      MeshHeartbeatPayload hb;
-      fillHubHeartbeatPayload(hb, millis());
-      sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
-    }
-    mqttPublishCmdResult(cmdId, "set_hub_bat", 1, true, true, en ? "enabled" : "disabled");
-    mqttPublishState();
-    return;
-  }
-
   if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "bind_device") {
     if (!checkControlEnvelope("bind_device", 0)) return;
     rememberMqttCmdId(cmdId);
