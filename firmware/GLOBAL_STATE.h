@@ -179,6 +179,8 @@ struct BMSData {
   uint8_t tempSensorCount;
   String productionDate;
   String hardwareVersion;
+  String manufacturer;
+  String barcode;
   uint16_t covpMv;      // EEPROM REG_COVP (0x24) in mV (0 = unread)
   uint16_t cuvpMv;      // EEPROM REG_CUVP (0x26) in mV (0 = unread)
   uint8_t  chemCode;    // 0=unknown, 1=li-ion, 2=lifepo4, 3=lto
@@ -379,6 +381,8 @@ inline void resetBMSDataStruct(BMSData& d) {
   d.tempSensorCount = 0;
   d.productionDate = "";
   d.hardwareVersion = "";
+  d.manufacturer = "";
+  d.barcode = "";
   d.covpMv = 0;
   d.cuvpMv = 0;
   d.chemCode = CHEM_UNKNOWN;
@@ -718,6 +722,8 @@ bool readBasicInfo(int slotIdx = 0);
 bool readCellVoltages(int slotIdx = 0);
 String readHardwareVersion(int slotIdx = 0);
 String readBMSDeviceName(int slotIdx = 0);
+String readBmsStringReg(uint8_t reg, int slotIdx = 0);
+bool writeBmsStringReg(uint8_t reg, const String& val, int slotIdx = 0, String* outError = nullptr);
 bool enterFactoryMode(int slotIdx = 0);
 bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue, int slotIdx = 0);
 bool writeEEPROMReg(uint8_t regAddr, uint16_t value, int slotIdx = 0);

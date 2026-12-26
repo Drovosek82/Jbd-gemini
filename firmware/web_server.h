@@ -1179,6 +1179,15 @@ inline void handleData() {
                                      : (nodeOnline ? String("BMS DISCONNECTED") : String("NODE OFFLINE"));
     doc["softwareVersion"] = String(st.softwareVersion);
     doc["productionDate"] = sanitizeJsonString(String(st.prodDate));
+    if (n == 1) {
+      doc["manufacturer"] = sanitizeJsonString(bmsSlots[0].data.manufacturer);
+      doc["deviceName"] = sanitizeJsonString(bmsSlots[0].data.hardwareVersion.length() > 0 ? bmsSlots[0].data.hardwareVersion : (bmsSlots[0].bmsName.length() > 0 ? bmsSlots[0].bmsName : bmsSlots[0].name));
+      doc["barcode"] = sanitizeJsonString(bmsSlots[0].data.barcode);
+    } else {
+      doc["manufacturer"] = "";
+      doc["deviceName"] = sanitizeJsonString(String(st.bmsName[0] ? st.bmsName : st.name));
+      doc["barcode"] = "";
+    }
     doc["nodeIp"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : "";
     uint8_t effChem = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
     doc["chem"] = chemCodeToStr(effChem);
@@ -1305,6 +1314,9 @@ inline void handleData() {
       doc["protectionDecoded"] = sanitizeJsonString(decodeProtectionState(d.protectionStatus));
       doc["softwareVersion"] = sanitizeJsonString(String(d.softwareVersion));
       doc["productionDate"] = sanitizeJsonString(d.productionDate);
+      doc["manufacturer"] = sanitizeJsonString(d.manufacturer);
+      doc["deviceName"] = sanitizeJsonString(d.hardwareVersion.length() > 0 ? d.hardwareVersion : (sl.bmsName.length() > 0 ? sl.bmsName : sl.name));
+      doc["barcode"] = sanitizeJsonString(d.barcode);
       uint8_t effChem = resolveEffectiveChemistry(d.covpMv, d.cuvpMv, d.cellVoltages, d.cellCount);
       doc["chem"] = chemCodeToStr(effChem);
       doc["covpMv"] = d.covpMv;
@@ -2213,8 +2225,14 @@ inline void eepromRegsToJson(const uint16_t regs[MESH_EEPROM_REGS], const uint16
   doc["dsg_rate"]      = regs[4];
   doc["mfg_date"]      = regs[5];
   doc["mfg_year"]      = 2000 + ((regs[5] >> 9) & 0x7F);
-  doc["mfg_month"]     = (regs[5] >> 5) & 0x0F;
+  doc["mfg_month"]     = ((regs[5] >> 5) & 0x0F) + 1;
   doc["mfg_day"]       = regs[5] & 0x1F;
+  char dateBuf[16];
+  snprintf(dateBuf, sizeof(dateBuf), "%04d-%02d-%02d",
+           2000 + ((regs[5] >> 9) & 0x7F),
+           ((regs[5] >> 5) & 0x0F) + 1,
+           regs[5] & 0x1F);
+  doc["mfg_date_str"]  = String(dateBuf);
   doc["serial_num"]    = regs[6];
   doc["cycle_cnt"]     = regs[7];
 
@@ -2242,8 +2260,8 @@ inline void eepromRegsToJson(const uint16_t regs[MESH_EEPROM_REGS], const uint16
 
   doc["chgoc"]         = regs[24];
   doc["chgoc_ma"]      = (uint32_t)regs[24] * 10;
-  doc["dsgoc"]         = regs[25];
-  doc["dsgoc_ma"]      = (uint32_t)regs[25] * 10;
+  doc["dsgoc"]         = (int16_t)regs[25];
+  doc["dsgoc_ma"]      = (int32_t)(int16_t)regs[25] * 10;
   doc["bal_start"]     = regs[26];
   doc["bal_window"]    = regs[27];
   doc["shunt_res"]     = regs[28];
@@ -2344,7 +2362,11 @@ inline void jsonToEepromRegs(const JsonDocument& doc, uint16_t regs[MESH_EEPROM_
   setU16(23, "cuvp_rel");
 
   setU16(24, "chgoc");
-  setU16(25, "dsgoc");
+  if (doc.containsKey("dsgoc")) {
+    int32_t dsgVal = doc["dsgoc"].as<int32_t>();
+    regs[25] = (uint16_t)(int16_t)dsgVal;
+    writeMask |= (1ULL << 25);
+  }
   setU16(26, "bal_start");
   setU16(27, "bal_window");
   setU16(28, "shunt_res");
@@ -2385,7 +2407,7 @@ inline bool validateEepromJson(const JsonDocument& doc, String& outError) {
   uint16_t full_v = doc.containsKey("full_voltage") ? (uint16_t)doc["full_voltage"].as<int>() : 0;
   uint16_t end_v = doc.containsKey("end_of_voltage") ? (uint16_t)doc["end_of_voltage"].as<int>() : 0;
   uint32_t chgoc = doc.containsKey("chgoc") ? (uint32_t)doc["chgoc"].as<int>() : 0;
-  uint32_t dsgoc = doc.containsKey("dsgoc") ? (uint32_t)doc["dsgoc"].as<int>() : 0;
+  int32_t dsgoc = doc.containsKey("dsgoc") ? doc["dsgoc"].as<int32_t>() : 0;
 
   if (covp > 0 && (covp < 2000 || covp > 4500)) {
     outError = "Помилка: напруга COVP виходить за безпечні межі (2000–4500 мВ)";
@@ -2407,7 +2429,7 @@ inline bool validateEepromJson(const JsonDocument& doc, String& outError) {
     outError = "Помилка: струм заряду перевищує безпечний ліміт 1000 А";
     return false;
   }
-  if (dsgoc > 100000) {
+  if (abs(dsgoc) > 100000) {
     outError = "Помилка: струм розряду перевищує безпечний ліміт 1000 А";
     return false;
   }
@@ -2474,6 +2496,18 @@ inline void handleBMSGetEEPROM() {
   StaticJsonDocument<3072> doc;
   doc["node"] = n;
   eepromRegsToJson(regs, errs, doc);
+  if (n == 1) {
+    if (bmsSlots[0].data.manufacturer.length() == 0) readBmsStringReg(REG_MANUFACTURER, 0);
+    if (bmsSlots[0].data.barcode.length() == 0) readBmsStringReg(REG_BARCODE, 0);
+    doc["manufacturer"] = sanitizeJsonString(bmsSlots[0].data.manufacturer);
+    doc["device_name"] = sanitizeJsonString(bmsSlots[0].data.hardwareVersion.length() > 0 ? bmsSlots[0].data.hardwareVersion : bmsSlots[0].bmsName);
+    doc["barcode"] = sanitizeJsonString(bmsSlots[0].data.barcode);
+  } else {
+    HubNodeState& rSt = hubNodes[n - 1];
+    doc["manufacturer"] = "";
+    doc["device_name"] = sanitizeJsonString(String(rSt.bmsName[0] ? rSt.bmsName : rSt.name));
+    doc["barcode"] = "";
+  }
   String response;
   serializeJson(doc, response);
   server.send(200, "application/json", response);
@@ -2502,6 +2536,11 @@ inline void handleBMSGetEEPROM() {
   doc["slot"] = slot;
   doc["node"] = sl.virtualNodeId >= 2 ? sl.virtualNodeId : nodeId;
   eepromRegsToJson(regs, errs, doc);
+  if (sl.data.manufacturer.length() == 0) readBmsStringReg(REG_MANUFACTURER, slot);
+  if (sl.data.barcode.length() == 0) readBmsStringReg(REG_BARCODE, slot);
+  doc["manufacturer"] = sanitizeJsonString(sl.data.manufacturer);
+  doc["device_name"] = sanitizeJsonString(sl.data.hardwareVersion.length() > 0 ? sl.data.hardwareVersion : sl.bmsName);
+  doc["barcode"] = sanitizeJsonString(sl.data.barcode);
   String response;
   serializeJson(doc, response);
   server.send(200, "application/json", response);
@@ -2575,6 +2614,22 @@ inline void handleBMSPostEEPROM() {
       server.send(eepromErrorHttpStatus(status, true), "application/json", jsonErr(eepromErrorMsg(status)));
       return;
     }
+    if (doc.containsKey("manufacturer") || doc.containsKey("device_name") || doc.containsKey("barcode")) {
+      enterFactoryMode(0);
+      if (doc.containsKey("manufacturer")) {
+        writeBmsStringReg(REG_MANUFACTURER, doc["manufacturer"].as<String>(), 0);
+        delay(40);
+      }
+      if (doc.containsKey("device_name")) {
+        writeBmsStringReg(REG_DEVICE_NAME, doc["device_name"].as<String>(), 0);
+        delay(40);
+      }
+      if (doc.containsKey("barcode")) {
+        writeBmsStringReg(REG_BARCODE, doc["barcode"].as<String>(), 0);
+        delay(40);
+      }
+      exitFactoryModeSave(0);
+    }
   } else {
     if (partialDelay) {
       uint8_t rSt = 0;
@@ -2619,6 +2674,22 @@ inline void handleBMSPostEEPROM() {
   if (!writeLocalEeprom(slot, logN, regs, writeMask, status)) {
     server.send(eepromErrorHttpStatus(status, true), "application/json", jsonErr(eepromErrorMsg(status)));
     return;
+  }
+  if (doc.containsKey("manufacturer") || doc.containsKey("device_name") || doc.containsKey("barcode")) {
+    enterFactoryMode(slot);
+    if (doc.containsKey("manufacturer")) {
+      writeBmsStringReg(REG_MANUFACTURER, doc["manufacturer"].as<String>(), slot);
+      delay(40);
+    }
+    if (doc.containsKey("device_name")) {
+      writeBmsStringReg(REG_DEVICE_NAME, doc["device_name"].as<String>(), slot);
+      delay(40);
+    }
+    if (doc.containsKey("barcode")) {
+      writeBmsStringReg(REG_BARCODE, doc["barcode"].as<String>(), slot);
+      delay(40);
+    }
+    exitFactoryModeSave(slot);
   }
   server.send(200, "application/json", "{\"status\":\"ok\",\"slot\":" + String(slot) + "}");
 #endif

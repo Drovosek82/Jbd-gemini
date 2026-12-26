@@ -65,8 +65,10 @@ inline bool diagBleEverConnected[MAX_LOCAL_BMS] = {false};
 #define REG_CAP_30          0x45
 #define REG_CAP_10          0x46
 #define REG_CAP_100         0x47
-#define REG_DEV_NAME        0xA0
+#define REG_MANUFACTURER    0xA0
+#define REG_DEVICE_NAME     0xA1
 #define REG_BARCODE         0xA2
+#define REG_DEV_NAME        0xA0
 #define REG_ERROR_CNTS      0xAA
 
 // NTC diagnostics thresholds (in 0.1 K)
@@ -459,9 +461,11 @@ inline bool readBasicInfo(int slotIdx) {
 
     uint16_t rawDate = (sl.bmsResponse[14] << 8) | sl.bmsResponse[15];
     int year = 2000 + ((rawDate >> 9) & 0x7F);
-    int month = (rawDate >> 5) & 0x0F;
+    int month = ((rawDate >> 5) & 0x0F) + 1;
     int day = rawDate & 0x1F;
-    d.productionDate = String(year) + "/" + String(month) + "/" + String(day);
+    char dateBuf[16];
+    snprintf(dateBuf, sizeof(dateBuf), "%04d-%02d-%02d", year, month, day);
+    d.productionDate = String(dateBuf);
 
     d.balanceStatus = (sl.bmsResponse[16] << 8) | sl.bmsResponse[17];
     d.balanceStatusHigh = (sl.bmsResponse[18] << 8) | sl.bmsResponse[19];
@@ -632,6 +636,46 @@ inline String readBMSDeviceName(int slotIdx) {
   return resolved;
 }
 
+// Read JBD ASCII string register (0xA0 manufacturer, 0xA1 device_name, 0xA2 barcode)
+inline String readBmsStringReg(uint8_t reg, int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return "";
+  BmsSlot& sl = bmsSlots[slotIdx];
+  uint8_t cmd[7] = {0xDD, 0xA5, reg, 0x00, 0x00, 0x00, 0x77};
+  uint16_t cs = jbdChecksum(&cmd[2], 2);
+  cmd[4] = (cs >> 8) & 0xFF;
+  cmd[5] = cs & 0xFF;
+
+  if (!sendBMSCommand(cmd, sizeof(cmd), 600, slotIdx)) {
+    return "";
+  }
+  if (sl.bmsResponseLength < 7 || sl.bmsResponse[1] != reg || sl.bmsResponse[2] != 0x00) {
+    return "";
+  }
+  uint8_t payloadLen = sl.bmsResponse[3];
+  if (payloadLen == 0 || (size_t)(4 + payloadLen + 3) > sl.bmsResponseLength) {
+    return "";
+  }
+  String raw;
+  raw.reserve(payloadLen);
+  for (uint8_t i = 0; i < payloadLen; i++) {
+    char c = (char)sl.bmsResponse[4 + i];
+    if (c == '\0') break;
+    raw += c;
+  }
+  String clean = sanitizeBmsName(raw);
+  if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    if (reg == REG_MANUFACTURER) sl.data.manufacturer = clean;
+    else if (reg == REG_DEVICE_NAME || reg == 0x05) sl.data.hardwareVersion = clean;
+    else if (reg == REG_BARCODE) sl.data.barcode = clean;
+    xSemaphoreGive(bmsDataMutex);
+  } else {
+    if (reg == REG_MANUFACTURER) sl.data.manufacturer = clean;
+    else if (reg == REG_DEVICE_NAME || reg == 0x05) sl.data.hardwareVersion = clean;
+    else if (reg == REG_BARCODE) sl.data.barcode = clean;
+  }
+  return clean;
+}
+
 // ─── JBD Write Frame Builder & Safety Validations ───────────────
 inline unsigned long lastBmsWriteTimeMs = 0;
 
@@ -668,6 +712,38 @@ inline std::vector<uint8_t> buildJbdWriteFrame(uint8_t address, const std::vecto
   return frame;
 }
 
+// Write JBD ASCII string register (0xA0 manufacturer, 0xA1 device_name, 0xA2 barcode) in Factory Mode
+inline bool writeBmsStringReg(uint8_t reg, const String& val, int slotIdx, String* outError) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) {
+    if (outError) *outError = "Invalid slot index";
+    return false;
+  }
+  String err;
+  if (!canWriteBms(err)) {
+    if (outError) *outError = err;
+    return false;
+  }
+  uint8_t len = val.length();
+  if (len > 31) len = 31;
+  std::vector<uint8_t> data;
+  data.reserve(len);
+  for (uint8_t i = 0; i < len; i++) {
+    data.push_back((uint8_t)val[i]);
+  }
+  std::vector<uint8_t> frame = buildJbdWriteFrame(reg, data);
+  if (!sendBMSCommand(frame.data(), frame.size(), 1000, slotIdx)) {
+    if (outError) *outError = "Failed to send string write frame";
+    return false;
+  }
+  BmsSlot& sl = bmsSlots[slotIdx];
+  if (sl.bmsResponseLength < 4 || sl.bmsResponse[2] != 0x00) {
+    if (outError) *outError = "BMS returned write error: 0x" + String(sl.bmsResponse[2], HEX);
+    return false;
+  }
+  lastBmsWriteTimeMs = millis();
+  return true;
+}
+
 inline bool validateEepromWrite(const BMS_Config& new_cfg, const BMS_Config& old_cfg, String& error_msg) {
   if (new_cfg.covp <= new_cfg.cuvp) {
     error_msg = "Помилка: перенапруга (COVP) має бути строго більшою за недонапругу (CUVP)";
@@ -689,7 +765,8 @@ inline bool validateEepromWrite(const BMS_Config& new_cfg, const BMS_Config& old
     error_msg = "Помилка: струм заряду перевищує 1000 А";
     return false;
   }
-  if (new_cfg.dsgoc > 100000) {
+  int32_t dsgSigned = (int32_t)(int16_t)new_cfg.dsgoc;
+  if (abs(dsgSigned) > 100000) {
     error_msg = "Помилка: струм розряду перевищує 1000 А";
     return false;
   }

@@ -232,8 +232,23 @@ nav::-webkit-scrollbar{display:none}
 /*ROLE:hub,node*/
 .src-sw{display:none;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 .src-sw.show{display:flex}
-.src-btn{background:var(--sur2);border:1px solid var(--brd);color:var(--txt);padding:7px 11px;border-radius:10px;font-size:11px;font-weight:600;cursor:pointer}
-.src-btn.on{border-color:var(--ac);background:rgba(34,211,238,.12);color:var(--ac)}
+.src-btn{display:inline-flex;align-items:center;gap:7px;background:var(--sur2);border:1px solid var(--brd);color:var(--txt);padding:7px 12px;border-radius:10px;font-size:11px;font-weight:600;cursor:pointer;transition:border-color .15s,background-color .15s}
+.src-btn:hover{border-color:var(--ac)}
+.src-btn.on{border-color:var(--ac);background:rgba(34,211,238,.14);color:var(--txt)}
+.src-dot{width:7px;height:7px;border-radius:50%;background:var(--mut);flex-shrink:0}
+.src-dot.online{background:var(--ac2)}
+.src-dot.warn{background:var(--warn)}
+.src-dot.offline{background:#64748b}
+.src-meta{font-size:10px;color:var(--ac);font-family:ui-monospace,monospace;font-weight:700}
+.field-input-wrap{position:relative;display:flex;align-items:center}
+.field-input-wrap input{padding-right:75px}
+.field-unit-tag{position:absolute;right:7px;font-size:10px;color:var(--mut);font-weight:700;pointer-events:none;background:var(--sur);border:1px solid var(--brd);padding:2px 6px;border-radius:4px;white-space:nowrap}
+.field-calc-hint{font-size:10px;color:var(--ac);margin-top:3px;font-weight:600}
+.field-rec-hint{font-size:10px;color:var(--mut);margin-top:3px;line-height:1.35}
+.field-rec-hint b{color:var(--ac2)}
+.chem-bar{display:flex;align-items:center;gap:8px;background:var(--sur);border:1px solid var(--brd);border-radius:12px;padding:8px 12px;margin-bottom:14px;flex-wrap:wrap}
+.chem-btn{background:var(--sur2);border:1px solid var(--brd);color:var(--mut);font-size:11px;font-weight:700;padding:5px 12px;border-radius:8px;cursor:pointer;transition:all .15s}
+.chem-btn.on{background:var(--ac);color:#0f172a;border-color:var(--ac)}
 .bat-hero{display:grid;grid-template-columns:138px minmax(0,1fr);gap:14px;align-items:center}
 @media(max-width:520px){.bat-hero{grid-template-columns:1fr;justify-items:center}}
 .soc-ring-box{position:relative;width:128px;height:128px;display:flex;align-items:center;justify-content:center}
