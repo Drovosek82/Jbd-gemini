@@ -697,7 +697,7 @@ inline bool validateEepromWrite(const BMS_Config& new_cfg, const BMS_Config& old
 }
 
 // MOSFET control (0xE1)
-inline bool controlMOSFET(uint8_t mask, int slotIdx = 0, String* outError = nullptr) {
+inline bool controlMOSFET(uint8_t mask, int slotIdx, String* outError) {
   if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) {
     if (outError) *outError = "Invalid slot index";
     return false;
