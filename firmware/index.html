@@ -999,6 +999,15 @@ function gNav(id, el) {
       <input id="tNodeName" type="text" maxlength="23" placeholder="Battery-2">
     </div>
     <!--/ROLE:hub,node-->
+    <!--ROLE:hub-->
+    <div class="field" style="margin-top:10px">
+      <label style="font-size:11px;display:flex;align-items:center;gap:8px;cursor:pointer">
+        <input type="checkbox" id="hubLocalBatToggle" style="width:16px;height:16px;cursor:pointer">
+        <span>{{Увімкнути локальну батарею хаба (слот №1)||Enable Hub local battery (slot #1)}}</span>
+      </label>
+      <div class="hint">{{Якщо вимкнено, слот №1 на хабі звільняється і не резервується (доступний для вузлів).||When disabled, slot #1 on Hub is freed and unreserved (available for nodes).}}</div>
+    </div>
+    <!--/ROLE:hub-->
     <div class="hint">{{Зміна каналу або Node ID автоматично перезапустить ESP32 для застосування налаштувань.||Changing channel or Node ID automatically reboots ESP32 to apply changes.}}</div>
     <div class="btns" style="margin-top:10px;margin-bottom:0">
       <button type="button" class="bac2" onclick="saveCloudConfig()">💾 {{Зберегти параметри ESP-NOW||Save ESP-NOW Settings}}</button>
@@ -2330,6 +2339,7 @@ function loadCloudConfig() {
       if (document.getElementById('mAllowMosfet')) document.getElementById('mAllowMosfet').checked = !!d.allowMosfet;
       if (document.getElementById('mAllowOta')) document.getElementById('mAllowOta').checked = !!d.allowOta;
       if (document.getElementById('mAllowEeprom')) document.getElementById('mAllowEeprom').checked = !!d.allowEeprom;
+      if (document.getElementById('hubLocalBatToggle')) document.getElementById('hubLocalBatToggle').checked = !!d.hubLocalBatEnabled;
       const sc = document.getElementById('mStatusChip');
       if (sc) {
         sc.className = 'chip ' + (d.mqttConnected ? 'ok' : (d.mqttEnabled ? 'wn' : ''));
@@ -2530,6 +2540,7 @@ function saveCloudConfig() {
   if (document.getElementById('mAllowMosfet')) payload.allowMosfet = document.getElementById('mAllowMosfet').checked;
   if (document.getElementById('mAllowOta')) payload.allowOta = document.getElementById('mAllowOta').checked;
   if (document.getElementById('mAllowEeprom')) payload.allowEeprom = document.getElementById('mAllowEeprom').checked;
+  if (document.getElementById('hubLocalBatToggle')) payload.hubLocalBatEnabled = document.getElementById('hubLocalBatToggle').checked;
   const passEl = document.getElementById('mPass');
   if (passEl && passEl.value && passEl.value.length > 0) payload.mqttPass = passEl.value;
   /*/ROLE:hub*/

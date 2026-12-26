@@ -12,6 +12,7 @@
 #include <freertos/semphr.h>
 #include <time.h>
 #include <stdarg.h>
+#include <vector>
 #include "strings.h"
 
 #if !defined(FW_ROLE_REPEATER)
@@ -693,13 +694,26 @@ inline uint8_t updateLoadState(float absCurrentA, uint16_t limitA,
 // ─── Function Declarations ────────────────────────────────
 #if !defined(FW_ROLE_REPEATER)
 // bms.h
+struct BMS_Config {
+  uint16_t covp;           // Перенапруга комірки (мВ)
+  uint16_t cuvp;           // Недонапруга комірки (мВ)
+  uint16_t full_voltage;   // Повний заряд батареї (мВ)
+  uint16_t end_of_voltage; // Кінець розряду батареї (мВ)
+  uint16_t chgoc;          // Струм заряду (сире значення raw, 1 од = 10 мА)
+  uint16_t dsgoc;          // Струм розряду (сире значення raw, 1 од = 10 мА)
+};
+
+bool validateEepromWrite(const BMS_Config& new_cfg, const BMS_Config& old_cfg, String& error_msg);
+std::vector<uint8_t> buildJbdWriteFrame(uint8_t address, const std::vector<uint8_t>& data);
+bool canWriteBms(String& error_msg);
+
 int findSlotByTxChar(const NimBLERemoteCharacteristic* pChar);
 int findSlotByClient(const NimBLEClient* pClient);
 int findSlotByVirtualNodeId(uint8_t vNodeId);
 bool isDuplicateVirtualNodeId(int slotIdx, uint8_t nid);
 bool isVirtualNodeIdValid(int slotIdx, uint8_t nid, String& outError);
 bool isAnyLocalSlotBusy();
-void controlMOSFET(uint8_t mask, int slotIdx = 0);
+bool controlMOSFET(uint8_t mask, int slotIdx = 0, String* outError = nullptr);
 bool readBasicInfo(int slotIdx = 0);
 bool readCellVoltages(int slotIdx = 0);
 String readHardwareVersion(int slotIdx = 0);

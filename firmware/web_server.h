@@ -2205,11 +2205,16 @@ inline void eepromRegsToJson(const uint16_t regs[MESH_EEPROM_REGS], const uint16
     return round(((raw - 2731) / 10.0f) * 10.0f) / 10.0f;
   };
   doc["design_cap"]    = regs[0];
+  doc["design_cap_mah"]= (uint32_t)regs[0] * 10;
   doc["cycle_cap"]     = regs[1];
+  doc["cycle_cap_mah"] = (uint32_t)regs[1] * 10;
   doc["full_voltage"]  = regs[2];
   doc["end_of_voltage"]= regs[3];
   doc["dsg_rate"]      = regs[4];
   doc["mfg_date"]      = regs[5];
+  doc["mfg_year"]      = 2000 + ((regs[5] >> 9) & 0x7F);
+  doc["mfg_month"]     = (regs[5] >> 5) & 0x0F;
+  doc["mfg_day"]       = regs[5] & 0x1F;
   doc["serial_num"]    = regs[6];
   doc["cycle_cnt"]     = regs[7];
 
@@ -2223,19 +2228,26 @@ inline void eepromRegsToJson(const uint16_t regs[MESH_EEPROM_REGS], const uint16
   doc["dsgut_rel"]     = tempC(regs[15]);
 
   doc["povp"]          = regs[16];
+  doc["povp_mv"]       = (uint32_t)regs[16] * 10;
   doc["povp_rel"]      = regs[17];
+  doc["povp_rel_mv"]   = (uint32_t)regs[17] * 10;
   doc["puvp"]          = regs[18];
+  doc["puvp_mv"]       = (uint32_t)regs[18] * 10;
   doc["puvp_rel"]      = regs[19];
+  doc["puvp_rel_mv"]   = (uint32_t)regs[19] * 10;
   doc["covp"]          = regs[20];
   doc["covp_rel"]      = regs[21];
   doc["cuvp"]          = regs[22];
   doc["cuvp_rel"]      = regs[23];
 
   doc["chgoc"]         = regs[24];
+  doc["chgoc_ma"]      = (uint32_t)regs[24] * 10;
   doc["dsgoc"]         = regs[25];
+  doc["dsgoc_ma"]      = (uint32_t)regs[25] * 10;
   doc["bal_start"]     = regs[26];
   doc["bal_window"]    = regs[27];
   doc["shunt_res"]     = regs[28];
+  doc["shunt_res_mohm"]= regs[28] * 0.1f;
 
   doc["func_config"]   = regs[29];
   doc["ntc_config"]    = regs[30];
@@ -2368,32 +2380,41 @@ inline void jsonToEepromRegs(const JsonDocument& doc, uint16_t regs[MESH_EEPROM_
 
 // ─── Shared EEPROM Validation (used by HTTP POST and MQTT /cmd) ──
 inline bool validateEepromJson(const JsonDocument& doc, String& outError) {
-  if (doc.containsKey("covp")) {
-    uint16_t covp = doc["covp"];
-    if (covp < 2500 || covp > 4500) {
-      outError = "COVP must be between 2500 and 4500 mV";
-      return false;
-    }
+  uint16_t covp = doc.containsKey("covp") ? (uint16_t)doc["covp"].as<int>() : 0;
+  uint16_t cuvp = doc.containsKey("cuvp") ? (uint16_t)doc["cuvp"].as<int>() : 0;
+  uint16_t full_v = doc.containsKey("full_voltage") ? (uint16_t)doc["full_voltage"].as<int>() : 0;
+  uint16_t end_v = doc.containsKey("end_of_voltage") ? (uint16_t)doc["end_of_voltage"].as<int>() : 0;
+  uint32_t chgoc = doc.containsKey("chgoc") ? (uint32_t)doc["chgoc"].as<int>() : 0;
+  uint32_t dsgoc = doc.containsKey("dsgoc") ? (uint32_t)doc["dsgoc"].as<int>() : 0;
+
+  if (covp > 0 && (covp < 2000 || covp > 4500)) {
+    outError = "Помилка: напруга COVP виходить за безпечні межі (2000–4500 мВ)";
+    return false;
   }
-  if (doc.containsKey("cuvp")) {
-    uint16_t cuvp = doc["cuvp"];
-    if (cuvp < 2000 || cuvp > 3500) {
-      outError = "CUVP must be between 2000 and 3500 mV";
-      return false;
-    }
+  if (cuvp > 0 && (cuvp < 2000 || cuvp > 4500)) {
+    outError = "Помилка: напруга CUVP виходить за безпечні межі (2000–4500 мВ)";
+    return false;
   }
-  if (doc.containsKey("covp") && doc.containsKey("cuvp")) {
-    uint16_t covp = doc["covp"];
-    uint16_t cuvp = doc["cuvp"];
-    if (covp <= cuvp) {
-      outError = "COVP must be greater than CUVP";
-      return false;
-    }
+  if (covp > 0 && cuvp > 0 && covp <= cuvp) {
+    outError = "Помилка: перенапруга (COVP) має бути строго більшою за недонапругу (CUVP)";
+    return false;
+  }
+  if (full_v > 0 && end_v > 0 && full_v <= end_v) {
+    outError = "Помилка: напруга повного заряду (full_voltage) має бути більшою за напругу кінця розряду (end_of_voltage)";
+    return false;
+  }
+  if (chgoc > 100000) {
+    outError = "Помилка: струм заряду перевищує безпечний ліміт 1000 А";
+    return false;
+  }
+  if (dsgoc > 100000) {
+    outError = "Помилка: струм розряду перевищує безпечний ліміт 1000 А";
+    return false;
   }
   if (doc.containsKey("cell_cnt")) {
     uint8_t cell_cnt = doc["cell_cnt"];
     if (cell_cnt < 3 || cell_cnt > 32) {
-      outError = "Cell count must be between 3 and 32";
+      outError = "Помилка: кількість комірок має бути від 3 до 32";
       return false;
     }
   }
@@ -2511,6 +2532,12 @@ inline void handleBMSPostEEPROM() {
   String validationErr;
   if (!validateEepromJson(doc, validationErr)) {
     server.send(400, "application/json", jsonErr(validationErr));
+    return;
+  }
+
+  String writeRateErr;
+  if (!canWriteBms(writeRateErr)) {
+    server.send(429, "application/json", jsonErr(writeRateErr.c_str()));
     return;
   }
 

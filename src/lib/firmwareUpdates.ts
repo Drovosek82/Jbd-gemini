@@ -442,20 +442,25 @@ class FirmwareUpdatesService {
       this.savedDevices['hub'] = nextHub;
     }
 
-    // 2. Mesh Nodes
+    // 2. Mesh Nodes (deduplicated by MAC address / board)
     const wifiOrMqttActive = wifiConn || mqttActive;
     if (wifiOrMqttActive) {
+      const seenBoardKeys = new Set<string>();
       for (const n of esp32WifiService.nodesList) {
         if (n.local || n.id === 1) continue;
         if (!n.online) continue;
-        const devId = `node_${n.id}`;
+        const boardKey = (n.boundMac || n.mac || `node_${n.id}`).trim().toUpperCase();
+        if (seenBoardKeys.has(boardKey)) continue;
+        seenBoardKeys.add(boardKey);
+
+        const devId = `node_board_${boardKey.replace(/[:]/g, '')}`;
         const prev = this.savedDevices[devId];
         const imgKey = n.imageKey || prev?.imageKey || '';
         const ver = n.version || prev?.version || '';
         const nextNode: SavedFirmwareDevice = {
           id: devId,
           nodeId: n.id,
-          name: getBatteryDisplayName(n.id, n.name, n.bmsName),
+          name: n.name || `Node #${n.id}`,
           role: imgKey ? inferRoleFromKey(imgKey) : 'node',
           imageKey: imgKey,
           version: ver,
@@ -695,19 +700,24 @@ class FirmwareUpdatesService {
       source: activeSource,
     });
 
-    // 2. Live online Nodes (#2..#10), including bound boards online without BMS via devicesRegistry
+    // 2. Live online Node boards (deduplicated by MAC address / board)
+    const seenBoardKeys = new Set<string>();
     for (const n of esp32WifiService.nodesList) {
       if (n.local || n.id === 1) continue;
       const live = resolveBoundNodeLiveState(n);
       if (!live.online) continue;
-      const devId = `node_${n.id}`;
+      const boardKey = (n.boundMac || n.mac || live.matchedDevice?.mac || `node_${n.id}`).trim().toUpperCase();
+      if (seenBoardKeys.has(boardKey)) continue;
+      seenBoardKeys.add(boardKey);
+
+      const devId = `node_board_${boardKey.replace(/[:]/g, '')}`;
       const effectiveKey = live.imageKey;
       const effectiveVer = live.version;
       const ev = this.evaluateVersion(effectiveKey, effectiveVer);
       map.set(devId, {
         id: devId,
         nodeId: n.id,
-        name: getBatteryDisplayName(n.id, live.name, n.bmsName),
+        name: n.name || live.name || `Node #${n.id}`,
         role: effectiveKey ? inferRoleFromKey(effectiveKey) : 'node',
         imageKey: effectiveKey,
         chip: live.chip || inferChipFromKey(effectiveKey) || '',

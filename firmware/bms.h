@@ -632,35 +632,118 @@ inline String readBMSDeviceName(int slotIdx) {
   return resolved;
 }
 
-// MOSFET control (0xE1)
-inline void controlMOSFET(uint8_t mask, int slotIdx) {
-  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
-  BmsSlot& sl = bmsSlots[slotIdx];
-  uint8_t cmd[9] = {0xDD, 0x5A, 0xE1, 0x02, 0x00, mask, 0x00, 0x00, 0x77};
-  uint16_t checksum = jbdChecksum(&cmd[2], 4);
-  cmd[6] = (checksum >> 8) & 0xFF;
-  cmd[7] = checksum & 0xFF;
+// ─── JBD Write Frame Builder & Safety Validations ───────────────
+inline unsigned long lastBmsWriteTimeMs = 0;
 
-  if (sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) {
+inline bool canWriteBms(String& error_msg) {
+  unsigned long now = millis();
+  if (lastBmsWriteTimeMs > 0 && (now - lastBmsWriteTimeMs < 30000UL)) {
+    unsigned long waitSec = (30000UL - (now - lastBmsWriteTimeMs)) / 1000UL + 1;
+    error_msg = "Захист від частого запису: зачекайте " + String(waitSec) + " с перед наступною командою";
+    return false;
+  }
+  return true;
+}
+
+inline std::vector<uint8_t> buildJbdWriteFrame(uint8_t address, const std::vector<uint8_t>& data) {
+  std::vector<uint8_t> frame;
+  uint8_t len = (uint8_t)data.size();
+  frame.reserve(7 + len);
+  frame.push_back(0xDD);
+  frame.push_back(0x5A);
+  frame.push_back(address);
+  frame.push_back(len);
+  for (uint8_t b : data) {
+    frame.push_back(b);
+  }
+  // Контрольна сума: Address + Length + Data...
+  uint16_t sum = address + len;
+  for (uint8_t b : data) {
+    sum += b;
+  }
+  uint16_t checksum = ((~sum) + 1) & 0xFFFF;
+  frame.push_back((uint8_t)(checksum >> 8));
+  frame.push_back((uint8_t)(checksum & 0xFF));
+  frame.push_back(0x77);
+  return frame;
+}
+
+inline bool validateEepromWrite(const BMS_Config& new_cfg, const BMS_Config& old_cfg, String& error_msg) {
+  if (new_cfg.covp <= new_cfg.cuvp) {
+    error_msg = "Помилка: перенапруга (COVP) має бути строго більшою за недонапругу (CUVP)";
+    return false;
+  }
+  if (new_cfg.covp < 2000 || new_cfg.covp > 4500) {
+    error_msg = "Помилка: напруга COVP виходить за межі безпеки (2000-4500 мВ)";
+    return false;
+  }
+  if (new_cfg.cuvp < 2000 || new_cfg.cuvp > 4500) {
+    error_msg = "Помилка: напруга CUVP виходить за межі безпеки (2000-4500 мВ)";
+    return false;
+  }
+  if (new_cfg.full_voltage <= new_cfg.end_of_voltage) {
+    error_msg = "Помилка: напруга повного заряду (full_voltage) має бути більшою за напругу кінця розряду (end_of_voltage)";
+    return false;
+  }
+  if (new_cfg.chgoc > 100000) {
+    error_msg = "Помилка: струм заряду перевищує 1000 А";
+    return false;
+  }
+  if (new_cfg.dsgoc > 100000) {
+    error_msg = "Помилка: струм розряду перевищує 1000 А";
+    return false;
+  }
+  return true;
+}
+
+// MOSFET control (0xE1)
+inline bool controlMOSFET(uint8_t mask, int slotIdx = 0, String* outError = nullptr) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) {
+    if (outError) *outError = "Invalid slot index";
+    return false;
+  }
+  // Перевірка маски: біт 0 = вимк. CHG (0x01), біт 1 = вимк. DSG (0x02)
+  if (mask > 0x03) {
+    if (outError) *outError = "Невірна маска MOSFET (допустимо 0x00..0x03)";
+    return false;
+  }
+
+  // Перевірка 30-секундного інтервалу між командами запису (захист від спаму)
+  String waitErr;
+  if (!canWriteBms(waitErr)) {
+    if (outError) *outError = waitErr;
+    Serial.printf("[BMS][S%d] MOSFET rate-limited: %s\n", slotIdx, waitErr.c_str());
+    return false;
+  }
+
+  std::vector<uint8_t> payload = {0x00, mask};
+  std::vector<uint8_t> frame = buildJbdWriteFrame(0xE1, payload);
+
+  BmsSlot& sl = bmsSlots[slotIdx];
+  if (sendBMSCommand(frame.data(), frame.size(), 550, slotIdx)) {
     if (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0xE1 && sl.bmsResponse[2] == 0x00) {
-      Serial.printf("[BMS][S%d] MOSFET command succeeded\n", slotIdx);
+      lastBmsWriteTimeMs = millis();
+      Serial.printf("[BMS][S%d] MOSFET command succeeded mask=0x%02X\n", slotIdx, mask);
+      return true;
     } else {
       Serial.printf("[BMS][S%d] MOSFET command failed reg=0x%02X status=0x%02X\n",
                     slotIdx, sl.bmsResponse[1], sl.bmsResponse[2]);
+      if (outError) *outError = "BMS повернула статус помилки для MOSFET";
+      return false;
     }
   }
+  if (outError) *outError = "BMS не відповіла на команду MOSFET";
+  return false;
 }
 
 // ─── EEPROM & Factory Mode Functions ──────────────────────────────
 inline bool enterFactoryMode(int slotIdx) {
   if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
   BmsSlot& sl = bmsSlots[slotIdx];
-  uint8_t cmd[9] = {0xDD, 0x5A, 0x00, 0x02, 0x56, 0x78, 0x00, 0x00, 0x77};
-  uint16_t checksum = jbdChecksum(&cmd[2], 4);
-  cmd[6] = (checksum >> 8) & 0xFF;
-  cmd[7] = checksum & 0xFF;
+  std::vector<uint8_t> data = {0x56, 0x78};
+  std::vector<uint8_t> frame = buildJbdWriteFrame(0x00, data);
   Serial.printf("[BMS][S%d] Entering factory mode...\n", slotIdx);
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) return false;
+  if (!sendBMSCommand(frame.data(), frame.size(), 550, slotIdx)) return false;
   return (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0x00 && sl.bmsResponse[2] == 0x00);
 }
 
@@ -687,12 +770,10 @@ inline bool readEEPROMReg(uint8_t regAddr, uint16_t &outValue, int slotIdx) {
 inline bool writeEEPROMReg(uint8_t regAddr, uint16_t value, int slotIdx) {
   if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
   BmsSlot& sl = bmsSlots[slotIdx];
-  uint8_t cmd[9] = {0xDD, 0x5A, regAddr, 0x02, (uint8_t)(value >> 8), (uint8_t)(value & 0xFF), 0x00, 0x00, 0x77};
-  uint16_t checksum = jbdChecksum(&cmd[2], 4);
-  cmd[6] = (checksum >> 8) & 0xFF;
-  cmd[7] = checksum & 0xFF;
+  std::vector<uint8_t> data = {(uint8_t)(value >> 8), (uint8_t)(value & 0xFF)};
+  std::vector<uint8_t> frame = buildJbdWriteFrame(regAddr, data);
 
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) {
+  if (!sendBMSCommand(frame.data(), frame.size(), 550, slotIdx)) {
     return false;
   }
 
@@ -708,21 +789,20 @@ inline bool writeEEPROMReg(uint8_t regAddr, uint16_t value, int slotIdx) {
 inline bool exitFactoryModeSave(int slotIdx) {
   if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
   BmsSlot& sl = bmsSlots[slotIdx];
-  uint8_t cmd[9] = {0xDD, 0x5A, 0x01, 0x02, 0x28, 0x28, 0x00, 0x00, 0x77};
-  uint16_t checksum = jbdChecksum(&cmd[2], 4);
-  cmd[6] = (checksum >> 8) & 0xFF;
-  cmd[7] = checksum & 0xFF;
+  std::vector<uint8_t> data = {0x28, 0x28};
+  std::vector<uint8_t> frame = buildJbdWriteFrame(0x01, data);
   Serial.printf("[BMS][S%d] Exiting factory mode with save...\n", slotIdx);
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) return false;
+  if (!sendBMSCommand(frame.data(), frame.size(), 550, slotIdx)) return false;
   return (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0x01 && sl.bmsResponse[2] == 0x00);
 }
 
 inline bool exitFactoryModeWithoutSave(int slotIdx) {
   if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
   BmsSlot& sl = bmsSlots[slotIdx];
-  uint8_t cmd[9] = {0xDD, 0x5A, 0x01, 0x02, 0x00, 0x00, 0xFF, 0xFD, 0x77};
+  std::vector<uint8_t> data = {0x00, 0x00};
+  std::vector<uint8_t> frame = buildJbdWriteFrame(0x01, data);
   Serial.printf("[BMS][S%d] Exiting factory mode without save...\n", slotIdx);
-  if (!sendBMSCommand(cmd, sizeof(cmd), 550, slotIdx)) return false;
+  if (!sendBMSCommand(frame.data(), frame.size(), 550, slotIdx)) return false;
   return (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0x01 && sl.bmsResponse[2] == 0x00);
 }
 

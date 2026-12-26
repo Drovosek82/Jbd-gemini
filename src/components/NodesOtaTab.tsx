@@ -243,12 +243,17 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     const mqttNodes = mqttCloudService.lastState?.nodes || [];
     const wifiNodes = esp32WifiService.nodesList || [];
 
+    const seenBoardKeys = new Set<string>();
     for (let id = 2; id <= 10; id++) {
       const mn = mqttLive ? mqttNodes.find((n: any) => n.id === id) : undefined;
       const wn = wifiLive ? wifiNodes.find((n) => n.id === id) : undefined;
       if (mn?.local || wn?.local) continue;
 
       const activeNode = wn || mn;
+      if (!activeNode) continue;
+      const boardKey = (activeNode.boundMac || activeNode.mac || mn?.boundMac || mn?.mac || wn?.boundMac || wn?.mac || `node_${id}`).trim().toUpperCase();
+      if (seenBoardKeys.has(boardKey)) continue;
+      seenBoardKeys.add(boardKey);
       const live = resolveBoundNodeLiveState(
         activeNode
           ? {

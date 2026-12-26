@@ -218,6 +218,7 @@ inline bool writeLocalEeprom(int slotIdx, int logNodeId, const uint16_t regs[MES
       sl.data.eepromRead = true;
     }
     eepromGuard.commitAndExit(true);
+    lastBmsWriteTimeMs = millis();
     outStatus = 0;
     if (outWrittenCount) *outWrittenCount = writtenCnt;
     unsigned long dur = millis() - t0;
