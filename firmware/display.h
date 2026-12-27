@@ -449,53 +449,51 @@ static void _encodeUa(const char* src, char* dst, size_t dstSize) {
   }
   dst[out] = '\0';
 }
+#endif
+
+static inline void _encodeUiText(const char* src, char* dst, size_t dstSize) {
+#if !defined(FW_LANG_EN)
+  _encodeUa(src, dst, dstSize);
+#else
+  if (!dst || dstSize == 0) return;
+  size_t out = 0;
+  size_t i = 0;
+  if (src) {
+    while (src[i] && out < dstSize - 1) {
+      uint8_t c = (uint8_t)src[i++];
+      if (c >= 0x20 && c <= 0x7E) {
+        dst[out++] = (char)c;
+      } else if ((c & 0xE0) == 0xC0) {
+        if (src[i]) i++;
+        dst[out++] = '?';
+      } else if ((c & 0xF0) == 0xE0) {
+        if (src[i]) i++;
+        if (src[i]) i++;
+        dst[out++] = '?';
+      } else if ((c & 0xF8) == 0xF0) {
+        if (src[i]) i++;
+        if (src[i]) i++;
+        if (src[i]) i++;
+        dst[out++] = '?';
+      } else {
+        dst[out++] = '?';
+      }
+    }
+  }
+  dst[out] = '\0';
+#endif
+}
 
 static inline void _drawTextUi(lgfx::LGFXBase& target, UiFontPtr font,
                                int16_t x, int16_t y, const char* text,
                                uint16_t color, uint8_t datum = TL_DATUM) {
   char enc[128];
-  _encodeUa(text, enc, sizeof(enc));
+  _encodeUiText(text, enc, sizeof(enc));
   target.setFont(font);
   target.setTextDatum(datum);
   target.setTextColor(color);
   target.drawString(enc, x, y);
 }
-#else
-static inline void _drawTextUi(lgfx::LGFXBase& target, UiFontPtr font,
-                               int16_t x, int16_t y, const char* text,
-                               uint16_t color, uint8_t datum = TL_DATUM) {
-  char enc[128];
-  size_t out = 0;
-  size_t i = 0;
-  if (text) {
-    while (text[i] && out < sizeof(enc) - 1) {
-      uint8_t c = (uint8_t)text[i++];
-      if (c >= 0x20 && c <= 0x7E) {
-        enc[out++] = (char)c;
-      } else if ((c & 0xE0) == 0xC0) {
-        if (text[i]) i++;
-        enc[out++] = '?';
-      } else if ((c & 0xF0) == 0xE0) {
-        if (text[i]) i++;
-        if (text[i]) i++;
-        enc[out++] = '?';
-      } else if ((c & 0xF8) == 0xF0) {
-        if (text[i]) i++;
-        if (text[i]) i++;
-        if (text[i]) i++;
-        enc[out++] = '?';
-      } else {
-        enc[out++] = '?';
-      }
-    }
-  }
-  enc[out] = '\0';
-  target.setFont(font);
-  target.setTextDatum(datum);
-  target.setTextColor(color);
-  target.drawString(enc, x, y);
-}
-#endif
 
 static inline void _sprTextUi(int16_t yOff, int16_t x, int16_t screenY,
                               const char* text, uint16_t color,
@@ -777,6 +775,27 @@ static void _drawLoadBar(int16_t yOff, int16_t x, int16_t y, int16_t w, int16_t 
   }
 }
 
+static inline int16_t _uiTextWidth(const char* text, UiFontPtr font) {
+  if (!_spr || !text || !text[0]) return 0;
+  char enc[128];
+  _encodeUiText(text, enc, sizeof(enc));
+  _spr->setFont(font);
+  return (int16_t)_spr->textWidth(enc);
+}
+
+static inline int16_t _uiFontHeight(UiFontPtr font) {
+  if (!_spr) return 14;
+  _spr->setFont(font);
+  int16_t h = (int16_t)_spr->fontHeight();
+  return h > 0 ? h : 14;
+}
+
+static inline int16_t _asciiTextWidth(const char* text, const lgfx::IFont* font) {
+  if (!_spr || !text || !text[0]) return 0;
+  _spr->setFont(font);
+  return (int16_t)_spr->textWidth(text);
+}
+
 static void _utf8TruncateChars(const char* src, size_t maxChars, char* out, size_t outSize) {
   if (!out || outSize == 0) return;
   out[0] = '\0';
@@ -798,6 +817,192 @@ static void _utf8TruncateChars(const char* src, size_t maxChars, char* out, size
     chars++;
   }
   out[oi] = '\0';
+}
+
+static void _utf8TruncateWidth(const char* src, UiFontPtr font, int16_t maxWidthPx,
+                              char* out, size_t outSize) {
+  if (!out || outSize == 0) return;
+  out[0] = '\0';
+  if (!src || !src[0]) return;
+  if (!_spr || maxWidthPx <= 0) {
+    _utf8TruncateChars(src, outSize > 1 ? outSize - 1 : 0, out, outSize);
+    return;
+  }
+
+  size_t srcLen = strlen(src);
+  size_t copyLen = srcLen < outSize - 1 ? srcLen : outSize - 1;
+  memcpy(out, src, copyLen);
+  out[copyLen] = '\0';
+  // Ensure we did not cut mid UTF-8 sequence
+  while (copyLen > 0 && ((uint8_t)out[copyLen - 1] & 0xC0) == 0x80) copyLen--;
+  if (copyLen > 0 && ((uint8_t)out[copyLen - 1] & 0x80) != 0) {
+    uint8_t lead = (uint8_t)out[copyLen - 1];
+    size_t seq = ((lead & 0xE0) == 0xC0) ? 2 : ((lead & 0xF0) == 0xE0) ? 3 : ((lead & 0xF8) == 0xF0) ? 4 : 1;
+    if (copyLen - 1 + seq > srcLen) copyLen--;
+  }
+  out[copyLen] = '\0';
+
+  if (_uiTextWidth(out, font) <= maxWidthPx && copyLen == srcLen) {
+    return;
+  }
+
+  size_t offsets[128];
+  size_t charCnt = 0;
+  size_t si = 0;
+  while (src[si] != '\0' && charCnt < 127) {
+    uint8_t b = (uint8_t)src[si];
+    size_t seq = 1;
+    if ((b & 0xE0) == 0xC0) seq = 2;
+    else if ((b & 0xF0) == 0xE0) seq = 3;
+    else if ((b & 0xF8) == 0xF0) seq = 4;
+    bool ok = true;
+    for (size_t k = 0; k < seq; k++) {
+      if (src[si + k] == '\0') { ok = false; break; }
+    }
+    if (!ok) break;
+    offsets[charCnt++] = si;
+    si += seq;
+  }
+  offsets[charCnt] = si;
+
+  size_t bestBytes = 0;
+  for (size_t c = charCnt; c > 0; c--) {
+    size_t bytes = offsets[c];
+    if (bytes + 4 >= outSize) continue;
+    memcpy(out, src, bytes);
+    if (c < charCnt) {
+      out[bytes] = '.';
+      out[bytes + 1] = '.';
+      out[bytes + 2] = '.';
+      out[bytes + 3] = '\0';
+    } else {
+      out[bytes] = '\0';
+    }
+    if (_uiTextWidth(out, font) <= maxWidthPx) {
+      bestBytes = bytes;
+      if (c == charCnt) return;
+      return;
+    }
+  }
+  (void)bestBytes;
+  out[0] = '\0';
+}
+
+static uint8_t _wrapTwoLinesUi(const char* src, UiFontPtr font, int16_t maxWidthPx,
+                               char* line1, size_t l1Sz, char* line2, size_t l2Sz) {
+  if (line1 && l1Sz > 0) line1[0] = '\0';
+  if (line2 && l2Sz > 0) line2[0] = '\0';
+  if (!src || !src[0] || !line1 || l1Sz == 0) return 0;
+
+  if (!_spr || maxWidthPx <= 0 || _uiTextWidth(src, font) <= maxWidthPx) {
+    _utf8TruncateWidth(src, font, maxWidthPx, line1, l1Sz);
+    return 1;
+  }
+
+  size_t offsets[128];
+  size_t charCnt = 0;
+  size_t si = 0;
+  while (src[si] != '\0' && charCnt < 127) {
+    uint8_t b = (uint8_t)src[si];
+    size_t seq = 1;
+    if ((b & 0xE0) == 0xC0) seq = 2;
+    else if ((b & 0xF0) == 0xE0) seq = 3;
+    else if ((b & 0xF8) == 0xF0) seq = 4;
+    bool ok = true;
+    for (size_t k = 0; k < seq; k++) {
+      if (src[si + k] == '\0') { ok = false; break; }
+    }
+    if (!ok) break;
+    offsets[charCnt++] = si;
+    si += seq;
+  }
+  offsets[charCnt] = si;
+
+  size_t splitBytes = 0;
+  size_t lastSpaceBytes = 0;
+  char tmp[128];
+  for (size_t c = 1; c <= charCnt; c++) {
+    size_t b = offsets[c];
+    if (b >= sizeof(tmp) || b >= l1Sz) break;
+    memcpy(tmp, src, b);
+    tmp[b] = '\0';
+    if (_uiTextWidth(tmp, font) > maxWidthPx) break;
+    splitBytes = b;
+    if (c < charCnt && (src[b] == ' ' || src[b] == ',')) {
+      lastSpaceBytes = b + ((src[b] == ',') ? 1 : 0);
+    }
+  }
+
+  size_t cut = (lastSpaceBytes > 0) ? lastSpaceBytes : splitBytes;
+  if (cut == 0 && charCnt > 0) cut = offsets[1];
+  if (cut >= l1Sz) cut = l1Sz - 1;
+  memcpy(line1, src, cut);
+  line1[cut] = '\0';
+  while (cut > 0 && line1[cut - 1] == ' ') line1[--cut] = '\0';
+
+  const char* rest = src + ((lastSpaceBytes > 0) ? lastSpaceBytes : splitBytes);
+  while (*rest == ' ') rest++;
+  if (*rest != '\0' && line2 && l2Sz > 0) {
+    _utf8TruncateWidth(rest, font, maxWidthPx, line2, l2Sz);
+    if (line2[0] != '\0') return 2;
+  }
+  return 1;
+}
+
+static uint8_t _drawWrappedUiText(int16_t yOff, int16_t x, int16_t screenY,
+                                  const char* text, uint16_t color,
+                                  uint8_t datum, UiFontPtr font,
+                                  int16_t maxWidthPx, int16_t lineGap = 1) {
+  char l1[96], l2[96];
+  uint8_t lines = _wrapTwoLinesUi(text, font, maxWidthPx, l1, sizeof(l1), l2, sizeof(l2));
+  if (lines >= 1 && l1[0] != '\0') {
+    _sprTextUi(yOff, x, screenY, l1, color, datum, font);
+  }
+  if (lines >= 2 && l2[0] != '\0') {
+    int16_t fh = _uiFontHeight(font);
+    _sprTextUi(yOff, x, screenY + fh + lineGap, l2, color, datum, font);
+  }
+  return lines;
+}
+
+static void _formatProtectionWords(uint16_t ps, char* out, size_t outSize) {
+  if (!out || outSize == 0) return;
+  out[0] = '\0';
+  if (ps == 0) return;
+
+  const char* names[13] = {
+    STR_DISP_PROT_BIT0,  STR_DISP_PROT_BIT1,  STR_DISP_PROT_BIT2,  STR_DISP_PROT_BIT3,
+    STR_DISP_PROT_BIT4,  STR_DISP_PROT_BIT5,  STR_DISP_PROT_BIT6,  STR_DISP_PROT_BIT7,
+    STR_DISP_PROT_BIT8,  STR_DISP_PROT_BIT9,  STR_DISP_PROT_BIT10, STR_DISP_PROT_BIT11,
+    STR_DISP_PROT_BIT12
+  };
+
+  size_t pos = 0;
+  for (uint8_t bit = 0; bit < 13; bit++) {
+    if ((ps & (1U << bit)) == 0) continue;
+    const char* part = names[bit];
+    size_t plen = strlen(part);
+    if (pos > 0) {
+      if (pos + 2 >= outSize) break;
+      out[pos++] = ',';
+      out[pos++] = ' ';
+    }
+    if (pos + plen >= outSize) {
+      size_t rem = outSize - pos - 1;
+      if (rem > 0) {
+        memcpy(out + pos, part, rem);
+        pos += rem;
+      }
+      break;
+    }
+    memcpy(out + pos, part, plen);
+    pos += plen;
+  }
+  out[pos] = '\0';
+
+  if (pos == 0) {
+    snprintf(out, outSize, STR_DISP_PROT_FALLBACK_FMT, ps);
+  }
 }
 
 #if defined(FW_ROLE_NODE)
@@ -870,14 +1075,26 @@ static void _renderNodeDashboard() {
     snprintf(hdrBuf, sizeof(hdrBuf), STR_HDR_NODE_SLOT_OFF_FMT, (int)(slotIdx + 1));
   }
 
+  const char* stateStr = isChg ? STR_STATE_CHARGE : isDsg ? STR_STATE_DISCHARGE : STR_STATE_IDLE;
+  int16_t stateW = _uiTextWidth(stateStr, UI_FONT_SM);
+  int16_t nameMaxW = (SCRW - 14) - stateW - 6 - 64;
+  if (nameMaxW < 36) nameMaxW = 36;
   String dispName = getBatteryDisplayName(
       (uint8_t)(sl.virtualNodeId >= 2 ? sl.virtualNodeId : nodeId),
       sl.name.length() > 0 ? sl.name.c_str() : nodeName.c_str(),
       sl.bmsName.c_str());
-  char shortName[40];
-  _utf8TruncateChars(dispName.c_str(), 12, shortName, sizeof(shortName));
-  char shortBms[40];
-  _utf8TruncateChars(sl.bmsName.c_str(), 16, shortBms, sizeof(shortBms));
+  char shortName[48];
+  _utf8TruncateWidth(dispName.c_str(), UI_FONT_SM, nameMaxW, shortName, sizeof(shortName));
+  char shortBms[48];
+  _utf8TruncateWidth(sl.bmsName.c_str(), UI_FONT_SM, SCRW - 14 - 64, shortBms, sizeof(shortBms));
+  bool hasBmsSub = (shortBms[0] != '\0' && strcmp(shortBms, shortName) != 0);
+  int16_t fhSm = _uiFontHeight(UI_FONT_SM);
+  int16_t nameY = 33;
+  int16_t bmsY = nameY + fhSm + 1;
+  int16_t voltY = hasBmsSub ? (bmsY + fhSm + 1) : (nameY + fhSm + 3);
+  if (voltY > 64) voltY = 64;
+  int16_t ahY = voltY + 23;
+  if (ahY > 88) ahY = 88;
 
   char socVoltBuf[16];
   snprintf(socVoltBuf, sizeof(socVoltBuf), "%.2f V", volt);
@@ -927,17 +1144,16 @@ static void _renderNodeDashboard() {
     uint16_t socCol = conn ? _socColor(soc) : COLOR_OFFLINE;
     _drawBattery(yOff, 14, 36, 40, 62, soc, socCol, socCol, false, !conn, ps != 0, false);
 
-    _sprTextUi(yOff, 64, 35, shortName, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, SCRW - 14, 35,
-               isChg ? STR_STATE_CHARGE : isDsg ? STR_STATE_DISCHARGE : STR_STATE_IDLE,
+    _sprTextUi(yOff, 64, nameY, shortName, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, SCRW - 14, nameY, stateStr,
                isChg ? COLOR_GREEN : isDsg ? COLOR_YELLOW : COLOR_MUTED,
                TR_DATUM, UI_FONT_SM);
-    if (shortBms[0] != '\0' && strcmp(shortBms, shortName) != 0) {
-      _sprTextUi(yOff, 64, 49, shortBms, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    if (hasBmsSub) {
+      _sprTextUi(yOff, 64, bmsY, shortBms, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
     }
 
-    _sprTextAscii(yOff, 64, 62, socVoltBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
-    _sprTextAscii(yOff, 64, 88, ahBuf, COLOR_MUTED, TL_DATUM, &fonts::Font2);
+    _sprTextAscii(yOff, 64, voltY, socVoltBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
+    _sprTextAscii(yOff, 64, ahY, ahBuf, COLOR_MUTED, TL_DATUM, &fonts::Font2);
 
     _drawCard(yOff, 6, 112, SCRW - 12, 70, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 117, STR_LBL_CURRENT, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
@@ -967,15 +1183,18 @@ static void _renderNodeDashboard() {
 
     if (nodeId == 1 || sl.virtualNodeId == 1) {
       _drawAlertIcon(yOff, 14, 235, COLOR_RED);
-      _sprTextUi(yOff, 28, 234, STR_NODE_ID1_RESERVED_WARN, COLOR_RED, TL_DATUM, UI_FONT_SM);
+      char warnClip[64];
+      _utf8TruncateWidth(STR_NODE_ID1_RESERVED_WARN, UI_FONT_SM, SCRW - 36, warnClip, sizeof(warnClip));
+      _sprTextUi(yOff, 28, 234, warnClip, COLOR_RED, TL_DATUM, UI_FONT_SM);
     } else if (ps == 0) {
       _drawCheckIcon(yOff, 14, 236, COLOR_GREEN);
       _sprTextUi(yOff, 28, 234, STR_PROT_OK, COLOR_GREEN, TL_DATUM, UI_FONT_SM);
     } else {
       _drawAlertIcon(yOff, 14, 235, COLOR_RED);
-      char psBuf[32];
-      snprintf(psBuf, sizeof(psBuf), STR_PROT_ACTIVE_FMT, ps);
-      _sprTextUi(yOff, 28, 234, psBuf, COLOR_RED, TL_DATUM, UI_FONT_SM);
+      char psFull[128], psClip[96];
+      _formatProtectionWords(ps, psFull, sizeof(psFull));
+      _utf8TruncateWidth(psFull, UI_FONT_SM, SCRW - 36, psClip, sizeof(psClip));
+      _sprTextUi(yOff, 28, 234, psClip, COLOR_RED, TL_DATUM, UI_FONT_SM);
     }
 
     _drawCard(yOff, 6, 256, SCRW - 12, 42, COLOR_CARD, COLOR_BORDER, 8);
@@ -1157,7 +1376,7 @@ static void _renderNodeStatus() {
   char hwBuf[44];
   snprintf(hwBuf, sizeof(hwBuf), "v%s | Heap: %d KB", FW_VERSION, (int)(ESP.getFreeHeap() / 1024));
 
-  char pgBuf[20];
+  char pgBuf[32];
   snprintf(pgBuf, sizeof(pgBuf), STR_FMT_PAGE_OF_3, 3);
 
   uint8_t activeList[MAX_LOCAL_BMS];
@@ -1175,28 +1394,36 @@ static void _renderNodeStatus() {
       _sprTextUi(yOff, SCRW - 8, 12, badgeBuf, COLOR_ACC, MR_DATUM, UI_FONT_SM);
     }
 
+    char lineClip[64];
     _drawCard(yOff, 6, 28, SCRW - 12, 64, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 34, STR_LBL_WIFI_LINK, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 52, wfBuf, wifiConnected ? COLOR_GREEN : COLOR_TEXT, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 70, apBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(wfBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 52, lineClip, wifiConnected ? COLOR_GREEN : COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(apBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 70, lineClip, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 98, SCRW - 12, 74, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 104, STR_LBL_BLE_BMS, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
     for (int i = 0; i < MAX_LOCAL_BMS && i < 3; i++) {
-      _sprTextUi(yOff, 14, 121 + i * 16, slotBufs[i], slotCols[i], TL_DATUM, UI_FONT_SM);
+      _utf8TruncateWidth(slotBufs[i], UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+      _sprTextUi(yOff, 14, 121 + i * 16, lineClip, slotCols[i], TL_DATUM, UI_FONT_SM);
     }
 
     _drawCard(yOff, 6, 178, SCRW - 12, 72, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 184, STR_LBL_ESPNOW_NET, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 202, rBuf, nodeId == 1 ? COLOR_RED : COLOR_ACC, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 218, chBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 234,
-               nodeId == 1 ? STR_NODE_ID1_RESERVED_WARN : (hubOk ? STR_HUB_ONLINE : STR_HUB_WAITING),
+    _utf8TruncateWidth(rBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 202, lineClip, nodeId == 1 ? COLOR_RED : COLOR_ACC, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(chBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 218, lineClip, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    const char* hubLine = nodeId == 1 ? STR_NODE_ID1_RESERVED_WARN : (hubOk ? STR_HUB_ONLINE : STR_HUB_WAITING);
+    _utf8TruncateWidth(hubLine, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 234, lineClip,
                nodeId == 1 ? COLOR_RED : (hubOk ? COLOR_GREEN : COLOR_YELLOW), TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 256, SCRW - 12, 42, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 261, STR_LBL_ESP_MEM, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 278, hwBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(hwBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 278, lineClip, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
     _sprTextUi(yOff, 10, 310, pgBuf, COLOR_MUTED, ML_DATUM, UI_FONT_SM);
     _drawPageDots(yOff, 2, 3, SCRW - 10, 310);
@@ -1397,14 +1624,35 @@ static void _renderHubOverview() {
       char devTop[24];
       snprintf(devTop, sizeof(devTop), STR_FMT_ESP32_TOP, (int)dTot, (int)dOnl);
       _drawTopBarBase(yOff, "JBD BMS");
-      _spr->fillCircle(94, 12, 3, wifiConnected ? COLOR_GREEN : COLOR_OFFLINE);
-      _sprTextAscii(yOff, 99, 12, "W", wifiConnected ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
+
+      int16_t titleRight = 6 + _uiTextWidth("JBD BMS", UI_FONT_MD);
+      int16_t cntW = _asciiTextWidth(cntBuf, &fonts::Font2);
+      int16_t rightLimit = SCRW - 6 - cntW - 6;
+      int16_t xStart = titleRight + 6;
+      int16_t step = 19;
+      int16_t wmeEnd = xStart + 3 + 2 * step + 5 + 6;
+      if (wmeEnd > rightLimit) {
+        step = 16;
+        wmeEnd = xStart + 3 + 2 * step + 5 + 6;
+      }
+
+      int16_t wx = xStart + 3;
+      int16_t mx = wx + step;
+      int16_t ex = mx + step;
+      _spr->fillCircle(wx, 12, 3, wifiConnected ? COLOR_GREEN : COLOR_OFFLINE);
+      _sprTextAscii(yOff, wx + 5, 12, "W", wifiConnected ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
       uint16_t mqCol = mqttConnected ? COLOR_GREEN : mqttEnabled ? COLOR_YELLOW : COLOR_OFFLINE;
-      _spr->fillCircle(114, 12, 3, mqCol);
-      _sprTextAscii(yOff, 119, 12, "M", mqttConnected ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
-      _spr->fillCircle(134, 12, 3, meshInitialized ? COLOR_GREEN : COLOR_OFFLINE);
-      _sprTextAscii(yOff, 139, 12, "E", meshInitialized ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
-      _sprTextAscii(yOff, 154, 12, devTop, COLOR_ACC, ML_DATUM, &fonts::Font0);
+      _spr->fillCircle(mx, 12, 3, mqCol);
+      _sprTextAscii(yOff, mx + 5, 12, "M", mqttConnected ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
+      _spr->fillCircle(ex, 12, 3, meshInitialized ? COLOR_GREEN : COLOR_OFFLINE);
+      _sprTextAscii(yOff, ex + 5, 12, "E", meshInitialized ? COLOR_TEXT : COLOR_MUTED, ML_DATUM, &fonts::Font0);
+
+      int16_t devX = wmeEnd + 5;
+      int16_t devW = _asciiTextWidth(devTop, &fonts::Font0);
+      if (devX + devW <= rightLimit) {
+        _sprTextAscii(yOff, devX, 12, devTop, COLOR_ACC, ML_DATUM, &fonts::Font0);
+      }
+
       _sprTextAscii(yOff, SCRW - 6, 12, cntBuf,
                     onlineCnt > 0 ? COLOR_GREEN : COLOR_MUTED, MR_DATUM, &fonts::Font2);
     }
@@ -1441,25 +1689,38 @@ static void _renderHubOverview() {
       uint16_t stCol = !onl ? COLOR_OFFLINE : (!bmsOk ? COLOR_YELLOW : (flt ? COLOR_RED : _socColor(hubNodes[idx].soc)));
       _drawCard(yOff, 10, 148, SCRW - 20, 118, COLOR_CARD, COLOR_ACC, 8);
       _drawBattery(yOff, 22, 160, 52, 84, bmsOk ? hubNodes[idx].soc : 0, stCol, onl ? stCol : COLOR_OFFLINE, false, !bmsOk, flt, true);
+
+      const int16_t txtX = 86;
+      const int16_t txtMaxW = (SCRW - 14) - txtX;
+      int16_t fhMd = _uiFontHeight(UI_FONT_MD);
+      int16_t fhSm = _uiFontHeight(UI_FONT_SM);
+
       String dn = getBatteryDisplayName(idx + 1, hubNodes[idx].name, hubNodes[idx].bmsName);
-      char shortN[40];
-      _utf8TruncateChars(dn.c_str(), 10, shortN, sizeof(shortN));
-      _sprTextUi(yOff, 86, 162, shortN, COLOR_TEXT, TL_DATUM, UI_FONT_MD);
-      if (hubNodes[idx].bmsName[0] != '\0') {
-        char shortB[40];
-        _utf8TruncateChars(hubNodes[idx].bmsName, 14, shortB, sizeof(shortB));
-        _sprTextUi(yOff, 86, 182, shortB, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+      char shortN[48];
+      _utf8TruncateWidth(dn.c_str(), UI_FONT_MD, txtMaxW, shortN, sizeof(shortN));
+      int16_t nameY = 158;
+      _sprTextUi(yOff, txtX, nameY, shortN, COLOR_TEXT, TL_DATUM, UI_FONT_MD);
+
+      char shortB[48];
+      _utf8TruncateWidth(hubNodes[idx].bmsName, UI_FONT_SM, txtMaxW, shortB, sizeof(shortB));
+      bool hasBmsSub = (shortB[0] != '\0' && strcmp(shortB, dn.c_str()) != 0 && strcmp(shortB, shortN) != 0);
+      int16_t bmsY = nameY + fhMd + 2;
+      if (hasBmsSub) {
+        _sprTextUi(yOff, txtX, bmsY, shortB, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
       }
+      int16_t infoY = hasBmsSub ? (bmsY + fhSm + 4) : (nameY + fhMd + 6);
       if (bmsOk) {
-        char cStr[24];
+        char cStr[28], cClip[28];
         if (hubNodes[idx].limitA > 0) snprintf(cStr, sizeof(cStr), STR_FMT_CURR_LIMIT, fabsf(hubNodes[idx].current), (unsigned)hubNodes[idx].limitA);
         else snprintf(cStr, sizeof(cStr), "%.1f V  %+.1f A", hubNodes[idx].totalVoltage, hubNodes[idx].current);
-        _sprTextUi(yOff, 86, 206, cStr, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+        _utf8TruncateWidth(cStr, UI_FONT_SM, txtMaxW, cClip, sizeof(cClip));
+        _sprTextUi(yOff, txtX, infoY, cClip, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
         if (hubNodes[idx].limitA > 0) {
-          _drawLoadBar(yOff, 86, 226, 128, 6, fabsf(hubNodes[idx].current), hubNodes[idx].limitA, hubNodes[idx].loadState);
+          _drawLoadBar(yOff, txtX, infoY + fhSm + 4, txtMaxW, 6, fabsf(hubNodes[idx].current), hubNodes[idx].limitA, hubNodes[idx].loadState);
         }
       } else {
-        _sprTextUi(yOff, 86, 210, onl ? STR_BMS_DISCONNECTED_SHORT : STR_STATUS_OFFLINE, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+        _drawWrappedUiText(yOff, txtX, infoY, onl ? STR_BMS_DISCONNECTED_SHORT : STR_STATUS_OFFLINE,
+                           COLOR_MUTED, TL_DATUM, UI_FONT_SM, txtMaxW, 1);
       }
     } else if (knownListCnt <= 5) {
       int16_t slotW = (SCRW - 12) / knownListCnt;
@@ -1480,8 +1741,8 @@ static void _renderHubOverview() {
           else stCol = _socColor(hubNodes[idx].soc);
         }
         String dn = getBatteryDisplayName(idx + 1, hubNodes[idx].name, hubNodes[idx].bmsName);
-        char shortN[40];
-        _utf8TruncateChars(dn.c_str(), 10, shortN, sizeof(shortN));
+        char shortN[48];
+        _utf8TruncateWidth(dn.c_str(), UI_FONT_SM, slotW - 4, shortN, sizeof(shortN));
         _drawBattery(yOff, bx, by, batW, 74,
                      bmsOk ? hubNodes[idx].soc : 0,
                      stCol, onl ? stCol : COLOR_OFFLINE,
@@ -1515,8 +1776,8 @@ static void _renderHubOverview() {
         }
 
         String dn = getBatteryDisplayName(idx + 1, hubNodes[idx].name, hubNodes[idx].bmsName);
-        char shortN[40];
-        _utf8TruncateChars(dn.c_str(), 10, shortN, sizeof(shortN));
+        char shortN[48];
+        _utf8TruncateWidth(dn.c_str(), UI_FONT_SM, 43, shortN, sizeof(shortN));
         _drawBattery(yOff, bx, by, 38, 44,
                      bmsOk ? hubNodes[idx].soc : 0,
                      stCol, onl ? stCol : COLOR_OFFLINE,
@@ -1532,7 +1793,9 @@ static void _renderHubOverview() {
     if (warnType == 0) _drawCheckIcon(yOff, 14, 282, COLOR_GREEN);
     else if (warnType == 1) _drawAlertIcon(yOff, 14, 281, COLOR_RED);
     else _drawAlertIcon(yOff, 14, 281, COLOR_YELLOW);
-    _sprTextUi(yOff, 29, 287, warnBuf, warnCol, ML_DATUM, UI_FONT_SM);
+    char warnClip[64];
+    _utf8TruncateWidth(warnBuf, UI_FONT_SM, SCRW - 40, warnClip, sizeof(warnClip));
+    _sprTextUi(yOff, 29, 287, warnClip, warnCol, ML_DATUM, UI_FONT_SM);
 
     _sprTextAscii(yOff, 10, 310, chBuf, COLOR_MUTED, ML_DATUM, &fonts::Font0);
     _drawPageDots(yOff, 0, 3, SCRW - 10, 310);
@@ -1594,57 +1857,92 @@ static void _renderHubNodeDetail() {
            (onl && st) ? st->capacityRemaining : 0.0f,
            (onl && st) ? st->capacityTotal : 0.0f);
 
-  char pgBuf[20];
+  char pgBuf[32];
   snprintf(pgBuf, sizeof(pgBuf), STR_FMT_PAGE_OF_3, 2);
+
+  const char* stStr = !onl ? STR_STATUS_OFFLINE : (bmsOk ? STR_STATUS_ONLINE : STR_STATUS_NO_BMS);
+  uint16_t stCol = !onl ? COLOR_RED : (bmsOk ? COLOR_GREEN : COLOR_YELLOW);
+  int16_t stW = _uiTextWidth(stStr, UI_FONT_SM);
+  int16_t stLeft = SCRW - 8 - stW;
+  int16_t dotX = stLeft - 9; // 6px gap between dot right edge (dotX + 3) and text left edge
+  char hdrClip[40];
+  _utf8TruncateWidth(hdrBuf, UI_FONT_MD, dotX - 14, hdrClip, sizeof(hdrClip));
 
   for (uint8_t s = 0; s < 4; s++) {
     int16_t yOff = -(int16_t)(s * SPRITE_H);
     _beginSlice();
 
     if (s == 0) {
-      _drawTopBarBase(yOff, hdrBuf);
-      _spr->fillCircle(SCRW - 64, 12, 3, onl ? COLOR_GREEN : COLOR_RED);
-      _sprTextUi(yOff, SCRW - 8, 12, onl ? STR_STATUS_ONLINE : STR_STATUS_OFFLINE,
-                 onl ? COLOR_GREEN : COLOR_RED, MR_DATUM, UI_FONT_SM);
+      _drawTopBarBase(yOff, hdrClip);
+      _spr->fillCircle(dotX, 12, 3, stCol);
+      _sprTextUi(yOff, SCRW - 8, 12, stStr, stCol, MR_DATUM, UI_FONT_SM);
     }
 
     _drawCard(yOff, 6, 28, SCRW - 12, 118, COLOR_CARD, COLOR_BORDER, 8);
     uint16_t batCol = !onl ? COLOR_OFFLINE : (!bmsOk ? COLOR_YELLOW : (ps != 0 ? COLOR_RED : _socColor(soc)));
     _drawBattery(yOff, 16, 40, 52, 94, soc, batCol, batCol, false, !bmsOk, ps != 0, true);
 
+    const int16_t rX = 78;
+    const int16_t rMaxW = (SCRW - 12) - rX; // 150px right of battery icon, inside card border
+    const int16_t rCenterX = rX + rMaxW / 2;
+
     if (bmsOk && st) {
+      int16_t fhSm = _uiFontHeight(UI_FONT_SM);
+      int16_t fhMd = _uiFontHeight(UI_FONT_MD);
       String dispName = getBatteryDisplayName(selectedHubNode, st->name, st->bmsName);
-      char shortN[40];
-      _utf8TruncateChars(dispName.c_str(), 16, shortN, sizeof(shortN));
-      _sprTextUi(yOff, 80, 32, shortN, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
-      if (st->bmsName[0] != '\0' && strcmp(st->bmsName, dispName.c_str()) != 0) {
-        char shortB[40];
-        _utf8TruncateChars(st->bmsName, 18, shortB, sizeof(shortB));
-        _sprTextUi(yOff, 80, 45, shortB, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+      char shortN[48];
+      _utf8TruncateWidth(dispName.c_str(), UI_FONT_SM, rMaxW, shortN, sizeof(shortN));
+      int16_t nameY = 31;
+      _sprTextUi(yOff, rX, nameY, shortN, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+
+      char shortB[48];
+      _utf8TruncateWidth(st->bmsName, UI_FONT_SM, rMaxW, shortB, sizeof(shortB));
+      bool hasBmsSub = (shortB[0] != '\0' && strcmp(shortB, dispName.c_str()) != 0 && strcmp(shortB, shortN) != 0);
+      int16_t bmsY = nameY + fhSm + 1;
+      if (hasBmsSub) {
+        _sprTextUi(yOff, rX, bmsY, shortB, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
       }
-      _sprTextAscii(yOff, 80, 58, vBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
+
+      int16_t vY = hasBmsSub ? (bmsY + fhSm + 1) : (nameY + fhSm + 3);
+      if (vY > 65) vY = 65;
+      _sprTextAscii(yOff, rX, vY, vBuf, COLOR_TEXT, TL_DATUM, &fonts::Font4);
+
+      int16_t iY = vY + 23;
+      if (iY > 88) iY = 88;
       uint16_t iCol = (st->limitA > 0)
                         ? _loadBarColor(st->loadState, fabsf(curr), st->limitA)
                         : (curr > 0.15f ? COLOR_GREEN : curr < -0.15f ? COLOR_YELLOW : COLOR_TEXT);
       if (st->limitA > 0) {
-        _sprTextUi(yOff, 80, 82, iBuf, iCol, TL_DATUM, UI_FONT_MD);
-        _drawLoadBar(yOff, 80, 100, SCRW - 96, 5, fabsf(curr), st->limitA, st->loadState);
+        _sprTextUi(yOff, rX, iY, iBuf, iCol, TL_DATUM, UI_FONT_MD);
+        _drawLoadBar(yOff, rX, iY + fhMd + 1, rMaxW - 4, 5, fabsf(curr), st->limitA, st->loadState);
       } else {
-        _sprTextAscii(yOff, 80, 82, iBuf, iCol, TL_DATUM, &fonts::Font4);
+        _sprTextAscii(yOff, rX, iY, iBuf, iCol, TL_DATUM, &fonts::Font4);
       }
 
-      _drawThermometerIcon(yOff, 80, 110, tCol);
-      _sprTextUi(yOff, 94, 110, tBuf, tCol, TL_DATUM, UI_FONT_SM);
-      _sprTextAscii(yOff, SCRW - 14, 111, pBuf, COLOR_ACC, TR_DATUM, &fonts::Font2);
-      _sprTextAscii(yOff, 80, 129, cBuf, COLOR_MUTED, TL_DATUM, &fonts::Font2);
+      int16_t tY = iY + 24;
+      if (tY > 112) tY = 112;
+      int16_t pW = _asciiTextWidth(pBuf, &fonts::Font2);
+      int16_t tMaxW = (SCRW - 14 - pW - 4) - (rX + 14);
+      char tClip[32];
+      _utf8TruncateWidth(tBuf, UI_FONT_SM, tMaxW > 40 ? tMaxW : 40, tClip, sizeof(tClip));
+      _drawThermometerIcon(yOff, rX, tY, tCol);
+      _sprTextUi(yOff, rX + 14, tY, tClip, tCol, TL_DATUM, UI_FONT_SM);
+      _sprTextAscii(yOff, SCRW - 14, tY + 1, pBuf, COLOR_ACC, TR_DATUM, &fonts::Font2);
+      int16_t cY = tY + 18;
+      if (cY > 130) cY = 130;
+      _sprTextAscii(yOff, rX, cY, cBuf, COLOR_MUTED, TL_DATUM, &fonts::Font2);
     } else if (onl && st) {
       String dispName = getBatteryDisplayName(selectedHubNode, st->name, st->bmsName);
-      _sprTextUi(yOff, 152, 62, dispName.c_str(), COLOR_MUTED, MC_DATUM, UI_FONT_SM);
-      _sprTextUi(yOff, 152, 86, STR_BMS_DISCONNECTED_SHORT, COLOR_YELLOW, MC_DATUM, UI_FONT_SM);
-      _sprTextUi(yOff, 152, 108, STR_STATUS_DISC_SCAN, COLOR_MUTED, MC_DATUM, UI_FONT_SM);
+      uint8_t nLines = _drawWrappedUiText(yOff, rCenterX, 42, dispName.c_str(), COLOR_TEXT, TC_DATUM, UI_FONT_SM, rMaxW, 1);
+      int16_t fhSm = _uiFontHeight(UI_FONT_SM);
+      int16_t yBms = 42 + nLines * (fhSm + 1) + 4;
+      uint8_t bLines = _drawWrappedUiText(yOff, rCenterX, yBms, STR_BMS_DISCONNECTED_SHORT, COLOR_YELLOW, TC_DATUM, UI_FONT_SM, rMaxW, 1);
+      int16_t yDisc = yBms + bLines * (fhSm + 1) + 4;
+      _drawWrappedUiText(yOff, rCenterX, yDisc, STR_STATUS_DISC_SCAN, COLOR_MUTED, TC_DATUM, UI_FONT_SM, rMaxW, 1);
     } else {
-      _sprTextUi(yOff, 152, 78, STR_NO_DATA, COLOR_MUTED, MC_DATUM, UI_FONT_SM);
-      _sprTextUi(yOff, 152, 98, STR_NODE_OFFLINE, COLOR_OFFLINE, MC_DATUM, UI_FONT_SM);
+      int16_t fhSm = _uiFontHeight(UI_FONT_SM);
+      uint8_t dLines = _drawWrappedUiText(yOff, rCenterX, 66, STR_NO_DATA, COLOR_MUTED, TC_DATUM, UI_FONT_SM, rMaxW, 1);
+      _drawWrappedUiText(yOff, rCenterX, 66 + dLines * (fhSm + 1) + 4, STR_NODE_OFFLINE, COLOR_OFFLINE, TC_DATUM, UI_FONT_SM, rMaxW, 1);
     }
 
     _drawCard(yOff, 6, 152, SCRW - 12, 82, COLOR_CARD, COLOR_BORDER, 8);
@@ -1670,20 +1968,20 @@ static void _renderHubNodeDetail() {
 
     _drawCard(yOff, 6, 240, SCRW - 12, 58, COLOR_CARD, (!bmsOk && onl) ? COLOR_YELLOW : (ps != 0 ? COLOR_RED : COLOR_BORDER), 8);
     if (!onl) {
-      _sprTextUi(yOff, 14, 250, STR_WAIT_TELEMETRY, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+      _drawWrappedUiText(yOff, 14, 246, STR_WAIT_TELEMETRY, COLOR_MUTED, TL_DATUM, UI_FONT_SM, SCRW - 28, 1);
     } else if (!bmsOk) {
-      _drawAlertIcon(yOff, 14, 249, COLOR_YELLOW);
-      _sprTextUi(yOff, 28, 248, STR_BMS_DISCONNECTED_SHORT, COLOR_YELLOW, TL_DATUM, UI_FONT_SM);
+      _drawAlertIcon(yOff, 14, 247, COLOR_YELLOW);
+      _drawWrappedUiText(yOff, 28, 246, STR_BMS_DISCONNECTED_SHORT, COLOR_YELLOW, TL_DATUM, UI_FONT_SM, SCRW - 40, 1);
     } else if (ps == 0) {
-      _drawCheckIcon(yOff, 14, 250, COLOR_GREEN);
-      _sprTextUi(yOff, 28, 248, STR_PROT_STATUS_OK, COLOR_GREEN, TL_DATUM, UI_FONT_SM);
+      _drawCheckIcon(yOff, 14, 248, COLOR_GREEN);
+      _drawWrappedUiText(yOff, 28, 246, STR_PROT_STATUS_OK, COLOR_GREEN, TL_DATUM, UI_FONT_SM, SCRW - 40, 1);
     } else {
-      _drawAlertIcon(yOff, 14, 249, COLOR_RED);
-      char psBuf[32];
-      snprintf(psBuf, sizeof(psBuf), STR_PROT_ACTIVE_FMT, ps);
-      _sprTextUi(yOff, 28, 248, psBuf, COLOR_RED, TL_DATUM, UI_FONT_SM);
+      _drawAlertIcon(yOff, 14, 247, COLOR_RED);
+      char psBuf[128];
+      _formatProtectionWords(ps, psBuf, sizeof(psBuf));
+      _drawWrappedUiText(yOff, 28, 246, psBuf, COLOR_RED, TL_DATUM, UI_FONT_SM, SCRW - 40, 1);
     }
-    _sprTextUi(yOff, 14, 274, STR_HINT_BOOT_NEXT, COLOR_ACC, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 279, STR_HINT_BOOT_NEXT, COLOR_ACC, TL_DATUM, UI_FONT_SM);
 
     _sprTextUi(yOff, 10, 310, pgBuf, COLOR_MUTED, ML_DATUM, UI_FONT_SM);
     _drawPageDots(yOff, 1, 3, SCRW - 10, 310);
@@ -1722,12 +2020,10 @@ static void _renderHubStatus() {
   uint8_t knownCnt = getHubKnownCount();
   uint8_t dTot = 0, dOnl = 0, dNoBat = 0, dHub = 0, dNode = 0, dRep = 0;
   getHubDeviceCounts(dTot, dOnl, dNoBat, dHub, dNode, dRep);
-  char mBuf[40];
-  snprintf(mBuf, sizeof(mBuf), STR_FMT_BATS_ONLINE, knownCnt, onl);
+  char mBuf[48];
+  snprintf(mBuf, sizeof(mBuf), STR_FMT_BATS_ESP_SUMMARY, knownCnt, onl, (int)dNoBat);
   char eBuf[40];
   snprintf(eBuf, sizeof(eBuf), STR_FMT_ESP32_COUNT, (int)dTot, (int)dOnl);
-  char nbBuf[36];
-  snprintf(nbBuf, sizeof(nbBuf), STR_FMT_ESP32_NO_BAT, (int)dNoBat);
 
   char psBuf[40];
   snprintf(psBuf, sizeof(psBuf), STR_FMT_PSRAM_FREE, (int)(ESP.getFreePsram() / 1024));
@@ -1738,7 +2034,7 @@ static void _renderHubStatus() {
   char hpBuf[44];
   snprintf(hpBuf, sizeof(hpBuf), "S3 v%s | Heap: %dK", FW_VERSION, (int)(ESP.getFreeHeap() / 1024));
 
-  char pgBuf[20];
+  char pgBuf[32];
   snprintf(pgBuf, sizeof(pgBuf), STR_FMT_PAGE_OF_3, 3);
 
   for (uint8_t s = 0; s < 4; s++) {
@@ -1747,10 +2043,13 @@ static void _renderHubStatus() {
 
     if (s == 0) _drawTopBarBase(yOff, STR_HDR_HUB_STATUS);
 
+    char lineClip[64];
     _drawCard(yOff, 6, 28, SCRW - 12, 66, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 34, STR_LBL_WIFI_CONN, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 52, wBuf, wifiConnected ? COLOR_GREEN : COLOR_TEXT, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 70, apBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(wBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 52, lineClip, wifiConnected ? COLOR_GREEN : COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(apBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 70, lineClip, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 100, SCRW - 12, 74, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 106, STR_LBL_MQTT_CLOUD, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
@@ -1764,19 +2063,24 @@ static void _renderHubStatus() {
       _drawCrossIcon(yOff, 14, 125, COLOR_OFFLINE);
       _sprTextUi(yOff, 28, 123, STR_STATUS_DISABLED, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
     }
-    _sprTextUi(yOff, 14, 141, srvBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 157, devBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(srvBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 141, lineClip, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(devBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 157, lineClip, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 180, SCRW - 12, 72, COLOR_CARD, COLOR_BORDER, 8);
-    _sprTextUi(yOff, 14, 184, STR_LBL_ESPNOW_PSRAM, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 198, eBuf, COLOR_ACC, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 211, nbBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 224, mBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 237, psBuf, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _sprTextUi(yOff, 14, 185, STR_LBL_ESPNOW_PSRAM, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(eBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 201, lineClip, COLOR_ACC, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(mBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 217, lineClip, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(psBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 233, lineClip, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
 
     _drawCard(yOff, 6, 258, SCRW - 12, 40, COLOR_CARD, COLOR_BORDER, 8);
     _sprTextUi(yOff, 14, 263, STR_LBL_MCU, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
-    _sprTextUi(yOff, 14, 279, hpBuf, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
+    _utf8TruncateWidth(hpBuf, UI_FONT_SM, SCRW - 28, lineClip, sizeof(lineClip));
+    _sprTextUi(yOff, 14, 279, lineClip, COLOR_TEXT, TL_DATUM, UI_FONT_SM);
 
     _sprTextUi(yOff, 10, 310, pgBuf, COLOR_MUTED, ML_DATUM, UI_FONT_SM);
     _drawPageDots(yOff, 2, 3, SCRW - 10, 310);
