@@ -871,6 +871,10 @@ void displayResetCountdown(int secLeft);
 void displayResetCancel();
 void displayResettingNotice();
 
+// status_led.h
+void initStatusLed();
+void handleStatusLed();
+
 // web_server.h
 void initWebServer();
 void handleRoot();

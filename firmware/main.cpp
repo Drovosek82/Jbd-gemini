@@ -11,6 +11,7 @@
 #include "mqtt_cloud.h"
 #include "ble_provision.h"
 #include "display.h"
+#include "status_led.h"
 #include "config_backup.h"
 #include "web_server.h"
 
@@ -75,6 +76,7 @@ void setup() {
   // Step 4: Runtime Display Driver (disabled by default in NVS until user enables pins)
   Serial.println("[Main] Step 4: Init Display driver...");
   initDisplay();
+  initStatusLed();
 
   // Step 5: Web Server (active at boot; Node/Repeater auto-sleep later)
   Serial.println("[Main] Step 5: Init Web Server...");
@@ -292,6 +294,7 @@ void loop() {
 
   // Display update & 20s Safe-Mode stability check
   handleDisplay();
+  handleStatusLed();
   markDisplayBootStable();
 
   // Handle requested restart (e.g. WiFi/channel/display config update)
