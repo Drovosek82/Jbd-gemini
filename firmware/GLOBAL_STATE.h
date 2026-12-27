@@ -707,9 +707,33 @@ struct BMS_Config {
   uint16_t dsgoc;          // Струм розряду (сире значення raw, 1 од = 10 мА)
 };
 
+enum MosfetResultCode : uint8_t {
+  MOSFET_RES_OK           = 0,
+  MOSFET_RES_NO_BMS       = 1,
+  MOSFET_RES_NO_RESP      = 2,
+  MOSFET_RES_REJECTED     = 3,
+  MOSFET_RES_NOT_SWITCHED = 4,
+  MOSFET_RES_RATE_LIMIT   = 5,
+  MOSFET_RES_INVALID      = 6,
+  MOSFET_RES_RADIO_BUSY   = 7,
+  MOSFET_RES_NODE_OFFLINE = 8,
+  MOSFET_RES_TIMEOUT      = 255
+};
+
+struct MosfetExecResult {
+  uint8_t  code;
+  uint8_t  bmsStatus;
+  uint8_t  fetStatus;
+  uint16_t protectionStatus;
+  uint8_t  waitSec;
+};
+
 bool validateEepromWrite(const BMS_Config& new_cfg, const BMS_Config& old_cfg, String& error_msg);
 std::vector<uint8_t> buildJbdWriteFrame(uint8_t address, const std::vector<uint8_t>& data);
 bool canWriteBms(String& error_msg);
+bool canWriteMosfet(String& error_msg, uint8_t* outWaitSec = nullptr);
+String formatMosfetProtectionCauses(uint16_t protectionStatus);
+String formatMosfetErrorMsg(const MosfetExecResult& res);
 
 int findSlotByTxChar(const NimBLERemoteCharacteristic* pChar);
 int findSlotByClient(const NimBLEClient* pClient);
@@ -717,7 +741,7 @@ int findSlotByVirtualNodeId(uint8_t vNodeId);
 bool isDuplicateVirtualNodeId(int slotIdx, uint8_t nid);
 bool isVirtualNodeIdValid(int slotIdx, uint8_t nid, String& outError);
 bool isAnyLocalSlotBusy();
-bool controlMOSFET(uint8_t mask, int slotIdx = 0, String* outError = nullptr);
+bool controlMOSFET(uint8_t mask, int slotIdx = 0, String* outError = nullptr, MosfetExecResult* outRes = nullptr);
 bool readBasicInfo(int slotIdx = 0);
 bool readCellVoltages(int slotIdx = 0);
 String readHardwareVersion(int slotIdx = 0);
@@ -802,7 +826,7 @@ void clearNodeOfflineSlotsVerifiedFree();
 #endif
 
 #if defined(FW_ROLE_HUB)
-bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, uint8_t& outStatus);
+bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, MosfetExecResult& outRes);
 bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_EEPROM_REGS], uint16_t outErrors[MESH_ERROR_CNTS], uint8_t& outStatus);
 bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs[MESH_EEPROM_REGS], uint64_t writeMask, uint8_t& outStatus);
 bool isHubNodeOnline(uint8_t idx0to9);

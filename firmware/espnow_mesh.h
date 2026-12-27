@@ -394,9 +394,20 @@ struct MeshAckPayload {
   uint16_t regs[MESH_EEPROM_REGS];
   uint16_t errorCounts[MESH_ERROR_CNTS];
 };
+struct MeshMosfetAckPayload {
+  uint16_t reqId;
+  uint8_t  ackForMsgType; // MSG_CMD_MOSFET
+  uint8_t  status;        // MosfetResultCode
+  uint8_t  hasEeprom;     // 0
+  uint8_t  fetStatus;
+  uint16_t protectionStatus;
+  uint8_t  bmsStatus;
+  uint8_t  waitSec;
+};
 #pragma pack(pop)
 static_assert(sizeof(MeshHeader) + sizeof(MeshDeviceInfoPayload) <= 250, "MSG_DEVICE_INFO exceeds 250B ESP-NOW limit");
 static_assert(sizeof(MeshHeader) + sizeof(MeshHeartbeatPayload) <= 250, "MSG_HEARTBEAT exceeds 250B ESP-NOW limit");
+static_assert(sizeof(MeshHeader) + sizeof(MeshMosfetAckPayload) <= 250, "MSG_ACK_RESP MOSFET exceeds 250B ESP-NOW limit");
 
 // ─── ESP-NOW Peer Discovery & Scan State (All Roles) ──────
 #define MESH_DISCOVERY_MAX       24
@@ -1567,6 +1578,8 @@ inline volatile bool hubAckReceived = false;
 inline uint16_t hubAckWaitReqId = 0;
 inline uint8_t hubAckWaitNodeId = 0;
 inline MeshAckPayload hubAckData;
+inline MeshMosfetAckPayload hubMosfetAckData;
+inline uint16_t hubAckDataLen = 0;
 
 // Hub-side Node OTA state & progress
 inline bool hubNodeOtaActive = false;
@@ -2437,6 +2450,9 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     bool nodeMatch = (hubAckWaitNodeId == 0) || (hdr.nodeId == hubAckWaitNodeId);
     if (ack.reqId == hubAckWaitReqId && nodeMatch) {
       memcpy(&hubAckData, &ack, sizeof(MeshAckPayload));
+      hubAckDataLen = (uint16_t)payloadLen;
+      memset(&hubMosfetAckData, 0, sizeof(hubMosfetAckData));
+      memcpy(&hubMosfetAckData, payload, min(payloadLen, sizeof(MeshMosfetAckPayload)));
       hubAckReceived = true;
     }
     return;
@@ -3206,23 +3222,26 @@ inline void processPendingNodeCommand() {
     MeshCmdMosfetPayload cmd;
     memcpy(&cmd, payload, sizeof(cmd));
 
-    MeshAckPayload ack;
+    MeshMosfetAckPayload ack;
     memset(&ack, 0, sizeof(ack));
     ack.reqId = cmd.reqId;
     ack.ackForMsgType = MSG_CMD_MOSFET;
     ack.hasEeprom = 0;
 
-    if (!sl.connected) {
-      ack.status = 1;
-    } else {
-      sl.isBusy = true;
-      if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
-      controlMOSFET(cmd.mask, slotIdx);
-      if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-      sl.isBusy = false;
-      ack.status = 0;
+    MosfetExecResult mres;
+    memset(&mres, 0, sizeof(mres));
+    controlMOSFET(cmd.mask, slotIdx, nullptr, &mres);
+
+    ack.status = mres.code;
+    ack.fetStatus = mres.fetStatus;
+    ack.protectionStatus = mres.protectionStatus;
+    ack.bmsStatus = mres.bmsStatus;
+    ack.waitSec = mres.waitSec;
+
+    sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, sizeof(ack));
+    if (sl.connected) {
+      meshBroadcastTelemetry(slotIdx);
     }
-    sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, 5);
     return;
   }
 
@@ -3254,32 +3273,66 @@ inline void processPendingNodeCommand() {
 
 #if defined(FW_ROLE_HUB)
 // ─── Hub Synchronous Remote Command Helpers (3 Retries) ───
-inline bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, uint8_t& outStatus) {
-  if (!meshInitialized || meshRadioScanLocked) return false;
-  if (targetNode < 1 || targetNode > MESH_MAX_NODES) return false;
+inline bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, MosfetExecResult& outRes) {
+  memset(&outRes, 0, sizeof(outRes));
+  if (!meshInitialized || meshRadioScanLocked) {
+    outRes.code = MOSFET_RES_RADIO_BUSY;
+    return false;
+  }
+  if (targetNode < 1 || targetNode > MESH_MAX_NODES) {
+    outRes.code = MOSFET_RES_INVALID;
+    return false;
+  }
+  if (hubNodes != nullptr && !isHubNodeOnline(targetNode - 1)) {
+    outRes.code = MOSFET_RES_NODE_OFFLINE;
+    return false;
+  }
 
   for (int attempt = 0; attempt < 3; attempt++) {
     uint16_t reqId = nextPacketId();
     MeshCmdMosfetPayload cmd = { reqId, mask };
 
     hubAckReceived = false;
+    hubAckDataLen = 0;
     hubAckWaitReqId = reqId;
     hubAckWaitNodeId = targetNode;
 
     sendMeshPacket(MSG_CMD_MOSFET, targetNode, MESH_MAX_TTL, &cmd, sizeof(cmd), reqId);
 
     unsigned long start = millis();
-    while (!hubAckReceived && (millis() - start) < 1800) {
+    while (!hubAckReceived && (millis() - start) < 2800) {
       delay(10);
       yield();
     }
 
     if (hubAckReceived && hubAckData.ackForMsgType == MSG_CMD_MOSFET) {
-      outStatus = hubAckData.status;
-      return (outStatus == 0);
+      outRes.code = hubAckData.status;
+      if (hubAckDataLen >= sizeof(MeshMosfetAckPayload)) {
+        outRes.fetStatus = hubMosfetAckData.fetStatus;
+        outRes.protectionStatus = hubMosfetAckData.protectionStatus;
+        outRes.bmsStatus = hubMosfetAckData.bmsStatus;
+        outRes.waitSec = hubMosfetAckData.waitSec;
+        if (hubNodes != nullptr &&
+            (outRes.code == MOSFET_RES_OK ||
+             outRes.code == MOSFET_RES_NOT_SWITCHED ||
+             outRes.code == MOSFET_RES_REJECTED ||
+             outRes.code == MOSFET_RES_RATE_LIMIT)) {
+          hubNodes[targetNode - 1].fetStatus = outRes.fetStatus;
+          hubNodes[targetNode - 1].protectionStatus = outRes.protectionStatus;
+          hubNodes[targetNode - 1].lastSeenMs = millis();
+        }
+      } else if (hubNodes != nullptr) {
+        outRes.fetStatus = hubNodes[targetNode - 1].fetStatus;
+        outRes.protectionStatus = hubNodes[targetNode - 1].protectionStatus;
+      }
+      return (outRes.code == MOSFET_RES_OK);
     }
   }
-  outStatus = 255;
+  outRes.code = MOSFET_RES_TIMEOUT;
+  if (hubNodes != nullptr && targetNode >= 1 && targetNode <= MESH_MAX_NODES) {
+    outRes.fetStatus = hubNodes[targetNode - 1].fetStatus;
+    outRes.protectionStatus = hubNodes[targetNode - 1].protectionStatus;
+  }
   return false;
 }
 

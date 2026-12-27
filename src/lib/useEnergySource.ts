@@ -32,12 +32,111 @@ export interface SystemWarnings {
 
 const DEFAULT_MQTT_INTERVAL_SEC = 10; // Matches firmware/mqtt_cloud.h Hub heartbeat interval (10000ms)
 
+export function decodeProtectionCausesText(protWord: number, which: 'chg' | 'dsg' | 'all', uk: boolean): string {
+  if (!protWord) return '';
+  const causes: string[] = [];
+  if ((protWord & 0x1000) !== 0) {
+    causes.push(uk ? 'програмне блокування (0x1000)' : 'software lock (0x1000)');
+  }
+  if (which === 'chg') {
+    if ((protWord & (0x0001 | 0x0004)) !== 0) causes.push(uk ? 'перезаряд (OVP)' : 'overcharge (OVP)');
+    if ((protWord & 0x0100) !== 0) causes.push(uk ? 'перевантаження заряду (OCP)' : 'charge overcurrent (OCP)');
+    if ((protWord & (0x0010 | 0x0020)) !== 0) causes.push(uk ? 'температура (OTP/UTP)' : 'temperature (OTP/UTP)');
+  } else if (which === 'dsg') {
+    if ((protWord & (0x0002 | 0x0008)) !== 0) causes.push(uk ? 'перерозряд (UVP)' : 'over-discharge (UVP)');
+    if ((protWord & 0x0200) !== 0) causes.push(uk ? 'перевантаження розряду (OCP)' : 'discharge overcurrent (OCP)');
+    if ((protWord & (0x0040 | 0x0080)) !== 0) causes.push(uk ? 'температура (OTP/UTP)' : 'temperature (OTP/UTP)');
+  }
+  if ((protWord & 0x0400) !== 0) causes.push(uk ? 'коротке замикання (КЗ)' : 'short circuit');
+  if ((protWord & 0x0800) !== 0) causes.push(uk ? 'помилка AFE/IC' : 'AFE/IC error');
+  if (causes.length === 0) {
+    if ((protWord & (0x0001 | 0x0004)) !== 0) causes.push(uk ? 'перезаряд (OVP)' : 'overcharge (OVP)');
+    if ((protWord & (0x0002 | 0x0008)) !== 0) causes.push(uk ? 'перерозряд (UVP)' : 'over-discharge (UVP)');
+    if ((protWord & (0x0100 | 0x0200)) !== 0) causes.push(uk ? 'перевантаження (OCP)' : 'overcurrent (OCP)');
+    if ((protWord & 0x00f0) !== 0) causes.push(uk ? 'температура' : 'temperature');
+  }
+  return causes.join(', ');
+}
+
+export function formatMqttMosfetError(err: string | undefined, uk: boolean): string {
+  const raw = (err || '').trim();
+  if (!raw) return uk ? 'Не вдалося перемкнути MOSFET' : 'Failed to switch MOSFET';
+  if (raw.startsWith('rate_limit:')) {
+    const sec = raw.slice('rate_limit:'.length) || '3';
+    return uk ? `Зачекайте ${sec} с перед наступною командою MOSFET` : `Wait ${sec} s before next MOSFET command`;
+  }
+  if (raw === 'bms_not_connected') return uk ? 'BMS не підключена' : 'BMS is not connected';
+  if (raw === 'no_response') return uk ? 'Немає відповіді від BMS' : 'No response from BMS';
+  if (raw.startsWith('bms_rejected:')) {
+    const code = raw.slice('bms_rejected:'.length);
+    return uk ? `BMS відхилила команду (код ${code})` : `BMS rejected command (code ${code})`;
+  }
+  if (raw.startsWith('not_switched:')) {
+    const hex = raw.slice('not_switched:'.length);
+    const val = parseInt(hex, 16);
+    const causes = Number.isFinite(val) ? decodeProtectionCausesText(val, 'all', uk) : '';
+    return causes
+      ? (uk ? `Команда прийнята, але ключ не перемкнувся (${causes})` : `Command accepted, but switch did not change (${causes})`)
+      : (uk ? 'Команда прийнята, але ключ не перемкнувся' : 'Command accepted, but switch did not change');
+  }
+  if (raw === 'state_unconfirmed') {
+    return uk ? 'Команда прийнята, але ключ не перемкнувся' : 'Command accepted, but switch did not change';
+  }
+  if (raw === 'espnow_timeout' || raw === 'timeout') {
+    return uk ? 'Немає відповіді від вузла/хаба (таймаут)' : 'No response from node/hub (timeout)';
+  }
+  if (raw === 'node_offline') return uk ? 'Вузол офлайн' : 'Node is offline';
+  if (raw === 'radio_busy') return uk ? 'Радіо ESP-NOW зайняте' : 'ESP-NOW radio busy';
+  if (raw === 'disabled') {
+    return uk ? 'Керування MOSFET вимкнено в налаштуваннях хаба' : 'MOSFET control is disabled in hub settings';
+  }
+  if (raw === 'control_not_connected') {
+    return uk ? 'Підключіть обліковий запис керування MQTT' : 'Connect MQTT control account';
+  }
+  return raw;
+}
+
+export function protectionToBitmask(p?: {
+  cellOverVoltage?: boolean;
+  cellUnderVoltage?: boolean;
+  packOverVoltage?: boolean;
+  packUnderVoltage?: boolean;
+  chargeOverTemp?: boolean;
+  chargeUnderTemp?: boolean;
+  dischargeOverTemp?: boolean;
+  dischargeUnderTemp?: boolean;
+  chargeOverCurrent?: boolean;
+  dischargeOverCurrent?: boolean;
+  shortCircuit?: boolean;
+  icError?: boolean;
+  mosfetLock?: boolean;
+}): number {
+  if (!p) return 0;
+  let w = 0;
+  if (p.cellOverVoltage) w |= 0x0001;
+  if (p.cellUnderVoltage) w |= 0x0002;
+  if (p.packOverVoltage) w |= 0x0004;
+  if (p.packUnderVoltage) w |= 0x0008;
+  if (p.chargeOverTemp) w |= 0x0010;
+  if (p.chargeUnderTemp) w |= 0x0020;
+  if (p.dischargeOverTemp) w |= 0x0040;
+  if (p.dischargeUnderTemp) w |= 0x0080;
+  if (p.chargeOverCurrent) w |= 0x0100;
+  if (p.dischargeOverCurrent) w |= 0x0200;
+  if (p.shortCircuit) w |= 0x0400;
+  if (p.icError) w |= 0x0800;
+  if (p.mosfetLock) w |= 0x1000;
+  return w;
+}
+
 export function useEnergySource() {
   const [, setTick] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [lastBleUpdateMs, setLastBleUpdateMs] = useState<number>(0);
   const [lastWifiUpdateMs, setLastWifiUpdateMs] = useState<number>(0);
   const [mosfetBusy, setMosfetBusy] = useState(false);
+  const [mosfetPendingWhich, setMosfetPendingWhich] = useState<'chg' | 'dsg' | null>(null);
+  const [mosfetError, setMosfetError] = useState<string | null>(null);
 
   useEffect(() => {
     const bump = () => {
@@ -306,6 +405,17 @@ export function useEnergySource() {
       ? (selectedNode.fetStatus & 0x02) !== 0
       : bms.dischargeMosEnabled;
 
+  const protWord =
+    selectedNode && selectedNode.protectionStatus !== undefined
+      ? selectedNode.protectionStatus
+      : protectionToBitmask(bms.protection);
+  const chargeReason = !chargeEnabled
+    ? decodeProtectionCausesText(protWord, 'chg', lang === 'uk')
+    : '';
+  const dischargeReason = !dischargeEnabled
+    ? decodeProtectionCausesText(protWord, 'dsg', lang === 'uk')
+    : '';
+
   let canControlMosfet = false;
   let mosfetDisabledReason = '';
   if (sourceKind === 'offline' || sourceKind === 'mqtt_offline' || !selectedNodeOnline) {
@@ -327,19 +437,36 @@ export function useEnergySource() {
     canControlMosfet = true;
   }
 
+  const clearMosfetError = useCallback(() => {
+    setMosfetError(null);
+  }, []);
+
   const applyMosfet = useCallback(
-    async (nextChg: boolean, nextDsg: boolean) => {
+    async (nextChg: boolean, nextDsg: boolean, which?: 'chg' | 'dsg') => {
       if (!canControlMosfet || mosfetBusy) return;
+      const uk = langManager.lang === 'uk';
       setMosfetBusy(true);
+      setMosfetPendingWhich(which ?? null);
       try {
         if (sourceKind === 'mqtt_online') {
           const mask = (!nextChg ? 0x01 : 0x00) | (!nextDsg ? 0x02 : 0x00);
-          await mqttCloudService.sendMosfetCommand(selectedNodeId, mask);
+          const res = await mqttCloudService.sendMosfetCommand(selectedNodeId, mask);
+          if (!res.ok || !res.verified) {
+            setMosfetError(formatMqttMosfetError(res.error, uk));
+          } else {
+            setMosfetError(null);
+          }
         } else {
           await bleManager.setMosfetState(nextChg, nextDsg);
+          setMosfetError(null);
         }
+      } catch (e: any) {
+        setMosfetError(
+          e?.message || (uk ? 'Не вдалося перемкнути MOSFET' : 'Failed to switch MOSFET')
+        );
       } finally {
         setMosfetBusy(false);
+        setMosfetPendingWhich(null);
       }
     },
     [canControlMosfet, mosfetBusy, sourceKind, selectedNodeId]
@@ -400,9 +527,14 @@ export function useEnergySource() {
     mosfet: {
       chargeEnabled,
       dischargeEnabled,
+      chargeReason,
+      dischargeReason,
       canControl: canControlMosfet,
       disabledReason: mosfetDisabledReason,
       busy: mosfetBusy,
+      pendingWhich: mosfetPendingWhich,
+      error: mosfetError,
+      clearError: clearMosfetError,
       applyMosfet,
     },
     refreshNow,

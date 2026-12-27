@@ -497,6 +497,7 @@ inline void mqttPublishState() {
       o["capacityTotal"] = st.capacityTotal;
       o["cellCount"] = st.cellCount;
       o["fetStatus"] = online && st.bmsConnected ? st.fetStatus : 0;
+      o["protectionStatus"] = online && st.bmsConnected ? st.protectionStatus : 0;
       o["imageKey"] = effImgKey;
       o["version"] = effVer;
       o["chip"] = String(st.chipCode);
@@ -2193,10 +2194,6 @@ inline void processPendingMqttCommand() {
       mqttPublishCmdResult(cmdId, "mosfet", n, false, false, "invalid_node");
       return;
     }
-    if (hubNodes == nullptr || !isHubNodeOnline(n - 1) || !hubNodes[n - 1].bmsConnected) {
-      mqttPublishCmdResult(cmdId, "mosfet", n, false, false, "node_offline");
-      return;
-    }
     int mask = -1;
     if (doc.containsKey("mosfet") && doc["mosfet"].is<JsonObjectConst>() && doc["mosfet"].containsKey("mask")) {
       mask = doc["mosfet"]["mask"].as<int>();
@@ -2208,25 +2205,76 @@ inline void processPendingMqttCommand() {
       return;
     }
 
-    unsigned long prevSeen = hubNodes[n - 1].lastSeenMs;
-    uint8_t st = 0;
-    bool ackOk = sendMeshMosfetAndWait((uint8_t)n, (uint8_t)mask, st);
-    if (!ackOk) {
-      mqttPublishCmdResult(cmdId, "mosfet", n, false, false, st == 255 ? "espnow_timeout" : "node_error");
-      return;
+    MosfetExecResult mres;
+    memset(&mres, 0, sizeof(mres));
+    bool ok = false;
+
+    if (n == 1 && hubLocalBatEnabled) {
+      if (!bmsSlots[0].connected) {
+        mqttPublishCmdResult(cmdId, "mosfet", n, false, false, "bms_not_connected");
+        return;
+      }
+      ok = controlMOSFET((uint8_t)mask, 0, nullptr, &mres);
+      if (hubNodes != nullptr) {
+        hubNodes[0].fetStatus = mres.fetStatus;
+        hubNodes[0].protectionStatus = mres.protectionStatus;
+        hubNodes[0].lastSeenMs = millis();
+      }
+    } else {
+      if (hubNodes == nullptr || !isHubNodeOnline(n - 1)) {
+        mqttPublishCmdResult(cmdId, "mosfet", n, false, false, "node_offline");
+        return;
+      }
+      if (!hubNodes[n - 1].bmsConnected) {
+        mqttPublishCmdResult(cmdId, "mosfet", n, false, false, "bms_not_connected");
+        return;
+      }
+      ok = sendMeshMosfetAndWait((uint8_t)n, (uint8_t)mask, mres);
     }
 
     uint8_t expectedFet = (~((uint8_t)mask)) & 0x03;
-    unsigned long waitStart = millis();
-    while (millis() - waitStart < 3500) {
-      mqttClient.loop();
-      if (hubNodes[n - 1].lastSeenMs != prevSeen) break;
-      delay(50);
-      yield();
-    }
-    bool verified = ((hubNodes[n - 1].fetStatus & 0x03) == expectedFet);
+    bool confirmedOk = ok && (mres.code == MOSFET_RES_OK) && ((mres.fetStatus & 0x03) == expectedFet);
+
     mqttPublishState();
-    mqttPublishCmdResult(cmdId, "mosfet", n, true, verified, verified ? "" : "state_unconfirmed");
+
+    if (!confirmedOk) {
+      String errCode = "node_error";
+      switch (mres.code) {
+        case MOSFET_RES_NO_BMS:
+          errCode = "bms_not_connected";
+          break;
+        case MOSFET_RES_NO_RESP:
+          errCode = "no_response";
+          break;
+        case MOSFET_RES_REJECTED:
+          errCode = "bms_rejected:0x" + String(mres.bmsStatus, HEX);
+          break;
+        case MOSFET_RES_NOT_SWITCHED:
+        case MOSFET_RES_OK:
+          errCode = "not_switched:0x" + String(mres.protectionStatus, HEX);
+          break;
+        case MOSFET_RES_RATE_LIMIT:
+          errCode = "rate_limit:" + String(mres.waitSec > 0 ? mres.waitSec : 1);
+          break;
+        case MOSFET_RES_RADIO_BUSY:
+          errCode = "radio_busy";
+          break;
+        case MOSFET_RES_NODE_OFFLINE:
+          errCode = "node_offline";
+          break;
+        case MOSFET_RES_TIMEOUT:
+          errCode = "espnow_timeout";
+          break;
+        case MOSFET_RES_INVALID:
+        default:
+          errCode = "invalid_mask";
+          break;
+      }
+      mqttPublishCmdResult(cmdId, "mosfet", n, false, false, errCode);
+      return;
+    }
+
+    mqttPublishCmdResult(cmdId, "mosfet", n, true, true, "");
     return;
   }
 

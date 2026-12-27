@@ -223,16 +223,31 @@ inline void handleApiEspnow() {
   doc["hubLinked"] = hbLinked;
   doc["hubLastSeenSec"] = (lastHubHeartbeat > 0) ? (unsigned long)((now - lastHubHeartbeat) / 1000UL) : 999999UL;
   doc["hubIp"] = (knownHubIp != 0) ? IPAddress(knownHubIp).toString() : "";
+  const char* hubReason = "ok";
+  if (!hbLinked) {
+    if (lastHubHeartbeat == 0) {
+      hubReason = "no_heartbeat_received";
+    } else if ((now - lastHubHeartbeat) > NODE_HUB_LOST_MS) {
+      hubReason = "heartbeat_timeout";
+    }
+  }
 #if defined(FW_ROLE_NODE)
   doc["hubBound"] = hubBound;
   if (hubBound) {
     char bhMac[18];
     formatMacAddress(boundHubMac, bhMac, sizeof(bhMac));
     doc["boundHubMac"] = bhMac;
+    if (!hbLinked && lastHubHeartbeat > 0) {
+      hubReason = "bound_hub_timeout";
+    }
   } else {
     doc["boundHubMac"] = "";
+    if (!hbLinked && lastHubHeartbeat == 0 && !hasKnownHubMac) {
+      hubReason = "unbound_no_hub";
+    }
   }
 #endif
+  doc["hubLinkReason"] = hubReason;
 #endif
   doc["onlineCount"] = onlineCnt;
   doc["totalHeard"] = (uint32_t)espnowHeardTotal;
@@ -476,6 +491,8 @@ inline void handleApiNodes() {
       o["power"] = pwr;
       o["capacityRemaining"] = st.capacityRemaining;
       o["capacityTotal"] = st.capacityTotal;
+      o["fetStatus"] = (online && st.bmsConnected) ? st.fetStatus : 0;
+      o["protectionStatus"] = (online && st.bmsConnected) ? st.protectionStatus : 0;
       o["imageKey"] = effImgKey;
       o["version"] = effVer;
       o["chip"] = st.chipCode[0] ? String(st.chipCode) : "";
@@ -589,6 +606,8 @@ inline void handleApiNodes() {
     o["power"] = pwr;
     o["capacityRemaining"] = sl.connected ? sl.data.capacityRemaining : 0.0f;
     o["capacityTotal"] = sl.connected ? sl.data.capacityTotal : 0.0f;
+    o["fetStatus"] = sl.connected ? sl.data.fetStatus : 0;
+    o["protectionStatus"] = sl.connected ? sl.data.protectionStatus : 0;
     o["imageKey"] = FW_IMAGE_KEY;
     o["version"] = FW_VERSION;
     o["chip"] = FW_BOARD_CODE;
@@ -1557,6 +1576,45 @@ inline void handleApiCloud() {
               String("{\"status\":\"ok\",\"restarting\":") + (restartRequired ? "true" : "false") + "}");
 }
 
+#if !defined(FW_ROLE_REPEATER)
+// Helper: build JSON response for MOSFET command result
+inline int mosfetHttpStatusForCode(uint8_t code) {
+  switch (code) {
+    case MOSFET_RES_OK:           return 200;
+    case MOSFET_RES_RATE_LIMIT:   return 429;
+    case MOSFET_RES_NOT_SWITCHED:
+    case MOSFET_RES_REJECTED:     return 409;
+    case MOSFET_RES_TIMEOUT:      return 504;
+    case MOSFET_RES_NO_RESP:
+    case MOSFET_RES_RADIO_BUSY:   return 503;
+    default:                      return 400;
+  }
+}
+
+inline void sendMosfetResultJson(int targetId, bool isSlot, uint8_t mask, bool ok, const MosfetExecResult& mres, const String& errMsg) {
+  StaticJsonDocument<512> resp;
+  bool confirmedOk = ok && (mres.code == MOSFET_RES_OK);
+  resp["status"] = confirmedOk ? "ok" : "error";
+  if (isSlot) resp["slot"] = targetId;
+  else resp["node"] = targetId;
+  resp["mask"] = mask;
+  resp["code"] = mres.code;
+  resp["fetStatus"] = mres.fetStatus;
+  resp["protectionStatus"] = mres.protectionStatus;
+  if (mres.protectionStatus != 0) {
+    resp["protectionCauses"] = sanitizeJsonString(formatMosfetProtectionCauses(mres.protectionStatus));
+  }
+  if (mres.waitSec > 0) resp["waitSec"] = mres.waitSec;
+  if (mres.code == MOSFET_RES_REJECTED) resp["bmsStatus"] = mres.bmsStatus;
+  if (!confirmedOk) {
+    resp["error"] = sanitizeJsonString(errMsg.length() > 0 ? errMsg : formatMosfetErrorMsg(mres));
+  }
+  String out;
+  serializeJson(resp, out);
+  server.send(confirmedOk ? 200 : mosfetHttpStatusForCode(mres.code), "application/json", out);
+}
+#endif
+
 // ─── handleControl — GET /control?cmd=mos&state=0-3 ───────
 inline void handleControl() {
   markWebActivity();
@@ -1569,26 +1627,35 @@ inline void handleControl() {
   if (cmd == "mos") {
     int state = server.arg("state").toInt();
     if (state >= 0 && state <= 3) {
+      MosfetExecResult mres;
+      memset(&mres, 0, sizeof(mres));
+      String errMsg = "";
 #if defined(FW_ROLE_HUB)
       int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
-      uint8_t st = 0;
-      if (sendMeshMosfetAndWait((uint8_t)n, (uint8_t)state, st)) {
-        server.send(200, "application/json", "{\"status\":\"ok\",\"state\":" + String(state) + "}");
+      if (n < 1 || n > MESH_MAX_NODES) n = 1;
+      bool ok = false;
+      if (n == 1 && hubLocalBatEnabled) {
+        ok = controlMOSFET((uint8_t)state, 0, &errMsg, &mres);
+        if (hubNodes != nullptr && bmsSlots[0].connected) {
+          hubNodes[0].fetStatus = mres.fetStatus;
+          hubNodes[0].protectionStatus = mres.protectionStatus;
+          hubNodes[0].lastSeenMs = millis();
+        }
       } else {
-        server.send(504, "application/json", jsonErr(STR_ERR_NODE_TIMEOUT));
+        ok = sendMeshMosfetAndWait((uint8_t)n, (uint8_t)state, mres);
+        if (!ok) errMsg = formatMosfetErrorMsg(mres);
       }
+      sendMosfetResultJson(n, false, (uint8_t)state, ok, mres, errMsg);
 #else
       int slot = parseSlotArg(selectedLocalSlot);
-      bmsSlots[slot].isBusy = true;
-      controlMOSFET((uint8_t)state, slot);
-      bmsSlots[slot].isBusy = false;
-      server.send(200, "application/json", "{\"status\":\"ok\",\"slot\":" + String(slot) + ",\"state\":" + String(state) + "}");
+      bool ok = controlMOSFET((uint8_t)state, slot, &errMsg, &mres);
+      sendMosfetResultJson(slot, true, (uint8_t)state, ok, mres, errMsg);
 #endif
     } else {
-      server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"state must be 0-3\"}");
+      server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"state must be 0-3\"}");
     }
   } else {
-    server.send(400, "application/json", "{\"status\":\"error\",\"message\":\"unknown cmd\"}");
+    server.send(400, "application/json", "{\"status\":\"error\",\"error\":\"unknown cmd\"}");
   }
 #endif
 }
@@ -2748,34 +2815,34 @@ inline void handleMOSFETPost() {
 
   uint8_t mask = (uint8_t)parsedMask;
 
+  MosfetExecResult mres;
+  memset(&mres, 0, sizeof(mres));
+  String errMsg = "";
+
 #if defined(FW_ROLE_HUB)
   int n = server.hasArg("node") ? server.arg("node").toInt() : selectedHubNode;
   if (n < 1 || n > MESH_MAX_NODES) n = 1;
-  uint8_t st = 0;
-  if (!sendMeshMosfetAndWait((uint8_t)n, mask, st)) {
-    server.send(st == 255 ? 504 : 500, "application/json", jsonErr(st == 255 ? STR_ERR_NODE_TIMEOUT : STR_ERR_NO_BMS));
-    return;
+  bool ok = false;
+  if (n == 1 && hubLocalBatEnabled) {
+    ok = controlMOSFET(mask, 0, &errMsg, &mres);
+    if (hubNodes != nullptr && bmsSlots[0].connected) {
+      hubNodes[0].fetStatus = mres.fetStatus;
+      hubNodes[0].protectionStatus = mres.protectionStatus;
+      hubNodes[0].lastSeenMs = millis();
+    }
+  } else {
+    ok = sendMeshMosfetAndWait((uint8_t)n, mask, mres);
+    if (!ok) errMsg = formatMosfetErrorMsg(mres);
   }
-  server.send(200, "application/json", "{\"status\":\"ok\",\"node\":" + String(n) + ",\"mask\":" + String(mask) + "}");
+  sendMosfetResultJson(n, false, mask, ok, mres, errMsg);
 #else
   int slot = parseSlotArg(selectedLocalSlot);
   if (!server.hasArg("slot") && server.hasArg("node")) {
     int match = findSlotByVirtualNodeId((uint8_t)server.arg("node").toInt());
     if (match >= 0) slot = match;
   }
-  BmsSlot& sl = bmsSlots[slot];
-  if (!sl.connected) {
-    server.send(400, "application/json", jsonErr(STR_ERR_NO_BMS));
-    return;
-  }
-
-  sl.isBusy = true;
-  if (bmsDataMutex != nullptr) xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(500));
-  controlMOSFET(mask, slot);
-  if (bmsDataMutex != nullptr) xSemaphoreGive(bmsDataMutex);
-  sl.isBusy = false;
-
-  server.send(200, "application/json", "{\"status\":\"ok\",\"slot\":" + String(slot) + ",\"mask\":" + String(mask) + "}");
+  bool ok = controlMOSFET(mask, slot, &errMsg, &mres);
+  sendMosfetResultJson(slot, true, mask, ok, mres, errMsg);
 #endif
 #endif
 }

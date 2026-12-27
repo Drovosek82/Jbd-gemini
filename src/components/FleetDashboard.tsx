@@ -52,6 +52,7 @@ import {
   Network,
   Link2,
   Unlink2,
+  X,
 } from 'lucide-react';
 
 interface FleetDashboardProps {
@@ -306,7 +307,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     const nextChg = !mosfet.chargeEnabled;
     const msg = nextChg ? t.controls.confirmChargeOn : t.controls.confirmChargeOff;
     if (!window.confirm(msg)) return;
-    await mosfet.applyMosfet(nextChg, mosfet.dischargeEnabled);
+    await mosfet.applyMosfet(nextChg, mosfet.dischargeEnabled, 'chg');
   };
 
   const handleToggleDischarge = async () => {
@@ -314,7 +315,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     const nextDsg = !mosfet.dischargeEnabled;
     const msg = nextDsg ? t.controls.confirmDischargeOn : t.controls.confirmDischargeOff;
     if (!window.confirm(msg)) return;
-    await mosfet.applyMosfet(mosfet.chargeEnabled, nextDsg);
+    await mosfet.applyMosfet(mosfet.chargeEnabled, nextDsg, 'dsg');
   };
 
   const staleAgeLabel = (() => {
@@ -1471,11 +1472,25 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 <div
                   className="text-xs font-semibold mt-0.5"
                   style={{
-                    color: mosfet.chargeEnabled ? 'var(--accent-emerald)' : 'var(--text-muted)',
+                    color:
+                      mosfet.pendingWhich === 'chg'
+                        ? 'var(--accent-amber)'
+                        : mosfet.chargeEnabled
+                        ? 'var(--accent-emerald)'
+                        : 'var(--text-muted)',
                   }}
                 >
-                  {mosfet.chargeEnabled ? t.controls.enabled : t.controls.disabled}
+                  {mosfet.pendingWhich === 'chg'
+                    ? `${uk ? 'Виконується…' : 'Executing…'} (${mosfet.chargeEnabled ? t.controls.enabled : t.controls.disabled})`
+                    : mosfet.chargeEnabled
+                    ? t.controls.enabled
+                    : t.controls.disabled}
                 </div>
+                {!mosfet.chargeEnabled && mosfet.chargeReason && (
+                  <div className="text-[11px] mt-1 leading-snug" style={{ color: 'var(--accent-amber)' }}>
+                    {uk ? 'Захист' : 'Protection'}: {mosfet.chargeReason}
+                  </div>
+                )}
               </button>
 
               {/* Discharge Switch Card */}
@@ -1524,13 +1539,50 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 <div
                   className="text-xs font-semibold mt-0.5"
                   style={{
-                    color: mosfet.dischargeEnabled ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                    color:
+                      mosfet.pendingWhich === 'dsg'
+                        ? 'var(--accent-amber)'
+                        : mosfet.dischargeEnabled
+                        ? 'var(--accent-cyan)'
+                        : 'var(--text-muted)',
                   }}
                 >
-                  {mosfet.dischargeEnabled ? t.controls.enabled : t.controls.disabled}
+                  {mosfet.pendingWhich === 'dsg'
+                    ? `${uk ? 'Виконується…' : 'Executing…'} (${mosfet.dischargeEnabled ? t.controls.enabled : t.controls.disabled})`
+                    : mosfet.dischargeEnabled
+                    ? t.controls.enabled
+                    : t.controls.disabled}
                 </div>
+                {!mosfet.dischargeEnabled && mosfet.dischargeReason && (
+                  <div className="text-[11px] mt-1 leading-snug" style={{ color: 'var(--accent-amber)' }}>
+                    {uk ? 'Захист' : 'Protection'}: {mosfet.dischargeReason}
+                  </div>
+                )}
               </button>
             </div>
+
+            {mosfet.error && (
+              <div
+                role="alert"
+                className="mt-3 rounded-xl p-2.5 text-xs flex items-center gap-2 border"
+                style={{
+                  backgroundColor: 'rgba(244, 63, 94, 0.12)',
+                  borderColor: 'rgba(244, 63, 94, 0.45)',
+                  color: '#fda4af',
+                }}
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" aria-hidden="true" />
+                <span className="flex-1 font-medium">{mosfet.error}</span>
+                <button
+                  type="button"
+                  onClick={mosfet.clearError}
+                  aria-label={uk ? 'Закрити помилку' : 'Dismiss error'}
+                  className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-300 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
 
             {!mosfet.canControl && mosfet.disabledReason && (
               <div

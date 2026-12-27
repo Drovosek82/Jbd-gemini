@@ -226,6 +226,23 @@
   #define STR_ERR_DOWNLOAD_CONFIRM     "Invalid confirmation word (expected DOWNLOAD)"
   #define STR_ERR_DOWNLOAD_OTA_ACTIVE  "Cannot enter download mode while firmware update (OTA) is active"
 
+  // MOSFET Control Verification & Protection Causes
+  #define STR_MOSFET_INVALID_SLOT      "Invalid BMS slot"
+  #define STR_MOSFET_INVALID_MASK      "Invalid MOSFET mask (expected 0-3)"
+  #define STR_MOSFET_NO_BMS            "BMS is not connected"
+  #define STR_MOSFET_RATE_LIMIT_FMT    "Wait %u s before next MOSFET command"
+  #define STR_MOSFET_NO_RESP           "No response from BMS"
+  #define STR_MOSFET_REJECTED_FMT      "BMS rejected (code 0x%02X)"
+  #define STR_MOSFET_NOT_SWITCHED      "Command accepted, but switch did not change"
+  #define STR_MOSFET_NOT_SWITCHED_FMT  "Command accepted, but switch did not change (%s)"
+  #define STR_PROT_CAUSE_SW_LOCK       "software lock (0x1000)"
+  #define STR_PROT_CAUSE_OVP           "overcharge/OVP"
+  #define STR_PROT_CAUSE_UVP           "over-discharge/UVP"
+  #define STR_PROT_CAUSE_OCP           "overcurrent/OCP"
+  #define STR_PROT_CAUSE_TEMP          "temperature"
+  #define STR_PROT_CAUSE_SCP           "short circuit"
+  #define STR_PROT_CAUSE_AFE           "AFE/IC error"
+
 #else
   #define STR_LANG_CODE                "uk"
 
@@ -445,4 +462,22 @@
   #define STR_EVT_DOWNLOAD_MODE        "Перехід у режим завантаження"
   #define STR_ERR_DOWNLOAD_CONFIRM     "Невірне слово підтвердження (очікується DOWNLOAD)"
   #define STR_ERR_DOWNLOAD_OTA_ACTIVE  "Неможливо перейти в режим завантаження під час оновлення (OTA)"
+
+  // MOSFET Control Verification & Protection Causes
+  #define STR_MOSFET_INVALID_SLOT      "Некоректний слот BMS"
+  #define STR_MOSFET_INVALID_MASK      "Невірна маска MOSFET (допустимо 0-3)"
+  #define STR_MOSFET_NO_BMS            "BMS не підключена"
+  #define STR_MOSFET_RATE_LIMIT_FMT    "Зачекайте %u с перед наступною командою MOSFET"
+  #define STR_MOSFET_NO_RESP           "Немає відповіді від BMS"
+  #define STR_MOSFET_REJECTED_FMT      "BMS відхилила (код 0x%02X)"
+  #define STR_MOSFET_NOT_SWITCHED      "Команда прийнята, але ключ не перемкнувся"
+  #define STR_MOSFET_NOT_SWITCHED_FMT  "Команда прийнята, але ключ не перемкнувся (%s)"
+  #define STR_PROT_CAUSE_SW_LOCK       "програмне блокування (0x1000)"
+  #define STR_PROT_CAUSE_OVP           "перезаряд (OVP)"
+  #define STR_PROT_CAUSE_UVP           "перерозряд (UVP)"
+  #define STR_PROT_CAUSE_OCP           "перевантаження (OCP)"
+  #define STR_PROT_CAUSE_TEMP          "температура"
+  #define STR_PROT_CAUSE_SCP           "коротке замикання (КЗ)"
+  #define STR_PROT_CAUSE_AFE           "помилка AFE/IC"
 #endif
+

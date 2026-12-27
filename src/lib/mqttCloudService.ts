@@ -1964,6 +1964,7 @@ class MqttCloudService {
         capacityTotal: Number(n.capacityTotal || 100),
         cellCount: Number(n.cellCount || 16),
         fetStatus: typeof n.fetStatus === 'number' ? n.fetStatus : undefined,
+        protectionStatus: typeof n.protectionStatus === 'number' ? n.protectionStatus : undefined,
         temperatures: Array.isArray(n.temperatures) ? n.temperatures : [],
         cellVoltages: Array.isArray(n.cellVoltages) ? n.cellVoltages : [],
         imageKey: n.imageKey,

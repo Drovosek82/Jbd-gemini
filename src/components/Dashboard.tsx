@@ -36,11 +36,20 @@ import {
   Radio,
   ExternalLink,
   BluetoothOff,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
+import {
+  decodeProtectionCausesText,
+  formatMqttMosfetError,
+  protectionToBitmask,
+} from '../lib/useEnergySource';
 
 export const Dashboard: React.FC = () => {
   const [, setTick] = useState(0);
   const [toggleLoading, setToggleLoading] = useState(false);
+  const [pendingMosWhich, setPendingMosWhich] = useState<'chg' | 'dsg' | null>(null);
+  const [mosError, setMosError] = useState<string | null>(null);
 
   useEffect(() => {
     const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
@@ -186,23 +195,55 @@ export const Dashboard: React.FC = () => {
         : `~${m}${t.mShort} ${t.toFullPrefix}`;
   }
 
-  const handleToggleChargeMos = async () => {
+  const handleMosfetSwitch = async (nextChg: boolean, nextDsg: boolean, which: 'chg' | 'dsg') => {
+    const uk = lang === 'uk';
+    setToggleLoading(true);
+    setPendingMosWhich(which);
     try {
-      setToggleLoading(true);
-      await bleManager.setMosfetState(!bms.chargeMosEnabled, bms.dischargeMosEnabled);
+      const useMqtt =
+        !bleManager.isSimulationMode &&
+        !esp32WifiService.isConnected() &&
+        bleManager.connectionState !== 'connected' &&
+        mqttCloudService.connectionState === 'connected';
+      if (useMqtt) {
+        const mask = (!nextChg ? 0x01 : 0x00) | (!nextDsg ? 0x02 : 0x00);
+        const nodeId = esp32WifiService.selectedNodeId || 1;
+        const res = await mqttCloudService.sendMosfetCommand(nodeId, mask);
+        if (!res.ok || !res.verified) {
+          setMosError(formatMqttMosfetError(res.error, uk));
+        } else {
+          setMosError(null);
+        }
+      } else {
+        await bleManager.setMosfetState(nextChg, nextDsg);
+        setMosError(null);
+      }
+    } catch (e: any) {
+      setMosError(e?.message || (uk ? 'Не вдалося перемкнути MOSFET' : 'Failed to switch MOSFET'));
     } finally {
       setToggleLoading(false);
+      setPendingMosWhich(null);
     }
   };
 
-  const handleToggleDischargeMos = async () => {
-    try {
-      setToggleLoading(true);
-      await bleManager.setMosfetState(bms.chargeMosEnabled, !bms.dischargeMosEnabled);
-    } finally {
-      setToggleLoading(false);
-    }
+  const handleToggleChargeMos = async () => {
+    await handleMosfetSwitch(!bms.chargeMosEnabled, bms.dischargeMosEnabled, 'chg');
   };
+
+  const handleToggleDischargeMos = async () => {
+    await handleMosfetSwitch(bms.chargeMosEnabled, !bms.dischargeMosEnabled, 'dsg');
+  };
+
+  const protMask =
+    rawSelectedNode && rawSelectedNode.protectionStatus !== undefined
+      ? rawSelectedNode.protectionStatus
+      : protectionToBitmask(bms.protection);
+  const chargeMosReason = !bms.chargeMosEnabled
+    ? decodeProtectionCausesText(protMask, 'chg', lang === 'uk')
+    : '';
+  const dischargeMosReason = !bms.dischargeMosEnabled
+    ? decodeProtectionCausesText(protMask, 'dsg', lang === 'uk')
+    : '';
 
   const protectionList = [
     { key: 'cellOverVoltage', label: t.protections.cellOverVoltage },
@@ -796,23 +837,47 @@ export const Dashboard: React.FC = () => {
                     }`}
                   ></span>
                 </div>
-                <p className="text-xs text-slate-400 mb-4">
+                <p className="text-xs text-slate-400 mb-2">
                   {t.chargeMosDesc}
                 </p>
+                <div className={`text-xs font-semibold mb-3 ${
+                  pendingMosWhich === 'chg'
+                    ? 'text-amber-400'
+                    : bms.chargeMosEnabled
+                    ? 'text-emerald-400'
+                    : 'text-slate-400'
+                }`}>
+                  {pendingMosWhich === 'chg'
+                    ? `${lang === 'uk' ? 'Виконується…' : 'Executing…'} (${bms.chargeMosEnabled ? translations[lang].fleetHome.controls.enabled : translations[lang].fleetHome.controls.disabled})`
+                    : bms.chargeMosEnabled
+                    ? translations[lang].fleetHome.controls.enabled
+                    : translations[lang].fleetHome.controls.disabled}
+                  {!bms.chargeMosEnabled && chargeMosReason && (
+                    <div className="text-[11px] font-normal text-amber-400 mt-0.5">
+                      {lang === 'uk' ? 'Захист' : 'Protection'}: {chargeMosReason}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <button
                 id="btn-toggle-charge-mos"
                 disabled={toggleLoading}
                 onClick={handleToggleChargeMos}
-                className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer ${
+                className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   bms.chargeMosEnabled
                     ? 'bg-rose-600/20 text-rose-300 hover:bg-rose-600/30 border border-rose-500/30'
                     : 'bg-emerald-600 text-white hover:bg-emerald-500 shadow-lg shadow-emerald-900/30'
                 }`}
               >
                 <Power className="w-3.5 h-3.5" />
-                <span>{bms.chargeMosEnabled ? t.turnOffCharge : t.turnOnCharge}</span>
+                <span>
+                  {pendingMosWhich === 'chg'
+                    ? (lang === 'uk' ? 'Виконується…' : 'Executing…')
+                    : bms.chargeMosEnabled
+                    ? t.turnOffCharge
+                    : t.turnOnCharge}
+                </span>
               </button>
             </div>
 
@@ -827,26 +892,68 @@ export const Dashboard: React.FC = () => {
                     }`}
                   ></span>
                 </div>
-                <p className="text-xs text-slate-400 mb-4">
+                <p className="text-xs text-slate-400 mb-2">
                   {t.dischargeMosDesc}
                 </p>
+                <div className={`text-xs font-semibold mb-3 ${
+                  pendingMosWhich === 'dsg'
+                    ? 'text-amber-400'
+                    : bms.dischargeMosEnabled
+                    ? 'text-emerald-400'
+                    : 'text-slate-400'
+                }`}>
+                  {pendingMosWhich === 'dsg'
+                    ? `${lang === 'uk' ? 'Виконується…' : 'Executing…'} (${bms.dischargeMosEnabled ? translations[lang].fleetHome.controls.enabled : translations[lang].fleetHome.controls.disabled})`
+                    : bms.dischargeMosEnabled
+                    ? translations[lang].fleetHome.controls.enabled
+                    : translations[lang].fleetHome.controls.disabled}
+                  {!bms.dischargeMosEnabled && dischargeMosReason && (
+                    <div className="text-[11px] font-normal text-amber-400 mt-0.5">
+                      {lang === 'uk' ? 'Захист' : 'Protection'}: {dischargeMosReason}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <button
                 id="btn-toggle-discharge-mos"
                 disabled={toggleLoading}
                 onClick={handleToggleDischargeMos}
-                className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer ${
+                className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   bms.dischargeMosEnabled
                     ? 'bg-rose-600/20 text-rose-300 hover:bg-rose-600/30 border border-rose-500/30'
                     : 'bg-emerald-600 text-white hover:bg-emerald-500 shadow-lg shadow-emerald-900/30'
                 }`}
               >
                 <Power className="w-3.5 h-3.5" />
-                <span>{bms.dischargeMosEnabled ? t.turnOffDischarge : t.turnOnDischarge}</span>
+                <span>
+                  {pendingMosWhich === 'dsg'
+                    ? (lang === 'uk' ? 'Виконується…' : 'Executing…')
+                    : bms.dischargeMosEnabled
+                    ? t.turnOffDischarge
+                    : t.turnOnDischarge}
+                </span>
               </button>
             </div>
           </div>
+
+          {mosError && (
+            <div
+              role="alert"
+              className="mt-4 rounded-xl p-3 text-xs flex items-center gap-2 border border-rose-500/45 bg-rose-500/10 text-rose-300"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" aria-hidden="true" />
+              <span className="flex-1 font-medium">{mosError}</span>
+              <button
+                type="button"
+                onClick={() => setMosError(null)}
+                aria-label={lang === 'uk' ? 'Закрити помилку' : 'Dismiss error'}
+                className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-300 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Temperature Sensors Card */}

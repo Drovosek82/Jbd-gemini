@@ -18,6 +18,7 @@ export interface MeshNodeInfo {
   capacityTotal: number;
   cellCount?: number;
   fetStatus?: number;
+  protectionStatus?: number;
   temperatures?: number[];
   cellVoltages?: number[];
   imageKey?: string;
@@ -1559,6 +1560,8 @@ class Esp32WifiService {
                     power: Number(n.power || 0),
                     capacityRemaining: Number(n.capacityRemaining || 0),
                     capacityTotal: Number(n.capacityTotal || 100),
+                    fetStatus: typeof n.fetStatus === 'number' ? Number(n.fetStatus) : this.nodesList[idx].fetStatus,
+                    protectionStatus: typeof n.protectionStatus === 'number' ? Number(n.protectionStatus) : this.nodesList[idx].protectionStatus,
                     imageKey: n.imageKey,
                     version: n.version,
                     chip: n.chip,
@@ -1780,6 +1783,8 @@ class Esp32WifiService {
         isOnline: true,
         bmsConnected: true,
         source: 'wifi',
+        fetStatus: typeof payload.fetStatus === 'number' ? Number(payload.fetStatus) : undefined,
+        protectionStatus: typeof payload.protectionStatus === 'number' ? Number(payload.protectionStatus) : undefined,
         chem: typeof payload.chem === 'string' ? payload.chem.trim() : undefined,
         covpMv: typeof payload.covpMv === 'number' ? Number(payload.covpMv) : undefined,
         cuvpMv: typeof payload.cuvpMv === 'number' ? Number(payload.cuvpMv) : undefined,
@@ -1805,6 +1810,8 @@ class Esp32WifiService {
           soc: Number(payload.soc || 0),
           capacityRemaining: Number(payload.remaining_capacity || 0),
           capacityTotal: Number(payload.nominal_capacity || 100),
+          fetStatus: typeof payload.fetStatus === 'number' ? Number(payload.fetStatus) : this.nodesList[nodeIdx].fetStatus,
+          protectionStatus: typeof payload.protectionStatus === 'number' ? Number(payload.protectionStatus) : this.nodesList[nodeIdx].protectionStatus,
           temperatures: payload.temperatures || [],
           cellVoltages: payload.cell_voltages || [],
           chem: typeof payload.chem === 'string' ? payload.chem.trim() : this.nodesList[nodeIdx].chem,

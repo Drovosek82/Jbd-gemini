@@ -29,6 +29,7 @@ import {
   parseBasicInfoResponse,
   parseCellVoltagesResponse,
   parseHardwareNameResponse,
+  parseProtectionStatus,
   getChemistryPresetParams,
 } from './jbdProtocol';
 
@@ -1220,6 +1221,8 @@ export class BmsBleManager {
     isOnline?: boolean;
     bmsConnected?: boolean;
     source?: 'wifi' | 'mqtt';
+    fetStatus?: number;
+    protectionStatus?: number;
     chem?: string;
     covpMv?: number;
     cuvpMv?: number;
@@ -1296,6 +1299,15 @@ export class BmsBleManager {
       minCellIndex: minIdx + 1,
       deltaVoltage,
       hardwareName: rec.device_name || 'JBD-SP14S004',
+      ...(typeof rec.fetStatus === 'number'
+        ? {
+            chargeMosEnabled: (rec.fetStatus & 0x01) !== 0,
+            dischargeMosEnabled: (rec.fetStatus & 0x02) !== 0,
+          }
+        : {}),
+      ...(typeof rec.protectionStatus === 'number'
+        ? { protection: parseProtectionStatus(rec.protectionStatus) }
+        : {}),
       chem: rec.chem,
       covpMv: rec.covpMv,
       cuvpMv: rec.cuvpMv,
@@ -1549,25 +1561,22 @@ export class BmsBleManager {
 
     this.addLog('tx', bytesToHex(writeReq), desc, '0xE1 MOSFET');
 
-    // Optimistically update local state immediately so UI responds instantly
-    this.bmsData.chargeMosEnabled = charge;
-    this.bmsData.dischargeMosEnabled = discharge;
-    this.notify();
-
     if (this.isSimulationMode) {
+      this.bmsData.chargeMosEnabled = charge;
+      this.bmsData.dischargeMosEnabled = discharge;
       if (!charge && this.bmsData.current > 0) this.bmsData.current = 0;
       if (!discharge && this.bmsData.current < 0) this.bmsData.current = 0;
       this.bmsData.power = Math.round(this.bmsData.totalVoltage * this.bmsData.current * 10) / 10;
       this.addLog(
-        'rx',
-        'DD E1 00 00 FF 1D 77',
-        uk ? 'Успішно змінено стан MOSFET' : 'MOSFET state updated successfully'
+        'info',
+        '',
+        uk ? 'Симуляція: стан MOSFET оновлено' : 'Simulation: MOSFET state updated'
       );
       this.notify();
       return;
     }
 
-    // Mode A: ESP32 Wi-Fi HTTP API / MQTT Cloud
+    // Mode A: ESP32 Wi-Fi HTTP API
     if (esp32WifiService.isConnected()) {
       try {
         const baseUrl = esp32WifiService.getBaseUrl();
@@ -1580,13 +1589,43 @@ export class BmsBleManager {
           },
           body: JSON.stringify({ mask }),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const respJson = await res.json().catch(() => ({}));
+        if (typeof respJson.fetStatus === 'number' || typeof respJson.protectionStatus === 'number') {
+          this.bmsData = {
+            ...this.bmsData,
+            ...(typeof respJson.fetStatus === 'number'
+              ? {
+                  chargeMosEnabled: (respJson.fetStatus & 0x01) !== 0,
+                  dischargeMosEnabled: (respJson.fetStatus & 0x02) !== 0,
+                }
+              : {}),
+            ...(typeof respJson.protectionStatus === 'number'
+              ? { protection: parseProtectionStatus(respJson.protectionStatus) }
+              : {}),
+          };
+          const nodeIdx = nodeId - 1;
+          if (nodeIdx >= 0 && nodeIdx < esp32WifiService.nodesList.length) {
+            esp32WifiService.nodesList[nodeIdx] = {
+              ...esp32WifiService.nodesList[nodeIdx],
+              ...(typeof respJson.fetStatus === 'number' ? { fetStatus: respJson.fetStatus } : {}),
+              ...(typeof respJson.protectionStatus === 'number'
+                ? { protectionStatus: respJson.protectionStatus }
+                : {}),
+            };
+          }
+          this.notify();
+        }
+        await esp32WifiService.fetchActiveNodeTelemetry().catch(() => false);
+        await esp32WifiService.fetchNodes().catch(() => []);
+        if (!res.ok || respJson.status !== 'ok' || respJson.error) {
+          throw new Error(respJson.error || respJson.message || `HTTP ${res.status}`);
+        }
         this.addLog(
           'rx',
           `POST /api/bms/mosfet?node=${nodeId} mask=${mask}`,
           uk
-            ? `MOSFET батареї #${nodeId} оновлено через ESP32`
-            : `Battery #${nodeId} MOSFET updated via ESP32`
+            ? `MOSFET батареї #${nodeId} підтверджено через ESP32`
+            : `Battery #${nodeId} MOSFET confirmed via ESP32`
         );
       } catch (e: any) {
         this.addLog(
@@ -1596,26 +1635,106 @@ export class BmsBleManager {
             ? `Помилка керування MOSFET через ESP32: ${e.message}`
             : `ESP32 MOSFET control error: ${e.message}`
         );
+        throw e;
       }
       return;
     }
 
-    // Mode B: Direct BLE
-    if (this.writeChar) {
-      try {
-        await this.writeChar.writeValue(writeReq);
-        this.addLog(
-          'rx',
-          'DD E1 00 00 FF 1D 77',
-          uk ? 'Команду MOSFET (0xE1) надіслано успішно' : 'MOSFET command (0xE1) sent successfully'
-        );
-      } catch (e: any) {
-        this.addLog(
-          'error',
-          '',
-          uk ? `Помилка керування MOSFET: ${e.message}` : `MOSFET control error: ${e.message}`
+    // Mode B: Direct BLE — await real 0xE1 response, then re-read 0x03 and verify fetStatus
+    if (!this.writeChar || this.connectionState !== 'connected') {
+      throw new Error(uk ? 'BMS не підключена по Bluetooth' : 'BMS is not connected via Bluetooth');
+    }
+
+    this.isEepromBusy = true;
+    try {
+      const ackFrame = await this.sendAndWait(
+        writeReq,
+        JBD_COMMANDS.WRITE_MOS_CONTROL,
+        desc,
+        800
+      );
+      if (ackFrame.length < 7 || ackFrame[2] !== 0x00) {
+        const codeHex = `0x${(ackFrame[2] ?? 0xff).toString(16).toUpperCase().padStart(2, '0')}`;
+        throw new Error(
+          uk
+            ? `BMS відхилила команду MOSFET (код ${codeHex})`
+            : `BMS rejected MOSFET command (code ${codeHex})`
         );
       }
+
+      await new Promise((r) => setTimeout(r, 80));
+
+      const basicFrame = await this.sendAndWait(
+        buildReadRequest(JBD_COMMANDS.READ_BASIC_INFO),
+        JBD_COMMANDS.READ_BASIC_INFO,
+        uk ? 'Перевірка стану MOSFET (0x03)' : 'Verifying MOSFET state (0x03)',
+        800
+      );
+      if (basicFrame.length < 24 || basicFrame[2] !== 0x00) {
+        throw new Error(
+          uk ? 'Не вдалося перечитати стан BMS (0x03)' : 'Failed to re-read BMS state (0x03)'
+        );
+      }
+
+      const updated = parseBasicInfoResponse(basicFrame, this.bmsData);
+      if (basicFrame.length >= 29 && updated.temperatures) {
+        const payload = basicFrame.subarray(4, basicFrame.length - 3);
+        const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+        const ntcCount = payload[22] || 2;
+        const tempsDiag: number[] = [];
+        let offset = 23;
+        for (let i = 0; i < ntcCount && offset + 1 < payload.length; i++) {
+          const rawTempK = view.getUint16(offset, false);
+          if (rawTempK <= 2431) tempsDiag.push(-999);
+          else if (rawTempK >= 4231) tempsDiag.push(-888);
+          else tempsDiag.push(Math.round(((rawTempK - 2731) / 10) * 10) / 10);
+          offset += 2;
+        }
+        if (tempsDiag.length > 0) updated.temperatures = tempsDiag;
+      }
+
+      this.bmsData = { ...this.bmsData, ...updated };
+      this.lastBlePacketMs = Date.now();
+      this.notify();
+
+      const actChg = Boolean(this.bmsData.chargeMosEnabled);
+      const actDsg = Boolean(this.bmsData.dischargeMosEnabled);
+      if (actChg !== charge || actDsg !== discharge) {
+        const p = this.bmsData.protection;
+        const causes: string[] = [];
+        if (p?.mosfetLock) causes.push(uk ? 'програмне блокування (0x1000)' : 'software lock (0x1000)');
+        if (p?.cellOverVoltage || p?.packOverVoltage) causes.push(uk ? 'перезаряд (OVP)' : 'overcharge (OVP)');
+        if (p?.cellUnderVoltage || p?.packUnderVoltage) causes.push(uk ? 'перерозряд (UVP)' : 'over-discharge (UVP)');
+        if (p?.chargeOverCurrent || p?.dischargeOverCurrent) causes.push(uk ? 'перевантаження (OCP)' : 'overcurrent (OCP)');
+        if (p?.chargeOverTemp || p?.chargeUnderTemp || p?.dischargeOverTemp || p?.dischargeUnderTemp) {
+          causes.push(uk ? 'температура' : 'temperature');
+        }
+        if (p?.shortCircuit) causes.push(uk ? 'коротке замикання (КЗ)' : 'short circuit');
+        if (p?.icError) causes.push(uk ? 'помилка AFE/IC' : 'AFE/IC error');
+        const reasonStr = causes.length > 0 ? ` (${causes.join(', ')})` : '';
+        throw new Error(
+          uk
+            ? `Команда прийнята, але ключ не перемкнувся${reasonStr}`
+            : `Command accepted, but switch did not change${reasonStr}`
+        );
+      }
+
+      this.addLog(
+        'rx',
+        bytesToHex(basicFrame),
+        uk
+          ? `MOSFET підтверджено (0x03): Заряд ${actChg ? 'УВІМК' : 'ВИМК'}, Розряд ${actDsg ? 'УВІМК' : 'ВИМК'}`
+          : `MOSFET confirmed (0x03): Charge ${actChg ? 'ON' : 'OFF'}, Discharge ${actDsg ? 'ON' : 'OFF'}`
+      );
+    } catch (e: any) {
+      this.addLog(
+        'error',
+        '',
+        uk ? `Помилка керування MOSFET: ${e.message}` : `MOSFET control error: ${e.message}`
+      );
+      throw e;
+    } finally {
+      this.isEepromBusy = false;
     }
   }
 

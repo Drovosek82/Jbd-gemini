@@ -700,7 +700,6 @@ inline std::vector<uint8_t> buildJbdWriteFrame(uint8_t address, const std::vecto
   for (uint8_t b : data) {
     frame.push_back(b);
   }
-  // Контрольна сума: Address + Length + Data...
   uint16_t sum = address + len;
   for (uint8_t b : data) {
     sum += b;
@@ -712,7 +711,6 @@ inline std::vector<uint8_t> buildJbdWriteFrame(uint8_t address, const std::vecto
   return frame;
 }
 
-// Write JBD ASCII string register (0xA0 manufacturer, 0xA1 device_name, 0xA2 barcode) in Factory Mode
 inline bool writeBmsStringReg(uint8_t reg, const String& val, int slotIdx, String* outError) {
   if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) {
     if (outError) *outError = "Invalid slot index";
@@ -773,44 +771,184 @@ inline bool validateEepromWrite(const BMS_Config& new_cfg, const BMS_Config& old
   return true;
 }
 
-// MOSFET control (0xE1)
-inline bool controlMOSFET(uint8_t mask, int slotIdx, String* outError) {
-  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) {
-    if (outError) *outError = "Invalid slot index";
+inline unsigned long lastBmsMosfetTimeMs = 0;
+
+inline bool canWriteMosfet(String& error_msg, uint8_t* outWaitSec) {
+  unsigned long now = millis();
+  if (lastBmsMosfetTimeMs > 0 && (now - lastBmsMosfetTimeMs < 3000UL)) {
+    unsigned long waitSec = (3000UL - (now - lastBmsMosfetTimeMs)) / 1000UL + 1UL;
+    if (waitSec > 255UL) waitSec = 255UL;
+    if (outWaitSec) *outWaitSec = (uint8_t)waitSec;
+    char buf[96];
+    snprintf(buf, sizeof(buf), STR_MOSFET_RATE_LIMIT_FMT, (unsigned int)waitSec);
+    error_msg = String(buf);
     return false;
   }
-  // Перевірка маски: біт 0 = вимк. CHG (0x01), біт 1 = вимк. DSG (0x02)
+  if (outWaitSec) *outWaitSec = 0;
+  return true;
+}
+
+inline String formatMosfetProtectionCauses(uint16_t prot) {
+  String out = "";
+  auto appendCause = [&](const char* c) {
+    if (out.length() > 0) out += ", ";
+    out += c;
+  };
+  if (prot & 0x1000) appendCause(STR_PROT_CAUSE_SW_LOCK);
+  if (prot & (0x0001 | 0x0004)) appendCause(STR_PROT_CAUSE_OVP);
+  if (prot & (0x0002 | 0x0008)) appendCause(STR_PROT_CAUSE_UVP);
+  if (prot & (0x0100 | 0x0200)) appendCause(STR_PROT_CAUSE_OCP);
+  if (prot & (0x0010 | 0x0020 | 0x0040 | 0x0080)) appendCause(STR_PROT_CAUSE_TEMP);
+  if (prot & 0x0400) appendCause(STR_PROT_CAUSE_SCP);
+  if (prot & 0x0800) appendCause(STR_PROT_CAUSE_AFE);
+  return out;
+}
+
+inline String formatMosfetErrorMsg(const MosfetExecResult& res) {
+  char buf[192];
+  switch (res.code) {
+    case MOSFET_RES_OK:
+      return "";
+    case MOSFET_RES_NO_BMS:
+      return String(STR_MOSFET_NO_BMS);
+    case MOSFET_RES_NO_RESP:
+      return String(STR_MOSFET_NO_RESP);
+    case MOSFET_RES_REJECTED:
+      snprintf(buf, sizeof(buf), STR_MOSFET_REJECTED_FMT, (unsigned int)res.bmsStatus);
+      return String(buf);
+    case MOSFET_RES_NOT_SWITCHED: {
+      String causes = formatMosfetProtectionCauses(res.protectionStatus);
+      if (causes.length() > 0) {
+        snprintf(buf, sizeof(buf), STR_MOSFET_NOT_SWITCHED_FMT, causes.c_str());
+        return String(buf);
+      }
+      return String(STR_MOSFET_NOT_SWITCHED);
+    }
+    case MOSFET_RES_RATE_LIMIT: {
+      uint8_t ws = res.waitSec > 0 ? res.waitSec : 1;
+      snprintf(buf, sizeof(buf), STR_MOSFET_RATE_LIMIT_FMT, (unsigned int)ws);
+      return String(buf);
+    }
+    case MOSFET_RES_INVALID:
+      return String(STR_MOSFET_INVALID_MASK);
+    case MOSFET_RES_RADIO_BUSY:
+      return String(STR_ERR_RADIO_BUSY);
+    case MOSFET_RES_NODE_OFFLINE:
+      return String(STR_ERR_NODE_OFFLINE_EEPROM);
+    case MOSFET_RES_TIMEOUT:
+    default:
+      return String(STR_ERR_NODE_TIMEOUT);
+  }
+}
+
+// MOSFET control (0xE1) with response + 0x03 fetStatus verification
+inline bool controlMOSFET(uint8_t mask, int slotIdx, String* outError, MosfetExecResult* outRes) {
+  MosfetExecResult res;
+  memset(&res, 0, sizeof(res));
+
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) {
+    res.code = MOSFET_RES_INVALID;
+    if (outRes) *outRes = res;
+    if (outError) *outError = String(STR_MOSFET_INVALID_SLOT);
+    return false;
+  }
   if (mask > 0x03) {
-    if (outError) *outError = "Невірна маска MOSFET (допустимо 0x00..0x03)";
+    res.code = MOSFET_RES_INVALID;
+    if (outRes) *outRes = res;
+    if (outError) *outError = String(STR_MOSFET_INVALID_MASK);
     return false;
   }
 
-  // Перевірка 30-секундного інтервалу між командами запису (захист від спаму)
+  BmsSlot& sl = bmsSlots[slotIdx];
+  res.fetStatus = sl.data.fetStatus;
+  res.protectionStatus = sl.data.protectionStatus;
+
+  if (!sl.connected) {
+    res.code = MOSFET_RES_NO_BMS;
+    if (outRes) *outRes = res;
+    if (outError) *outError = formatMosfetErrorMsg(res);
+    return false;
+  }
+
   String waitErr;
-  if (!canWriteBms(waitErr)) {
+  uint8_t waitSec = 0;
+  if (!canWriteMosfet(waitErr, &waitSec)) {
+    res.code = MOSFET_RES_RATE_LIMIT;
+    res.waitSec = waitSec;
+    if (outRes) *outRes = res;
     if (outError) *outError = waitErr;
-    Serial.printf("[BMS][S%d] MOSFET rate-limited: %s\n", slotIdx, waitErr.c_str());
     return false;
   }
 
   std::vector<uint8_t> payload = {0x00, mask};
   std::vector<uint8_t> frame = buildJbdWriteFrame(0xE1, payload);
 
-  BmsSlot& sl = bmsSlots[slotIdx];
-  if (sendBMSCommand(frame.data(), frame.size(), 550, slotIdx)) {
-    if (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0xE1 && sl.bmsResponse[2] == 0x00) {
-      lastBmsWriteTimeMs = millis();
-      Serial.printf("[BMS][S%d] MOSFET command succeeded mask=0x%02X\n", slotIdx, mask);
-      return true;
-    } else {
-      Serial.printf("[BMS][S%d] MOSFET command failed reg=0x%02X status=0x%02X\n",
-                    slotIdx, sl.bmsResponse[1], sl.bmsResponse[2]);
-      if (outError) *outError = "BMS повернула статус помилки для MOSFET";
-      return false;
-    }
+  sl.isBusy = true;
+  bool sent = sendBMSCommand(frame.data(), frame.size(), 600, slotIdx);
+  if (!sent) {
+    sl.isBusy = false;
+    res.code = MOSFET_RES_NO_RESP;
+    if (outRes) *outRes = res;
+    if (outError) *outError = formatMosfetErrorMsg(res);
+    return false;
   }
-  if (outError) *outError = "BMS не відповіла на команду MOSFET";
-  return false;
+
+  lastBmsMosfetTimeMs = millis();
+
+  if (sl.bmsResponseLength < 4 || sl.bmsResponse[1] != 0xE1) {
+    sl.isBusy = false;
+    res.code = MOSFET_RES_NO_RESP;
+    if (outRes) *outRes = res;
+    if (outError) *outError = formatMosfetErrorMsg(res);
+    return false;
+  }
+
+  if (sl.bmsResponse[2] != 0x00) {
+    res.code = MOSFET_RES_REJECTED;
+    res.bmsStatus = sl.bmsResponse[2];
+    sl.isBusy = false;
+    if (outRes) *outRes = res;
+    if (outError) *outError = formatMosfetErrorMsg(res);
+    return false;
+  }
+
+  // Command 0xE1 accepted -> wait briefly and re-read 0x03 to verify real fetStatus
+  delay(80);
+  bool readOk = readBasicInfo(slotIdx);
+  if (!readOk) {
+    delay(80);
+    readOk = readBasicInfo(slotIdx);
+  }
+  sl.isBusy = false;
+
+  if (!readOk) {
+    res.code = MOSFET_RES_NO_RESP;
+    if (outRes) *outRes = res;
+    if (outError) *outError = formatMosfetErrorMsg(res);
+    return false;
+  }
+
+  if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    res.fetStatus = sl.data.fetStatus;
+    res.protectionStatus = sl.data.protectionStatus;
+    xSemaphoreGive(bmsDataMutex);
+  } else {
+    res.fetStatus = sl.data.fetStatus;
+    res.protectionStatus = sl.data.protectionStatus;
+  }
+
+  uint8_t expectedFet = (~mask) & 0x03;
+  if ((res.fetStatus & 0x03) != expectedFet) {
+    res.code = MOSFET_RES_NOT_SWITCHED;
+    if (outRes) *outRes = res;
+    if (outError) *outError = formatMosfetErrorMsg(res);
+    return false;
+  }
+
+  res.code = MOSFET_RES_OK;
+  if (outRes) *outRes = res;
+  if (outError) *outError = "";
+  return true;
 }
 
 // ─── EEPROM & Factory Mode Functions ──────────────────────────────
