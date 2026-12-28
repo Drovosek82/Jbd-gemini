@@ -381,7 +381,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--app-url",
-        default=os.environ.get("APP_URL", ""),
+        default="",
         help="Optional web app URL baked into Hub page for the Open App with MQTT settings link",
     )
     args = parser.parse_args()
