@@ -182,6 +182,187 @@ def format_c_array(data: bytes, cols: int = 16) -> str:
     return ",\n".join(rows)
 
 
+def strip_js_comments_and_strings(js: str) -> str:
+    """Replace JS comments, regexes, and string/template text with spaces while preserving ${...} code."""
+    out = []
+    n = len(js)
+    i = 0
+    tpl_brace_stack = []
+    prev_non_ws = ""
+    prev_word = ""
+
+    def can_precede_regex() -> bool:
+        if not prev_non_ws:
+            return True
+        if prev_non_ws in "(,[=!&|?:;{}~^+-*%<>":
+            return True
+        if prev_word in ("return", "throw", "case", "typeof", "void", "delete", "in", "of", "else", "yield", "await"):
+            return True
+        return False
+
+    while i < n:
+        ch = js[i]
+        nxt = js[i + 1] if i + 1 < n else ""
+
+        if ch == "/" and nxt == "/":
+            out.append("  ")
+            i += 2
+            while i < n and js[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+
+        if ch == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n and not (js[i] == "*" and i + 1 < n and js[i + 1] == "/"):
+                out.append("\n" if js[i] == "\n" else " ")
+                i += 1
+            if i < n:
+                out.append("  ")
+                i += 2
+            continue
+
+        if ch == "/" and can_precede_regex():
+            out.append(" ")
+            i += 1
+            in_class = False
+            while i < n:
+                c = js[i]
+                if c == "\\":
+                    out.append("  ")
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "/" and not in_class:
+                    out.append(" ")
+                    i += 1
+                    while i < n and js[i].isalpha():
+                        out.append(" ")
+                        i += 1
+                    break
+                elif c == "\n":
+                    break
+                out.append("\n" if c == "\n" else " ")
+                i += 1
+            prev_non_ws = "/"
+            prev_word = ""
+            continue
+
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(" ")
+            i += 1
+            while i < n:
+                c = js[i]
+                if c == "\\":
+                    out.append("  ")
+                    i += 2
+                    continue
+                out.append("\n" if c == "\n" else " ")
+                i += 1
+                if c == quote:
+                    break
+            prev_non_ws = quote
+            prev_word = ""
+            continue
+
+        if ch == "`":
+            out.append(" ")
+            i += 1
+            while i < n:
+                c = js[i]
+                if c == "\\":
+                    out.append("  ")
+                    i += 2
+                    continue
+                if c == "$" and i + 1 < n and js[i + 1] == "{":
+                    out.append("  ")
+                    i += 2
+                    tpl_brace_stack.append(1)
+                    prev_non_ws = "{"
+                    prev_word = ""
+                    break
+                out.append("\n" if c == "\n" else " ")
+                i += 1
+                if c == "`":
+                    prev_non_ws = "`"
+                    prev_word = ""
+                    break
+            continue
+
+        if tpl_brace_stack:
+            if ch == "{":
+                tpl_brace_stack[-1] += 1
+            elif ch == "}":
+                tpl_brace_stack[-1] -= 1
+                if tpl_brace_stack[-1] == 0:
+                    tpl_brace_stack.pop()
+                    out.append(" ")
+                    i += 1
+                    while i < n:
+                        c = js[i]
+                        if c == "\\":
+                            out.append("  ")
+                            i += 2
+                            continue
+                        if c == "$" and i + 1 < n and js[i + 1] == "{":
+                            out.append("  ")
+                            i += 2
+                            tpl_brace_stack.append(1)
+                            prev_non_ws = "{"
+                            prev_word = ""
+                            break
+                        out.append("\n" if c == "\n" else " ")
+                        i += 1
+                        if c == "`":
+                            prev_non_ws = "`"
+                            prev_word = ""
+                            break
+                    continue
+
+        if not ch.isspace():
+            if ch.isalnum() or ch in ("_", "$"):
+                prev_word = (prev_word + ch) if (prev_non_ws.isalnum() or prev_non_ws in ("_", "$")) else ch
+            else:
+                prev_word = ""
+            prev_non_ws = ch
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def extract_declared_functions(html: str) -> set:
+    scripts = "\n".join(re.findall(r"<script\b[^>]*>([\s\S]*?)</script>", html, flags=re.IGNORECASE))
+    cleaned = strip_js_comments_and_strings(scripts)
+    funcs = set(re.findall(r"\bfunction\s+([A-Za-z_$][\w$]*)\s*\(", cleaned))
+    return funcs
+
+
+def validate_role_function_refs(raw_html: str, resolved_html: str, role: str) -> None:
+    """Fail build if resolved output calls or references a function stripped from this role."""
+    all_funcs = extract_declared_functions(raw_html)
+    defined_funcs = extract_declared_functions(resolved_html)
+
+    scripts = "\n".join(re.findall(r"<script\b[^>]*>([\s\S]*?)</script>", resolved_html, flags=re.IGNORECASE))
+    cleaned_js = strip_js_comments_and_strings(scripts)
+    handlers = re.findall(r"\bon[a-z]+\s*=\s*\"([^\"]*)\"", resolved_html, flags=re.IGNORECASE)
+    handlers += re.findall(r"\bon[a-z]+\s*=\s*'([^']*)'", resolved_html, flags=re.IGNORECASE)
+    cleaned_handlers = strip_js_comments_and_strings("\n".join(handlers))
+    combined = cleaned_js + "\n" + cleaned_handlers
+
+    referenced = set(re.findall(r"(?<![.\w$])([A-Za-z_$][\w$]*)\b(?!\s*:)", combined))
+    missing = sorted((referenced & all_funcs) - defined_funcs)
+    if missing:
+        raise ValueError(
+            f"Role '{role}' references function(s) stripped from this role: {', '.join(missing)}"
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Generate role-split single-language html_page.h from firmware/index.html"
@@ -209,6 +390,7 @@ def main() -> None:
     raw_html = SRC_HTML.read_text(encoding="utf-8")
     role_html = strip_roles(raw_html, args.role)
     resolved_html = resolve_language(role_html, args.lang, app_url=app_url)
+    validate_role_function_refs(raw_html, resolved_html, args.role)
     minified_html = minify_html(resolved_html)
 
     if args.lang == "en":

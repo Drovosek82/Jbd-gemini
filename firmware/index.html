@@ -633,6 +633,14 @@ function gNav(id, el) {
   <div class="src-sw" id="batSourceBar" role="tablist" aria-label="{{Джерело батареї||Battery source}}"></div>
   <!--/ROLE:hub-->
 
+  <div class="ebanner" id="pollErrBanner" role="alert">
+    <span style="font-size:18px;line-height:1">⚠️</span>
+    <div style="flex:1;min-width:0">
+      <div class="ebanner-t">{{Помилка відображення даних||Data display error}}</div>
+      <div class="ebanner-d" id="pollErrDesc"></div>
+    </div>
+  </div>
+
   <div class="box" style="margin-bottom:14px">
     <div class="stitle">
       <div style="min-width:0">
@@ -2173,30 +2181,32 @@ function updateEspnowHeaderUI(d) {
   let dotCls = 'off';
   let subTxt = '--';
 
-  if (currentRole === 3) {
-    const cnt = Number(d.onlineCount ?? 0);
-    const kCnt = d.knownCount !== undefined ? Number(d.knownCount) : (cachedNodes.filter(isNodeKnown).length || cnt);
-    dotCls = !init ? 'off' : (cnt > 0 ? 'ok' : 'wn');
-    subTxt = '{{пристроїв підключено||devices connected}} ' + cnt + '/' + kCnt;
-  } else if (currentRole === 1) {
-    const lnk = !!d.hubLinked;
-    dotCls = !init ? 'off' : (lnk ? 'ok' : 'wn');
-    let reasonTxt = '';
-    if (!lnk && d.hubLinkReason) {
-      const r = d.hubLinkReason;
-      if (r === 'no_heartbeat_received') reasonTxt = ' ({{немає кадрів||no frames}})';
-      else if (r === 'heartbeat_timeout') reasonTxt = ' ({{таймаут||timeout}})';
-      else if (r === 'bound_hub_timeout') reasonTxt = ' ({{таймаут прив\'язки||bound timeout}})';
-      else if (r === 'unbound_no_hub') reasonTxt = ' ({{не прив\'язано||unbound}})';
-    }
-    subTxt = '{{зв\'язок із хабом||hub link}}: ' + (lnk ? '{{так||yes}}' : '{{ні||no}}' + reasonTxt);
-  } else {
-    const nearby = Number(d.nearbyCount ?? 0);
-    dotCls = !init ? 'off' : (nearby > 0 ? 'ok' : 'wn');
-    subTxt = '{{пристроїв поруч||nearby devices}}: ' + nearby;
-    const rn = document.getElementById('repNearbyVal');
-    if (rn) rn.textContent = String(nearby);
+  /*ROLE:hub*/
+  const cnt = Number(d.onlineCount ?? 0);
+  const kCnt = d.knownCount !== undefined ? Number(d.knownCount) : (cachedNodes.filter(isNodeKnown).length || cnt);
+  dotCls = !init ? 'off' : (cnt > 0 ? 'ok' : 'wn');
+  subTxt = '{{пристроїв підключено||devices connected}} ' + cnt + '/' + kCnt;
+  /*/ROLE:hub*/
+  /*ROLE:node*/
+  const lnk = !!d.hubLinked;
+  dotCls = !init ? 'off' : (lnk ? 'ok' : 'wn');
+  let reasonTxt = '';
+  if (!lnk && d.hubLinkReason) {
+    const r = d.hubLinkReason;
+    if (r === 'no_heartbeat_received') reasonTxt = ' ({{немає кадрів||no frames}})';
+    else if (r === 'heartbeat_timeout') reasonTxt = ' ({{таймаут||timeout}})';
+    else if (r === 'bound_hub_timeout') reasonTxt = ' ({{таймаут прив\'язки||bound timeout}})';
+    else if (r === 'unbound_no_hub') reasonTxt = ' ({{не прив\'язано||unbound}})';
   }
+  subTxt = '{{зв\'язок із хабом||hub link}}: ' + (lnk ? '{{так||yes}}' : '{{ні||no}}' + reasonTxt);
+  /*/ROLE:node*/
+  /*ROLE:repeater*/
+  const nearby = Number(d.nearbyCount ?? 0);
+  dotCls = !init ? 'off' : (nearby > 0 ? 'ok' : 'wn');
+  subTxt = '{{пристроїв поруч||nearby devices}}: ' + nearby;
+  const rn = document.getElementById('repNearbyVal');
+  if (rn) rn.textContent = String(nearby);
+  /*/ROLE:repeater*/
 
   if (dot) dot.className = 'dot ' + dotCls;
   if (chEl) chEl.textContent = 'ch' + ch;
@@ -2802,6 +2812,39 @@ function executeEnterDownloadMode() {
     });
 }
 
+/*ROLE:hub,node*/
+function isDefaultBatName(name) {
+  const s = String(name || '').trim();
+  if (!s) return true;
+  if (/^JBD-BMS$/i.test(s)) return true;
+  return /^(Node|Battery|Slot|\u0411\u0430\u0442\u0430\u0440\u0435\u044f|\u0410\u043a\u0443\u043c\u0443\u043b\u044f\u0442\u043e\u0440)[\s\-_]*\d+$/i.test(s);
+}
+
+function isNodeKnown(n) {
+  if (!n) return false;
+  if (typeof n.known === 'boolean') return n.known;
+  if (n.online) return true;
+  if (typeof n.lastSeenSec === 'number' && n.lastSeenSec < 999999) return true;
+  if (!isDefaultBatName(n.name)) return true;
+  return false;
+}
+
+function fmtBatName(id, userName, bmsName) {
+  const u = String(userName || '').trim();
+  if (u && !isDefaultBatName(u)) return u;
+  const b = String(bmsName || '').trim();
+  if (b) return b;
+  return '{{Батарея||Battery}} ' + (id || 1);
+}
+
+function fmtBatSubtitle(id, userName, bmsName) {
+  const b = String(bmsName || '').trim();
+  if (!b) return '';
+  const shown = fmtBatName(id, userName, bmsName);
+  return b === shown ? '' : b;
+}
+/*/ROLE:hub,node*/
+
 /*ROLE:hub*/
 let cachedHistory = [];
 let dismissedOtaSig = '';
@@ -3008,37 +3051,6 @@ function renderOtaBanner(d) {
   const isErr = mode === 'node' ? Boolean(no && no.state === 'error') : hubSt === 'error';
   pctEl.textContent = finished ? (isErr ? '✕' : '100%') : (pct + '%');
   bar.style.width = Math.max(4, pct) + '%'; bar.style.background = col;
-}
-
-function isDefaultBatName(name) {
-  const s = String(name || '').trim();
-  if (!s) return true;
-  if (/^JBD-BMS$/i.test(s)) return true;
-  return /^(Node|Battery|Slot|\u0411\u0430\u0442\u0430\u0440\u0435\u044f|\u0410\u043a\u0443\u043c\u0443\u043b\u044f\u0442\u043e\u0440)[\s\-_]*\d+$/i.test(s);
-}
-
-function isNodeKnown(n) {
-  if (!n) return false;
-  if (typeof n.known === 'boolean') return n.known;
-  if (n.online) return true;
-  if (typeof n.lastSeenSec === 'number' && n.lastSeenSec < 999999) return true;
-  if (!isDefaultBatName(n.name)) return true;
-  return false;
-}
-
-function fmtBatName(id, userName, bmsName) {
-  const u = String(userName || '').trim();
-  if (u && !isDefaultBatName(u)) return u;
-  const b = String(bmsName || '').trim();
-  if (b) return b;
-  return '{{Батарея||Battery}} ' + (id || 1);
-}
-
-function fmtBatSubtitle(id, userName, bmsName) {
-  const b = String(bmsName || '').trim();
-  if (!b) return '';
-  const shown = fmtBatName(id, userName, bmsName);
-  return b === shown ? '' : b;
 }
 
 function fmtBatCountLabel(total, online) {
@@ -3600,6 +3612,8 @@ let savedBmsName = '';
 let lastBleDevices = [];
 let selectedNodeSlot = 0;
 /*ROLE:node*/
+let nodeSlotUserPicked = false;
+let nodeSlotAutoPicked = false;
 let nodeSlotsState = [
   { slot: 0, mac: '', name: '', virtualNodeId: 0, connected: false, soc: 0, voltage: 0 },
   { slot: 1, mac: '', name: '', virtualNodeId: 0, connected: false, soc: 0, voltage: 0 },
@@ -3779,7 +3793,9 @@ function validateNodeSlotId(slotIdx, nid) {
   }
   return '';
 }
+/*/ROLE:node*/
 
+/*ROLE:hub,node*/
 function loadClsByPct(pct, loadState) {
   if (Number(loadState) >= 2) return 'lr';
   if (Number(loadState) === 1) return 'ly';
@@ -3811,6 +3827,7 @@ function saveCurrentBatteryLimit() {
     })
     .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
 }
+/*/ROLE:hub,node*/
 
 /*ROLE:hub*/
 function saveHubBreaker() {
@@ -3832,8 +3849,33 @@ function saveHubBreaker() {
 }
 /*/ROLE:hub*/
 
+/*ROLE:node*/
 function isNodeSlotOccupied(s) {
   return !!(s && (s.connected || (s.mac && s.mac.length > 0) || Number(s.virtualNodeId) >= 2));
+}
+
+function pickDefaultNodeSlot(slots) {
+  if (!Array.isArray(slots) || !slots.length) return 0;
+  const conn = slots.find(s => !!(s && (s.connected || s.bmsConnected)));
+  if (conn) return Number(conn.slot) || 0;
+  const occ = slots.find(isNodeSlotOccupied);
+  if (occ) return Number(occ.slot) || 0;
+  return 0;
+}
+
+function fmtNodeSlotLbl(slotIdx) {
+  const idx = Math.max(0, Math.min(2, Number(slotIdx) || 0));
+  const s = nodeSlotsState[idx] || {};
+  const sIdx = idx + 1;
+  const vid = Number(s.virtualNodeId || 0);
+  const numLbl = vid >= 2 ? ('{{№||#}}' + vid) : ('S' + sIdx);
+  const disp = fmtBatName(vid >= 2 ? vid : sIdx, s.name, s.bmsName);
+  return numLbl + ' · ' + disp;
+}
+
+function syncNodeEepromLabel() {
+  const eLbl = document.getElementById('eepromNodeLbl');
+  if (eLbl) eLbl.textContent = fmtNodeSlotLbl(selectedNodeSlot);
 }
 
 function jumpToAddBatterySlot() {
@@ -3860,21 +3902,23 @@ function renderNodeSlotBars() {
     let batHtml = occ.map(s => {
       const act = Number(s.slot) === Number(selectedNodeSlot) ? ' on' : '';
       const dotCls = s.connected ? 'ok' : 'wn';
-      const disp = fmtBatName(Number(s.virtualNodeId) >= 2 ? s.virtualNodeId : (Number(s.slot) + 1), s.name, s.bmsName);
+      const sIdx = Number(s.slot) + 1;
+      const vid = Number(s.virtualNodeId || 0);
+      const numLbl = vid >= 2 ? ('{{№||#}}' + vid) : ('S' + sIdx);
+      const disp = fmtBatName(vid >= 2 ? vid : sIdx, s.name, s.bmsName);
       const socTxt = s.connected ? (' · ' + Math.round(s.soc || 0) + '%') : '';
-      return `<button type="button" class="src-btn${act}" onclick="selectNodeSlot(${s.slot})"><span class="dot ${dotCls}" style="width:6px;height:6px;display:inline-block;margin-right:5px;vertical-align:middle"></span>${escHtml(disp)}${socTxt}</button>`;
+      return `<button type="button" class="src-btn${act}" onclick="selectNodeSlot(${s.slot})"><span class="dot ${dotCls}" style="width:6px;height:6px;display:inline-block;margin-right:5px;vertical-align:middle"></span>${numLbl} · ${escHtml(disp)}${socTxt}</button>`;
     }).join('');
     if (occ.length < 3) {
       batHtml += `<button type="button" class="src-add-btn" onclick="jumpToAddBatterySlot()">+ {{Додати батарею||Add battery}}</button>`;
     }
     batBar.innerHTML = batHtml || `<button type="button" class="src-add-btn" onclick="jumpToAddBatterySlot()">+ {{Додати батарею||Add battery}}</button>`;
   }
+  syncNodeEepromLabel();
 }
 
-function selectNodeSlot(slotIdx) {
-  selectedNodeSlot = Math.max(0, Math.min(2, Number(slotIdx) || 0));
-  setSlotErr('');
-  const s = nodeSlotsState[selectedNodeSlot] || {};
+function syncSelectedNodeSlotFields(slotIdx) {
+  const s = nodeSlotsState[slotIdx] || {};
   savedBmsMac = s.mac || '';
   savedBmsName = s.name || '';
   clearUserEdited('bSlotNodeId');
@@ -3893,6 +3937,15 @@ function selectNodeSlot(slotIdx) {
   renderNodeSlotBars();
   renderNodeSlotIdGrid();
   if (lastBleDevices.length) renderBleList(lastBleDevices);
+}
+
+function selectNodeSlot(slotIdx, isAuto) {
+  if (!isAuto) nodeSlotUserPicked = true;
+  const prevSlot = selectedNodeSlot;
+  selectedNodeSlot = Math.max(0, Math.min(2, Number(slotIdx) || 0));
+  setSlotErr('');
+  if (prevSlot !== selectedNodeSlot) dismissEepromErr();
+  syncSelectedNodeSlotFields(selectedNodeSlot);
   pollData();
 }
 
@@ -4273,7 +4326,8 @@ function startEepromOp(msg, spinId) {
 }
 function loadEEPROM() {
   const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : ('?node=' + selectedNode);
-  const tgtLbl = currentRole === 1 ? ('S' + (selectedNodeSlot + 1)) : ('Node ' + selectedNode);
+  let tgtLbl = 'Node ' + selectedNode;
+  /*ROLE:node*/tgtLbl = fmtNodeSlotLbl(selectedNodeSlot);/*/ROLE:node*/
   const op = startEepromOp('{{Читання EEPROM з BMS||Reading BMS EEPROM}} (' + tgtLbl + ')...', 'eLoadSpin');
   fetch('/api/bms/eeprom' + q, { signal: op.signal })
     .then(async r => {
@@ -4311,7 +4365,8 @@ function saveEEPROM() {
   if (payload.cuvp < 2000 || payload.cuvp > 3500) { showEepromErr('{{CUVP має бути в межах 2000–3500 мВ||CUVP must be 2000–3500 mV}}'); return; }
   if (payload.cell_cnt < 3 || payload.cell_cnt > 32) { showEepromErr('{{Cell Count має бути в межах 3–32||Cell count must be 3–32}}'); return; }
   const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : ('?node=' + selectedNode);
-  const tgtLbl = currentRole === 1 ? ('S' + (selectedNodeSlot + 1)) : ('Node ' + selectedNode);
+  let tgtLbl = 'Node ' + selectedNode;
+  /*ROLE:node*/tgtLbl = fmtNodeSlotLbl(selectedNodeSlot);/*/ROLE:node*/
   const op = startEepromOp('{{Запис в EEPROM||Writing EEPROM}} (' + tgtLbl + ')...', 'eSaveSpin');
   fetch('/api/bms/eeprom' + q, {
     method: 'POST',
@@ -4406,15 +4461,26 @@ function renderBmsStatus(d) {
   if (d.hubReservedMask !== undefined) applyNodeReservationState(d);
   if (Array.isArray(d.slots) && d.slots.length) {
     nodeSlotsState = d.slots;
-    if (d.slot !== undefined) selectedNodeSlot = Number(d.slot) || 0;
+    if (!nodeSlotUserPicked && !nodeSlotAutoPicked) {
+      nodeSlotAutoPicked = true;
+      const best = pickDefaultNodeSlot(d.slots);
+      if (best !== selectedNodeSlot) {
+        selectedNodeSlot = best;
+        syncSelectedNodeSlotFields(best);
+        setTimeout(pollData, 0);
+        return false;
+      }
+    }
     renderNodeSlotBars();
+    const curSlotObj = d.slots[selectedNodeSlot] || {};
     const nidInp = document.getElementById('bSlotNodeId');
-    if (nidInp && document.activeElement !== nidInp && nidInp.dataset.userEdited !== '1' && d.virtualNodeId !== undefined) {
-      nidInp.value = String(Number(d.virtualNodeId) || 0);
+    if (nidInp && document.activeElement !== nidInp && nidInp.dataset.userEdited !== '1') {
+      const vNid = (Number(d.slot) === selectedNodeSlot && d.virtualNodeId !== undefined) ? d.virtualNodeId : curSlotObj.virtualNodeId;
+      if (vNid !== undefined) nidInp.value = String(Number(vNid) || 0);
     }
     const nameInp = document.getElementById('bSlotCustomName');
-    if (nameInp && document.activeElement !== nameInp && nameInp.dataset.userEdited !== '1' && d.slots[selectedNodeSlot]) {
-      nameInp.value = d.slots[selectedNodeSlot].name || '';
+    if (nameInp && document.activeElement !== nameInp && nameInp.dataset.userEdited !== '1') {
+      nameInp.value = curSlotObj.name || '';
     }
     renderNodeSlotIdGrid();
     renderPrimaryNodeIdGrid();
@@ -4468,7 +4534,7 @@ function renderBmsStatus(d) {
 function render(d) {
   lastPollAtMs = Date.now();
   renderWifiStatus(d);
-  renderBmsStatus(d);
+  if (renderBmsStatus(d) === false) return;
   if (d.brownoutLastHour !== undefined || d.brownoutAlert !== undefined) {
     updateBrownoutBanners(d.brownoutLastHour, d.brownoutAlert);
   }
@@ -4566,22 +4632,26 @@ function render(d) {
 
   /*ROLE:node*/
   if (bn) {
-    const sIdx = Number(d.slot ?? selectedNodeSlot) + 1;
+    const slotIdx = Number(d.slot ?? selectedNodeSlot);
+    const sIdx = slotIdx + 1;
     const vid = Number(d.virtualNodeId ?? 0);
-    const sObj = nodeSlotsState[selectedNodeSlot] || {};
+    const sObj = nodeSlotsState[slotIdx] || {};
     const sDisp = fmtBatName(vid >= 2 ? vid : sIdx, sObj.name, d.bmsName || d.bmsInfo);
     const sSub = fmtBatSubtitle(vid >= 2 ? vid : sIdx, sObj.name, d.bmsName || d.bmsInfo);
-    bn.textContent = 'S' + sIdx + (vid >= 2 ? ' / #' + vid : ' ({{вимк||off}})') + ' · ' + sDisp;
+    const numLbl = vid >= 2 ? ('{{№||#}}' + vid) : ('S' + sIdx);
+    bn.textContent = numLbl + ' · ' + sDisp;
     if (bsl) {
       if (sSub) { bsl.textContent = sSub; bsl.style.display = 'block'; }
       else { bsl.textContent = ''; bsl.style.display = 'none'; }
     }
   }
   if (ml) {
-    const sIdx = Number(d.slot ?? selectedNodeSlot) + 1;
+    const slotIdx = Number(d.slot ?? selectedNodeSlot);
+    const sIdx = slotIdx + 1;
     const vid = Number(d.virtualNodeId ?? 0);
-    ml.textContent = 'S' + sIdx + (vid >= 2 ? ' · #' + vid : '');
+    ml.textContent = vid >= 2 ? ('{{№||#}}' + vid + ' · S' + sIdx) : ('S' + sIdx);
   }
+  syncNodeEepromLabel();
   updateNodeIdWarning(!!d.idReservedWarning || Number(d.primaryNodeId ?? d.nodeId) === 1);
   /*/ROLE:node*/
 
@@ -4611,14 +4681,39 @@ function render(d) {
 
 let pollInterval = null;
 let isPolling = false;
+function setPollError(err) {
+  const b = document.getElementById('pollErrBanner');
+  const desc = document.getElementById('pollErrDesc');
+  if (err) {
+    if (desc) desc.textContent = (err && err.message) ? err.message : String(err);
+    if (b) b.className = 'ebanner show';
+  } else {
+    if (b) b.className = 'ebanner';
+    if (desc) desc.textContent = '';
+  }
+}
+
 function pollData() {
   if (isPolling) return;
   isPolling = true;
-  const q = currentRole === 1 ? ('?slot=' + selectedNodeSlot) : ('?node=' + selectedNode);
+  const reqSlot = selectedNodeSlot;
+  const q = currentRole === 1 ? ('?slot=' + reqSlot) : ('?node=' + selectedNode);
   fetch(EP_DATA + q)
     .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-    .then(d => { render(d); isPolling = false; })
-    .catch(() => { isPolling = false; });
+    .then(d => {
+      if (currentRole === 1 && reqSlot !== selectedNodeSlot) {
+        isPolling = false;
+        return;
+      }
+      render(d);
+      setPollError(null);
+      isPolling = false;
+    })
+    .catch(err => {
+      console.error('pollData error:', err);
+      setPollError(err);
+      isPolling = false;
+    });
 }
 /*/ROLE:hub,node*/
 
