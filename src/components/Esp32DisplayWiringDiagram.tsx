@@ -13,7 +13,7 @@ interface WiringConnectionDef {
   dispY: number;
 }
 
-const WIRING_DEFS: WiringConnectionDef[] = [
+const WIRING_DEFS_S3: WiringConnectionDef[] = [
   { id: 'vcc', espPin: '3V3', displayPin: 'VCC', color: '#ef4444', espY: 64, dispY: 64 },
   { id: 'gnd', espPin: 'GND', displayPin: 'GND', color: '#64748b', espY: 96, dispY: 96 },
   { id: 'sclk', espPin: 'GPIO 13', displayPin: 'SCL (SCLK)', color: '#f59e0b', espY: 128, dispY: 128 },
@@ -24,11 +24,29 @@ const WIRING_DEFS: WiringConnectionDef[] = [
   { id: 'blk', espPin: '', displayPin: 'BLK / LED+', color: '#f97316', espY: 64, dispY: 288 },
 ];
 
+// Default ESP32-C3 SPI pins from firmware/display.h: SCLK=4, MOSI=6, DC=5, CS=7, RST=10
+const WIRING_DEFS_C3: WiringConnectionDef[] = [
+  { id: 'vcc', espPin: '3V3', displayPin: 'VCC', color: '#ef4444', espY: 64, dispY: 64 },
+  { id: 'gnd', espPin: 'GND', displayPin: 'GND', color: '#64748b', espY: 96, dispY: 96 },
+  { id: 'sclk', espPin: 'GPIO 4', displayPin: 'SCL (SCLK)', color: '#f59e0b', espY: 128, dispY: 128 },
+  { id: 'mosi', espPin: 'GPIO 6', displayPin: 'SDA (MOSI)', color: '#06b6d4', espY: 160, dispY: 160 },
+  { id: 'rst', espPin: 'GPIO 10', displayPin: 'RST (RES)', color: '#a855f7', espY: 192, dispY: 192 },
+  { id: 'dc', espPin: 'GPIO 5', displayPin: 'DC (RS)', color: '#10b981', espY: 224, dispY: 224 },
+  { id: 'cs', espPin: 'GPIO 7', displayPin: 'CS', color: '#3b82f6', espY: 256, dispY: 256 },
+  { id: 'blk', espPin: '', displayPin: 'BLK / LED+', color: '#f97316', espY: 64, dispY: 288 },
+];
+
 interface Esp32DisplayWiringDiagramProps {
   isDark: boolean;
+  board?: 's3' | 'c3';
+  visible?: boolean;
 }
 
-export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps> = ({ isDark }) => {
+export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps> = ({
+  isDark,
+  board = 's3',
+  visible = true,
+}) => {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [, setLangTick] = useState(0);
 
@@ -36,8 +54,12 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
     return langManager.subscribe(() => setLangTick((t) => t + 1));
   }, []);
 
+  if (!visible) return null;
+
+  const isC3 = board === 'c3';
   const t = translations[langManager.lang].wiringDiagram;
-  const WIRING_CONNECTIONS = WIRING_DEFS.map((d) => ({
+  const defs = isC3 ? WIRING_DEFS_C3 : WIRING_DEFS_S3;
+  const WIRING_CONNECTIONS = defs.map((d) => ({
     ...d,
     espPin: d.id === 'blk' ? t.blkEspPin : d.espPin,
     role: t.roles[d.id],
@@ -58,10 +80,10 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
         <div className="space-y-1">
           <h2 className="text-base font-bold flex items-center gap-2">
             <Monitor className="w-4 h-4 text-cyan-500 shrink-0" />
-            <span>{t.title}</span>
+            <span>{isC3 ? t.titleC3 : t.title}</span>
           </h2>
           <p className={`text-xs sm:text-sm ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-            {t.subtitle}
+            {isC3 ? t.subtitleC3 : t.subtitle}
           </p>
         </div>
         <span
@@ -81,7 +103,7 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
           viewBox="0 0 760 330"
           className="w-full min-w-[540px] h-auto select-none"
           role="img"
-          aria-label={t.ariaLabel}
+          aria-label={isC3 ? t.ariaLabelC3 : t.ariaLabel}
         >
           {/* Background Grid Dots */}
           <defs>
@@ -132,7 +154,7 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
               fill="#f8fafc"
               fontFamily="sans-serif"
             >
-              ESP32-S3
+              {isC3 ? 'ESP32-C3' : 'ESP32-S3'}
             </text>
             <text
               x="88"
@@ -140,10 +162,10 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
               textAnchor="middle"
               fontSize="10"
               fontWeight="600"
-              fill="#38bdf8"
+              fill={isC3 ? '#34d399' : '#38bdf8'}
               fontFamily="sans-serif"
             >
-              Super Mini / FH4R2
+              {isC3 ? 'Super Mini / RISC-V' : 'Super Mini / FH4R2'}
             </text>
 
             {/* ESP Chip */}
@@ -166,17 +188,17 @@ export const Esp32DisplayWiringDiagram: React.FC<Esp32DisplayWiringDiagramProps>
               fill="#cbd5e1"
               fontFamily="monospace"
             >
-              ESP32-S3
+              {isC3 ? 'ESP32-C3' : 'ESP32-S3'}
             </text>
             <text
               x="83"
               y="153"
               textAnchor="middle"
-              fontSize="9"
+              fontSize="8.5"
               fill="#64748b"
               fontFamily="monospace"
             >
-              4MB + PSRAM
+              {isC3 ? t.chipC3Hint : t.chipS3Hint}
             </text>
 
             {/* BOOT & RST Buttons */}

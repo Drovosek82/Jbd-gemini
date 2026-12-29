@@ -18,7 +18,7 @@ import { appSettings, FontScale } from '../lib/appSettings';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { esp32WifiService } from '../lib/esp32WifiService';
 import { mqttCloudService } from '../lib/mqttCloudService';
-import { langManager } from '../lib/i18n';
+import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { InfoTip } from './InfoTip';
 
@@ -52,6 +52,7 @@ export const MorePage: React.FC<MorePageProps> = ({ onNavigate }) => {
   const uk = langManager.lang === 'uk';
   const isDark = themeManager.theme === 'dark';
   const fwUpdateCount = firmwareUpdates.getUpdateCount();
+  const tBoards = translations[langManager.lang].boardsWizard;
   const expert = appSettings.expertMode;
   const fontScale = appSettings.fontScale;
 
@@ -60,13 +61,13 @@ export const MorePage: React.FC<MorePageProps> = ({ onNavigate }) => {
       id: 'boards',
       icon: Cpu,
       title: uk ? 'Плати' : 'Boards',
-      desc: uk
-        ? 'Прошивка нових і оновлення знайдених плат, Bluetooth, Wi-Fi та MQTT (порт 8084)'
-        : 'Flash new or update discovered boards, Bluetooth, Wi-Fi, and MQTT (port 8084)',
+      desc: tBoards.moreBoardsDesc,
       color: 'text-cyan-500',
       badge:
         fwUpdateCount > 0
-          ? uk ? 'є оновлення' : 'update available'
+          ? (fwUpdateCount === 1
+              ? tBoards.moreUpdateSingle
+              : tBoards.moreUpdatePlural.replace('{n}', String(fwUpdateCount)))
           : esp32WifiService.devicesRegistry.total > 0
           ? String(esp32WifiService.devicesRegistry.total)
           : undefined,

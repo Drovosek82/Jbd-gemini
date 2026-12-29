@@ -18,6 +18,7 @@ import {
   FolderOpen,
   Loader2,
   Lock,
+  Monitor,
   Network,
   Radio,
   RefreshCw,
@@ -85,6 +86,7 @@ import { DevicesPage } from './DevicesPage';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
 import { LegacyMqttBanner } from './LegacyMqttBanner';
 import { MqttCloudControlPanel } from './MqttCloudControlPanel';
+import { Esp32DisplayWiringDiagram } from './Esp32DisplayWiringDiagram';
 
 export type BoardActionMode = 'new' | 'update';
 export type BoardConnectionMode = 'ble' | 'wifi' | 'wifi_mqtt';
@@ -126,6 +128,7 @@ type WizardStepId =
   | 'wifi_creds'
   | 'mqtt_creds'
   | 'repeater_info'
+  | 'display'
   | 'flash_action'
   | 'wifi_test'
   | 'ble_connect'
@@ -509,6 +512,50 @@ const UsbCableDiagramSvg: React.FC<{ isDark: boolean; uk: boolean }> = ({ isDark
   );
 };
 
+const DisplayOptionSvg: React.FC<{ withDisplay: boolean; isDark: boolean }> = ({
+  withDisplay,
+  isDark,
+}) => {
+  const stroke = isDark ? '#94a3b8' : '#475569';
+  const fill = isDark ? '#0f172a' : '#f8fafc';
+  const ac = withDisplay ? (isDark ? '#22d3ee' : '#0284c7') : stroke;
+
+  if (withDisplay) {
+    return (
+      <svg viewBox="0 0 220 84" className="w-full h-20" aria-hidden="true">
+        <rect x="20" y="18" width="66" height="48" rx="8" fill={fill} stroke={stroke} strokeWidth="1.6" />
+        <text x="53" y="46" textAnchor="middle" fontSize="9.5" fontWeight="800" fill={stroke}>
+          ESP32
+        </text>
+        <path d="M86 30 H122 M86 42 H122 M86 54 H122" stroke={ac} strokeWidth="2" strokeDasharray="3 2" />
+        <rect x="122" y="12" width="78" height="60" rx="8" fill={fill} stroke={ac} strokeWidth="2" />
+        <rect x="131" y="20" width="60" height="44" rx="4" fill={isDark ? '#0a111b' : '#e0f2fe'} />
+        <text x="161" y="37" textAnchor="middle" fontSize="9" fontWeight="800" fill={ac}>
+          52.4 V
+        </text>
+        <text x="161" y="51" textAnchor="middle" fontSize="8" fontWeight="700" fill={isDark ? '#34d399' : '#059669'}>
+          86%
+        </text>
+      </svg>
+    );
+  }
+
+  return (
+    <svg viewBox="0 0 220 84" className="w-full h-20" aria-hidden="true">
+      <rect x="64" y="16" width="92" height="52" rx="9" fill={fill} stroke={stroke} strokeWidth="1.8" />
+      <text x="110" y="40" textAnchor="middle" fontSize="10" fontWeight="800" fill={stroke}>
+        ESP32
+      </text>
+      <text x="110" y="55" textAnchor="middle" fontSize="8.5" fill={stroke} opacity="0.75">
+        Wi-Fi / BLE
+      </text>
+      <line x1="168" y1="30" x2="188" y2="50" stroke={stroke} strokeWidth="1.8" opacity="0.5" />
+      <line x1="188" y1="30" x2="168" y2="50" stroke={stroke} strokeWidth="1.8" opacity="0.5" />
+      <rect x="165" y="27" width="26" height="26" rx="4" fill="none" stroke={stroke} strokeWidth="1.4" strokeDasharray="3 3" opacity="0.5" />
+    </svg>
+  );
+};
+
 /* ---------- Main Unified Boards Page ---------- */
 
 export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
@@ -533,6 +580,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   );
   const [selectedBoardId, setSelectedBoardId] = useState<string>('');
   const [manualBoardUnlock, setManualBoardUnlock] = useState<boolean>(false);
+  const [withDisplay, setWithDisplay] = useState<boolean>(false);
   const [stepIndex, setStepIndex] = useState<number>(0);
 
   // Discovery / manifest state
@@ -721,6 +769,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   const uk = lang === 'uk';
   const isDark = themeManager.theme === 'dark';
   const tFlash = translations[lang].flasherPage;
+  const tBoards = translations[lang].boardsWizard;
 
   // Discovered boards list
   const discoveredBoards = useMemo<DiscoveredBoardOption[]>(() => {
@@ -903,6 +952,12 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
       ];
     }
 
+    const displayStep = {
+      id: 'display' as WizardStepId,
+      shortLabel: tBoards.displayStepShort,
+      title: tBoards.displayStepTitle,
+    };
+
     if (connectionMode === 'ble') {
       if (actionMode === 'new') {
         return [
@@ -912,6 +967,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
             shortLabel: 'Bluetooth',
             title: uk ? 'Пряма схема Bluetooth' : 'Direct Bluetooth diagram',
           },
+          displayStep,
           {
             id: 'flash_action',
             shortLabel: uk ? 'USB' : 'USB',
@@ -931,6 +987,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
           shortLabel: 'Bluetooth',
           title: uk ? 'Перевірка плати для Bluetooth' : 'Check board for Bluetooth',
         },
+        displayStep,
         {
           id: 'flash_action',
           shortLabel: uk ? 'USB' : 'USB',
@@ -948,6 +1005,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
             shortLabel: 'Wi-Fi',
             title: uk ? 'Домашня мережа Wi-Fi' : 'Home Wi-Fi network',
           },
+          displayStep,
           {
             id: 'flash_action',
             shortLabel: uk ? 'Прошивка' : 'Flash',
@@ -967,6 +1025,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
           shortLabel: 'Wi-Fi',
           title: uk ? 'Перевірка зв’язку по Wi-Fi' : 'Check board over Wi-Fi',
         },
+        displayStep,
         {
           id: 'update_action',
           shortLabel: uk ? 'Оновлення' : 'Update',
@@ -989,6 +1048,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
           shortLabel: 'MQTT',
           title: uk ? 'Інтернет через MQTT (порт 8084)' : 'Internet via MQTT (port 8084)',
         },
+        displayStep,
         {
           id: 'flash_action',
           shortLabel: uk ? 'Прошивка' : 'Flash',
@@ -1014,13 +1074,14 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
         shortLabel: 'MQTT',
         title: uk ? 'Налаштування MQTT (порт 8084)' : 'MQTT settings (port 8084)',
       },
+      displayStep,
       {
         id: 'update_action',
         shortLabel: uk ? 'Оновлення' : 'Update',
         title: uk ? 'Підтвердження та оновлення' : 'Confirm and update',
       },
     ];
-  }, [actionMode, connectionMode, effectiveRole, uk]);
+  }, [actionMode, connectionMode, effectiveRole, uk, tBoards.displayStepShort, tBoards.displayStepTitle]);
 
   const clampedStepIndex = Math.min(stepIndex, Math.max(0, steps.length - 1));
   const currentStep = steps[clampedStepIndex];
@@ -1507,6 +1568,47 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
         </div>
       </section>
 
+      {/* Top Update Banner when firmware updates are available */}
+      {fwUpdateCount > 0 && (
+        <div
+          role="status"
+          className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            isDark
+              ? 'bg-amber-950/35 border-amber-600/50 text-amber-100'
+              : 'bg-amber-50 border-amber-300 text-amber-950'
+          }`}
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <ArrowUpCircle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold tabular-nums">
+                {fwUpdateCount === 1
+                  ? tBoards.updateBannerSingle
+                  : tBoards.updateBannerPlural.replace('{n}', String(fwUpdateCount))}
+              </div>
+              <p className={`text-xs mt-0.5 ${isDark ? 'text-amber-200/80' : 'text-amber-900/80'}`}>
+                {tBoards.updateBannerDesc}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const firstUpdatable = discoveredBoards.find((d) => d.hasUpdate);
+              setViewSection('wizard');
+              setActionMode('update');
+              if (firstUpdatable) {
+                applyDiscoveredBoard(firstUpdatable);
+              }
+              setStepIndex(0);
+            }}
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            {tBoards.updateBannerBtn}
+          </button>
+        </div>
+      )}
+
       {viewSection === 'registry' ? (
         <div className="space-y-5">
           <DevicesPage onBack={() => setViewSection('wizard')} />
@@ -1614,6 +1716,12 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                     ? 'Wi-Fi'
                     : 'Wi-Fi + MQTT :8084'}
                 </span>
+                {effectiveRole !== 'repeater' && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{withDisplay ? tBoards.displayMetaOn : tBoards.displayMetaOff}</span>
+                  </>
+                )}
               </div>
               <span className="font-semibold shrink-0">
                 {uk
@@ -1701,13 +1809,12 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                       style={{ borderColor: 'var(--border-card)' }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label
-                          htmlFor="boards-step1-discovered"
+                        <span
                           className="text-xs font-bold"
                           style={{ color: 'var(--text-muted)' }}
                         >
                           {uk ? 'Оберіть знайдену плату' : 'Select a discovered board'}
-                        </label>
+                        </span>
                         <button
                           type="button"
                           disabled={isScanningBoards}
@@ -1721,25 +1828,72 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                       </div>
 
                       {discoveredBoards.length > 0 ? (
-                        <select
-                          id="boards-step1-discovered"
-                          value={selectedDiscoveredBoard?.id || ''}
-                          onChange={(e) => {
-                            const found = discoveredBoards.find((d) => d.id === e.target.value);
-                            if (found) applyDiscoveredBoard(found);
-                          }}
-                          className={`${selectClass} tabular-nums`}
-                        >
-                          {discoveredBoards.map((dev) => (
-                            <option key={dev.id} value={dev.id}>
-                              {dev.online ? (uk ? '[Онлайн] ' : '[Online] ') : (uk ? '[Офлайн] ' : '[Offline] ')}
-                              {dev.label}
-                              {dev.ip ? ` · ${dev.ip}` : ''}
-                              {dev.currentVersion !== 'unknown' ? ` · v${dev.currentVersion}` : ''}
-                              {dev.hasUpdate && dev.latestVersion !== '—' ? ` → v${dev.latestVersion}` : ''}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="space-y-2" role="radiogroup" aria-label={uk ? 'Оберіть знайдену плату' : 'Select a discovered board'}>
+                          {discoveredBoards.map((dev) => {
+                            const isSelected = selectedDiscoveredBoard?.id === dev.id;
+                            return (
+                              <button
+                                key={dev.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={isSelected}
+                                onClick={() => applyDiscoveredBoard(dev)}
+                                className={`w-full rounded-xl border p-3 text-left flex flex-wrap items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? isDark
+                                      ? 'bg-cyan-500/12 border-cyan-500 text-slate-100'
+                                      : 'bg-cyan-50 border-cyan-600 text-slate-900'
+                                    : isDark
+                                    ? 'bg-slate-950/60 border-slate-800 text-slate-200 hover:border-cyan-500/50'
+                                    : 'bg-white border-slate-200 text-slate-800 hover:border-cyan-500/50'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span
+                                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                      dev.online ? 'bg-emerald-500' : 'bg-slate-400'
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-xs sm:text-sm font-bold truncate">
+                                        {dev.label}
+                                      </span>
+                                      {dev.hasUpdate && (
+                                        <span className="px-2 py-0.5 rounded-md bg-amber-600 text-white text-[11px] font-bold whitespace-nowrap">
+                                          {tBoards.updateBadge}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] font-mono tabular-nums mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                      {dev.role} · {dev.board.toUpperCase()} · {dev.fwLang}
+                                      {dev.ip ? ` · ${dev.ip}` : ''}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span
+                                    className={`text-xs font-mono font-bold tabular-nums ${
+                                      dev.hasUpdate ? 'text-amber-500' : ''
+                                    }`}
+                                    style={!dev.hasUpdate ? { color: 'var(--text-muted)' } : undefined}
+                                  >
+                                    {dev.currentVersion !== 'unknown'
+                                      ? `v${dev.currentVersion}`
+                                      : uk ? 'невідомо' : 'unknown'}
+                                    {dev.hasUpdate && dev.latestVersion !== '—'
+                                      ? ` → v${dev.latestVersion}`
+                                      : ''}
+                                  </span>
+                                  {isSelected && (
+                                    <CheckCircle2 className="w-4 h-4 text-cyan-500 shrink-0" aria-hidden="true" />
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
                       ) : (
                         <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                           {uk
@@ -2401,6 +2555,86 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                 </div>
               )}
 
+              {/* WINDOW: Display Selection (hub and node only; omitted for repeater) */}
+              {currentStep?.id === 'display' && (
+                <div className="space-y-5">
+                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {tBoards.displayStepHint}
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <button
+                      type="button"
+                      onClick={() => setWithDisplay(true)}
+                      className={cardInteractive(withDisplay, false)}
+                    >
+                      <DisplayOptionSvg withDisplay={true} isDark={isDark} />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-base font-extrabold inline-flex items-center gap-2">
+                          <Monitor className="w-4 h-4 text-cyan-500 shrink-0" aria-hidden="true" />
+                          <span>{tBoards.withDisplayTitle}</span>
+                        </span>
+                        {withDisplay && (
+                          <CheckCircle2 className="w-5 h-5 text-cyan-500 shrink-0" aria-hidden="true" />
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        {tBoards.withDisplayDesc}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setWithDisplay(false)}
+                      className={cardInteractive(!withDisplay, false)}
+                    >
+                      <DisplayOptionSvg withDisplay={false} isDark={isDark} />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-base font-extrabold">{tBoards.withoutDisplayTitle}</span>
+                        {!withDisplay && (
+                          <CheckCircle2 className="w-5 h-5 text-cyan-500 shrink-0" aria-hidden="true" />
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        {tBoards.withoutDisplayDesc}
+                      </p>
+                    </button>
+                  </div>
+
+                  {/* Runtime driver note (same 10 existing builds, no new .bin files) */}
+                  <div
+                    className={`rounded-xl border p-3.5 text-xs space-y-1 leading-relaxed ${
+                      isDark
+                        ? 'bg-slate-950/60 border-slate-800 text-slate-300'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    <div className="font-bold flex flex-wrap items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+                      <span>{tBoards.displayRuntimeTitle}</span>
+                      <span className="font-mono text-[11px]" style={{ color: 'var(--accent-cyan)' }}>
+                        {target.mergedFile}
+                      </span>
+                    </div>
+                    <p style={{ color: 'var(--text-muted)' }}>{tBoards.displayRuntimeBody}</p>
+                    <p className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {board === 'c3' ? tBoards.displayPinNoteC3 : tBoards.displayPinNoteS3}
+                    </p>
+                  </div>
+
+                  {/* Wiring diagram rendered ONLY when "With display" is selected */}
+                  {withDisplay ? (
+                    <Esp32DisplayWiringDiagram isDark={isDark} board={board} visible={true} />
+                  ) : (
+                    <div
+                      className="rounded-xl border p-3 text-xs leading-relaxed"
+                      style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
+                    >
+                      {tBoards.displayHiddenNote}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* WINDOW: USB Flash */}
               {currentStep?.id === 'flash_action' && (
                 <div className="space-y-4">
@@ -2824,10 +3058,22 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                       style={{ borderColor: 'var(--border-card)', backgroundColor: 'var(--bg-card-alt)' }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                          {selectedDiscoveredBoard.label}
-                        </span>
-                        <span className="font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                            {selectedDiscoveredBoard.label}
+                          </span>
+                          {selectedDiscoveredBoard.hasUpdate && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-600 text-white text-[11px] font-bold">
+                              {tBoards.updateBadge}
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`font-mono tabular-nums font-bold ${
+                            selectedDiscoveredBoard.hasUpdate ? 'text-amber-500' : ''
+                          }`}
+                          style={!selectedDiscoveredBoard.hasUpdate ? { color: 'var(--text-muted)' } : undefined}
+                        >
                           {selectedDiscoveredBoard.currentVersion !== 'unknown'
                             ? `v${selectedDiscoveredBoard.currentVersion}`
                             : uk ? 'версія невідома' : 'unknown'}
