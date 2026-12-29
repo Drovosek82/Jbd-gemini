@@ -195,20 +195,72 @@ export const Dashboard: React.FC = () => {
         : `~${m}${t.mShort} ${t.toFullPrefix}`;
   }
 
+  const uk = lang === 'uk';
+  const activeMosfetNodeId =
+    isDirectBle && !esp32WifiService.isConnected() && mqttCloudService.connectionState !== 'connected'
+      ? 1
+      : (selectedNode?.id || esp32WifiService.selectedNodeId || 1);
+  const activeMosfetName = selectedNode
+    ? getBatteryDisplayName(selectedNode.id, selectedNode.name, selectedNode.bmsName, uk)
+    : getBatteryDisplayName(activeMosfetNodeId, bms.hardwareName, undefined, uk);
+
+  const isMqttMosfetRoute =
+    !bleManager.isSimulationMode &&
+    !esp32WifiService.isConnected() &&
+    bleManager.connectionState !== 'connected' &&
+    mqttCloudService.connectionState === 'connected';
+
+  const isLocalDirectRoute =
+    bleManager.isSimulationMode ||
+    esp32WifiService.isConnected() ||
+    bleManager.connectionState === 'connected';
+
+  let mosfetControlDisabled = false;
+  let mosfetDisabledReason = '';
+  if (isMqttMosfetRoute) {
+    if (mqttCloudService.legacyOnlyDetected) {
+      mosfetControlDisabled = true;
+      mosfetDisabledReason = mqttCloudService.getLegacyMqttMessage(uk);
+    } else if (isMqttHubOffline || (selectedNode && !selectedNode.online)) {
+      mosfetControlDisabled = true;
+      mosfetDisabledReason = translations[lang].fleetHome.controls.disabledOffline;
+    } else if (mqttCloudService.ctrlState !== 'connected' || !mqttCloudService.allowMosfet) {
+      mosfetControlDisabled = true;
+      mosfetDisabledReason = translations[lang].fleetHome.controls.disabledMqtt;
+    }
+  } else if (!isLocalDirectRoute) {
+    mosfetControlDisabled = true;
+    mosfetDisabledReason = translations[lang].fleetHome.controls.disabledOffline;
+  }
+
   const handleMosfetSwitch = async (nextChg: boolean, nextDsg: boolean, which: 'chg' | 'dsg') => {
-    const uk = lang === 'uk';
+    if (mosfetControlDisabled) {
+      if (mosfetDisabledReason) setMosError(mosfetDisabledReason);
+      return;
+    }
+    const targetPrefix = uk
+      ? `Батарея #${activeMosfetNodeId} (${activeMosfetName})`
+      : `Battery #${activeMosfetNodeId} (${activeMosfetName})`;
+    const confirmMsg =
+      which === 'chg'
+        ? nextChg
+          ? `${targetPrefix}: ${translations[lang].fleetHome.controls.confirmChargeOn}`
+          : `${targetPrefix}: ${translations[lang].fleetHome.controls.confirmChargeOff}`
+        : nextDsg
+          ? `${targetPrefix}: ${translations[lang].fleetHome.controls.confirmDischargeOn}`
+          : `${targetPrefix}: ${translations[lang].fleetHome.controls.confirmDischargeOff}`;
+    if (!window.confirm(confirmMsg)) return;
+
     setToggleLoading(true);
     setPendingMosWhich(which);
     try {
-      const useMqtt =
-        !bleManager.isSimulationMode &&
-        !esp32WifiService.isConnected() &&
-        bleManager.connectionState !== 'connected' &&
-        mqttCloudService.connectionState === 'connected';
-      if (useMqtt) {
+      if (isMqttMosfetRoute) {
+        if (!mqttCloudService.allowMosfet || mqttCloudService.ctrlState !== 'connected') {
+          setMosError(translations[lang].fleetHome.controls.disabledMqtt);
+          return;
+        }
         const mask = (!nextChg ? 0x01 : 0x00) | (!nextDsg ? 0x02 : 0x00);
-        const nodeId = esp32WifiService.selectedNodeId || 1;
-        const res = await mqttCloudService.sendMosfetCommand(nodeId, mask);
+        const res = await mqttCloudService.sendMosfetCommand(activeMosfetNodeId, mask);
         if (!res.ok || !res.verified) {
           setMosError(formatMqttMosfetError(res.error, uk));
         } else {
@@ -816,12 +868,17 @@ export const Dashboard: React.FC = () => {
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <h3 className="text-base font-bold text-white flex flex-wrap items-center gap-2">
                 <Power className="w-5 h-5 text-cyan-400" />
                 <span>{t.mosfetTitle}</span>
+                <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                  #{activeMosfetNodeId}
+                </span>
                 <InfoTip term="mosfet" />
               </h3>
-              <p className="text-xs text-slate-400">{t.mosfetSubtitle}</p>
+              <p className="text-xs text-slate-400">
+                {t.mosfetSubtitle} · {uk ? `Батарея #${activeMosfetNodeId}` : `Battery #${activeMosfetNodeId}`} ({activeMosfetName})
+              </p>
             </div>
           </div>
 
@@ -862,7 +919,7 @@ export const Dashboard: React.FC = () => {
 
               <button
                 id="btn-toggle-charge-mos"
-                disabled={toggleLoading}
+                disabled={toggleLoading || mosfetControlDisabled}
                 onClick={handleToggleChargeMos}
                 className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   bms.chargeMosEnabled
@@ -873,10 +930,10 @@ export const Dashboard: React.FC = () => {
                 <Power className="w-3.5 h-3.5" />
                 <span>
                   {pendingMosWhich === 'chg'
-                    ? (lang === 'uk' ? 'Виконується…' : 'Executing…')
+                    ? (uk ? 'Виконується…' : 'Executing…')
                     : bms.chargeMosEnabled
-                    ? t.turnOffCharge
-                    : t.turnOnCharge}
+                    ? `${t.turnOffCharge} (#${activeMosfetNodeId})`
+                    : `${t.turnOnCharge} (#${activeMosfetNodeId})`}
                 </span>
               </button>
             </div>
@@ -917,7 +974,7 @@ export const Dashboard: React.FC = () => {
 
               <button
                 id="btn-toggle-discharge-mos"
-                disabled={toggleLoading}
+                disabled={toggleLoading || mosfetControlDisabled}
                 onClick={handleToggleDischargeMos}
                 className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   bms.dischargeMosEnabled
@@ -928,10 +985,10 @@ export const Dashboard: React.FC = () => {
                 <Power className="w-3.5 h-3.5" />
                 <span>
                   {pendingMosWhich === 'dsg'
-                    ? (lang === 'uk' ? 'Виконується…' : 'Executing…')
+                    ? (uk ? 'Виконується…' : 'Executing…')
                     : bms.dischargeMosEnabled
-                    ? t.turnOffDischarge
-                    : t.turnOnDischarge}
+                    ? `${t.turnOffDischarge} (#${activeMosfetNodeId})`
+                    : `${t.turnOnDischarge} (#${activeMosfetNodeId})`}
                 </span>
               </button>
             </div>
@@ -947,11 +1004,18 @@ export const Dashboard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setMosError(null)}
-                aria-label={lang === 'uk' ? 'Закрити помилку' : 'Dismiss error'}
+                aria-label={uk ? 'Закрити помилку' : 'Dismiss error'}
                 className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-300 cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
+            </div>
+          )}
+
+          {mosfetControlDisabled && mosfetDisabledReason && (
+            <div className="mt-4 rounded-xl p-3 text-xs flex items-start gap-2 border border-amber-500/30 bg-slate-950/60 text-slate-300">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
+              <span>{mosfetDisabledReason}</span>
             </div>
           )}
         </div>

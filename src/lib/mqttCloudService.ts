@@ -3209,6 +3209,9 @@ class MqttCloudService {
     });
   }
 
+  // Permission check note (uk/en): UI callers (useEnergySource, Dashboard, MqttCloudControlPanel)
+  // check this.allowMosfet before sending, and the Hub firmware checks mqttAllowMosfet in mqttHandleCmd
+  // returning error: "disabled" via /result (rendered to the user by formatMqttMosfetError / MqttCloudControlPanel).
   public sendMosfetCommand(node: number, mask: number): Promise<MqttCommandResult> {
     return this.sendCommandAndWait({
       id: this.nextCmdId('mos'),

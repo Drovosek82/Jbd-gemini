@@ -3442,9 +3442,23 @@ function toggleMosfetConfirm(which) {
   if (mosPendingWhich) return;
   const nextChg = which === 'chg' ? !curChgMos : curChgMos;
   const nextDsg = which === 'dsg' ? !curDsgMos : curDsgMos;
-  const msg = which === 'chg'
+  let targetLbl = '';
+  if (currentRole === 1) {
+    const sObj = nodeSlotsState[selectedNodeSlot] || {};
+    const vid = Number(sObj.virtualNodeId || 0);
+    const sNum = Number(selectedNodeSlot) + 1;
+    targetLbl = vid >= 2
+      ? ('{{Батарея||Battery}} #' + vid + ' (S' + sNum + ')')
+      : ('{{Слот||Slot}} S' + sNum);
+  } else {
+    const nId = Number(selectedNode || 1);
+    targetLbl = nId === 1
+      ? '{{Батарея #1 (Хаб)||Battery #1 (Hub)}}'
+      : ('{{Батарея||Battery}} #' + nId);
+  }
+  const msg = targetLbl + ': ' + (which === 'chg'
     ? (nextChg ? '{{Увімкнути зарядний ключ (Charge MOSFET)?||Enable Charge MOSFET?}}' : '{{Вимкнути зарядний ключ (Charge MOSFET)?||Disable Charge MOSFET?}}')
-    : (nextDsg ? '{{Увімкнути розрядний ключ (Discharge MOSFET)?||Enable Discharge MOSFET?}}' : '{{Вимкнути розрядний ключ (Discharge MOSFET)? Живлення навантаження зникне!||Disable Discharge MOSFET? Load power will be cut!}}');
+    : (nextDsg ? '{{Увімкнути розрядний ключ (Discharge MOSFET)?||Enable Discharge MOSFET?}}' : '{{Вимкнути розрядний ключ (Discharge MOSFET)? Живлення навантаження зникне!||Disable Discharge MOSFET? Load power will be cut!}}'));
   if (!confirm(msg)) return;
   let mask = 0;
   if (!nextChg) mask |= 1;

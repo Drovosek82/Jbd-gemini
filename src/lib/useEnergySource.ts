@@ -416,6 +416,8 @@ export function useEnergySource() {
     ? decodeProtectionCausesText(protWord, 'dsg', lang === 'uk')
     : '';
 
+  // Remote allowMosfet permission is required only for Internet MQTT control;
+  // local Wi-Fi, direct BLE, and Demo allow control locally (callers still require confirmation).
   let canControlMosfet = false;
   let mosfetDisabledReason = '';
   if (sourceKind === 'offline' || sourceKind === 'mqtt_offline' || !selectedNodeOnline) {
@@ -445,6 +447,10 @@ export function useEnergySource() {
     async (nextChg: boolean, nextDsg: boolean, which?: 'chg' | 'dsg') => {
       if (!canControlMosfet || mosfetBusy) return;
       const uk = langManager.lang === 'uk';
+      if (sourceKind === 'mqtt_online' && !mqttCloudService.allowMosfet) {
+        setMosfetError(formatMqttMosfetError('disabled', uk));
+        return;
+      }
       setMosfetBusy(true);
       setMosfetPendingWhich(which ?? null);
       try {

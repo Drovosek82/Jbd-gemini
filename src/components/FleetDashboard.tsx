@@ -302,10 +302,18 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     }
   };
 
+  const mosfetTargetLabel = (() => {
+    const batName = selectedNode
+      ? getBatteryDisplayName(selectedNode.id, selectedNode.name, selectedNode.bmsName, uk)
+      : '';
+    const prefix = uk ? `Батарея #${selectedNodeId}` : `Battery #${selectedNodeId}`;
+    return batName ? `${prefix} (${batName})` : prefix;
+  })();
+
   const handleToggleCharge = async () => {
     if (!mosfet.canControl || mosfet.busy) return;
     const nextChg = !mosfet.chargeEnabled;
-    const msg = nextChg ? t.controls.confirmChargeOn : t.controls.confirmChargeOff;
+    const msg = `${mosfetTargetLabel}: ${nextChg ? t.controls.confirmChargeOn : t.controls.confirmChargeOff}`;
     if (!window.confirm(msg)) return;
     await mosfet.applyMosfet(nextChg, mosfet.dischargeEnabled, 'chg');
   };
@@ -313,7 +321,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   const handleToggleDischarge = async () => {
     if (!mosfet.canControl || mosfet.busy) return;
     const nextDsg = !mosfet.dischargeEnabled;
-    const msg = nextDsg ? t.controls.confirmDischargeOn : t.controls.confirmDischargeOff;
+    const msg = `${mosfetTargetLabel}: ${nextDsg ? t.controls.confirmDischargeOn : t.controls.confirmDischargeOff}`;
     if (!window.confirm(msg)) return;
     await mosfet.applyMosfet(mosfet.chargeEnabled, nextDsg, 'dsg');
   };
@@ -1393,10 +1401,20 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   style={{ color: 'var(--text-primary)' }}
                 >
                   <span>{t.controls.title}</span>
+                  <span
+                    className="px-2 py-0.5 rounded-md text-xs font-semibold border"
+                    style={{
+                      backgroundColor: 'rgba(34, 211, 238, 0.12)',
+                      borderColor: 'rgba(34, 211, 238, 0.35)',
+                      color: 'var(--accent-cyan)',
+                    }}
+                  >
+                    #{selectedNodeId}
+                  </span>
                   <InfoTip term="mosfet" />
                 </h3>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  {t.controls.subtitle} ({t.controls.targetNode} #{selectedNodeId}
+                  {t.controls.subtitle} ({uk ? `Батарея #${selectedNodeId}` : `Battery #${selectedNodeId}`}
                   {selectedNode ? ` · ${getBatteryDisplayName(selectedNode.id, selectedNode.name, selectedNode.bmsName, uk)}` : ''})
                 </p>
               </div>

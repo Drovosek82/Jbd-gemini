@@ -1629,6 +1629,27 @@ inline void sendMosfetResultJson(int targetId, bool isSlot, uint8_t mask, bool o
 }
 #endif
 
+inline bool isLocalHttpClient() {
+  WiFiClient client = server.client();
+  if (!client) return false;
+  IPAddress rip = client.remoteIP();
+  if (rip == IPAddress(0, 0, 0, 0)) return false;
+  if (rip[0] == 127) return true;                                  // loopback
+  if (rip[0] == 10) return true;                                   // 10.0.0.0/8
+  if (rip[0] == 172 && rip[1] >= 16 && rip[1] <= 31) return true;  // 172.16.0.0/12
+  if (rip[0] == 192 && rip[1] == 168) return true;                 // 192.168.0.0/16 (incl. SoftAP 192.168.4.x)
+  if (rip[0] == 169 && rip[1] == 254) return true;                 // link-local
+  IPAddress apIp = WiFi.softAPIP();
+  if (apIp != IPAddress(0, 0, 0, 0) && rip[0] == apIp[0] && rip[1] == apIp[1] && rip[2] == apIp[2]) {
+    return true;
+  }
+  if (wifiConnected && localIP != IPAddress(0, 0, 0, 0) &&
+      rip[0] == localIP[0] && rip[1] == localIP[1] && rip[2] == localIP[2]) {
+    return true;
+  }
+  return false;
+}
+
 // ─── handleControl — GET /control?cmd=mos&state=0-3 ───────
 inline void handleControl() {
   markWebActivity();
@@ -1639,6 +1660,10 @@ inline void handleControl() {
 #else
   String cmd = server.arg("cmd");
   if (cmd == "mos") {
+    if (!isLocalHttpClient() && !mqttAllowMosfet) {
+      server.send(403, "application/json", "{\"status\":\"error\",\"error\":\"disabled\"}");
+      return;
+    }
     int state = server.arg("state").toInt();
     if (state >= 0 && state <= 3) {
       MosfetExecResult mres;
@@ -2791,6 +2816,10 @@ inline void handleMOSFETPost() {
   server.send(400, "application/json", jsonErr(STR_ERR_REPEATER_NO_BMS));
   return;
 #else
+  if (!isLocalHttpClient() && !mqttAllowMosfet) {
+    server.send(403, "application/json", "{\"status\":\"error\",\"error\":\"disabled\"}");
+    return;
+  }
   bool hasMask = false;
   int parsedMask = -1;
 

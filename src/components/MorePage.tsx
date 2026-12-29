@@ -1,9 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Plug,
+  Cpu,
   Bell,
   Sliders,
-  ArrowUpCircle,
   Stethoscope,
   Palette,
   Info,
@@ -13,10 +12,7 @@ import {
   Moon,
   Globe,
   Type,
-  PlusCircle,
-  Network,
   HardDrive,
-  Cloud,
 } from 'lucide-react';
 import { appSettings, FontScale } from '../lib/appSettings';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
@@ -61,41 +57,19 @@ export const MorePage: React.FC<MorePageProps> = ({ onNavigate }) => {
 
   const menuRows = [
     {
-      id: 'connection',
-      icon: Plug,
-      title: uk ? 'Підключення' : 'Connection',
+      id: 'boards',
+      icon: Cpu,
+      title: uk ? 'Плати' : 'Boards',
       desc: uk
-        ? 'Bluetooth, Wi-Fi, Хмара (MQTT), демо та майстер «Додати пристрій»'
-        : 'Bluetooth, Wi-Fi, Cloud (MQTT), demo and "Add device" wizard',
+        ? 'Прошивка нових і оновлення знайдених плат, Bluetooth, Wi-Fi та MQTT (порт 8084)'
+        : 'Flash new or update discovered boards, Bluetooth, Wi-Fi, and MQTT (port 8084)',
       color: 'text-cyan-500',
-    },
-    {
-      id: 'add_device',
-      icon: PlusCircle,
-      title: uk ? 'Додати пристрій' : 'Add device',
-      desc: uk
-        ? 'Покрокове налаштування хаба, вузла або репітера'
-        : 'Step-by-step setup for Hub, Node, or Repeater',
-      color: 'text-emerald-500',
-    },
-    {
-      id: 'devices',
-      icon: Network,
-      title: uk ? 'Пристрої ESP32' : 'ESP32 Devices',
-      desc: uk
-        ? 'Усі плати у мережі (хаб, вузли, репітери) та їхній веб-інтерфейс'
-        : 'All boards on the network (Hub, Nodes, Repeaters) and their web UIs',
-      color: 'text-cyan-500',
-      badge: esp32WifiService.devicesRegistry.total > 0 ? String(esp32WifiService.devicesRegistry.total) : undefined,
-    },
-    {
-      id: 'cloud',
-      icon: Cloud,
-      title: uk ? 'Хмара (MQTT)' : 'Cloud (MQTT)',
-      desc: uk
-        ? 'Налаштування брокера, ACL, віддаленого керування та інструкція EMQX'
-        : 'Broker setup, ACL rules, remote control, and EMQX guide',
-      color: 'text-emerald-500',
+      badge:
+        fwUpdateCount > 0
+          ? uk ? 'є оновлення' : 'update available'
+          : esp32WifiService.devicesRegistry.total > 0
+          ? String(esp32WifiService.devicesRegistry.total)
+          : undefined,
     },
     {
       id: 'thresholds',
@@ -119,16 +93,6 @@ export const MorePage: React.FC<MorePageProps> = ({ onNavigate }) => {
           },
         ]
       : []),
-    {
-      id: 'flasher',
-      icon: ArrowUpCircle,
-      title: uk ? 'Оновлення пристроїв' : 'Device Updates',
-      desc: uk
-        ? 'Перевірка версій та оновлення хаба і вузлів'
-        : 'Check versions and update Hub and Nodes',
-      color: 'text-sky-500',
-      badge: fwUpdateCount > 0 ? (uk ? 'є оновлення' : 'update available') : undefined,
-    },
     {
       id: 'logs',
       icon: Stethoscope,

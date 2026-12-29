@@ -7,17 +7,13 @@ import { AlertsPage } from './components/AlertsPage';
 import { NotificationSettings } from './components/NotificationSettings';
 import { ParameterSettings } from './components/ParameterSettings';
 import { BmsInfoConsole } from './components/BmsInfoConsole';
-import { Esp32FlashingConsole } from './components/Esp32FlashingConsole';
+import { BoardsPage, BoardsPageRequest } from './components/BoardsPage';
 import { AboutAppPage } from './components/AboutAppPage';
 import { MorePage } from './components/MorePage';
-import { ConnectionPage } from './components/ConnectionPage';
-import { DevicesPage } from './components/DevicesPage';
-import { AddDeviceWizard } from './components/AddDeviceWizard';
 import { DataStoragePage } from './components/DataStoragePage';
 import { BleConnectModal } from './components/BleConnectModal';
 import { ControlLoginModal } from './components/ControlLoginModal';
 import { AlertToast } from './components/AlertToast';
-import { MqttCloudTab } from './components/MqttCloudTab';
 import { bleManager } from './lib/bleManager';
 import { esp32WifiService } from './lib/esp32WifiService';
 import { mqttCloudService } from './lib/mqttCloudService';
@@ -27,8 +23,6 @@ import { themeManager } from './lib/themeManager';
 import { appSettings } from './lib/appSettings';
 import { currentLimits } from './lib/currentLimits';
 import { runCurrentLimitCheck } from './lib/currentLimitMonitor';
-import { FirmwareRole } from './lib/espWebFlasher';
-import { LS_KEYS, safeGetItem } from './lib/storageManager';
 import {
   Sparkles,
   X,
@@ -38,7 +32,6 @@ import {
   Bell,
   Menu,
   Lock,
-  ArrowLeft,
 } from 'lucide-react';
 
 // Map legacy route names into the new 5-tab structure
@@ -53,12 +46,7 @@ function normalizeTab(raw: string): { tab: string; batSub?: BatteriesSubTab } {
 export default function App() {
   const [activeTab, setActiveTabRaw] = useState('home');
   const [batSubReq, setBatSubReq] = useState<{ sub: BatteriesSubTab; seq: number }>({ sub: 'overview', seq: 0 });
-  const [flasherSubTabReq, setFlasherSubTabReq] = useState<{
-    tab: 'usb' | 'wifi' | 'nodes';
-    focusDeviceId?: string;
-    scrollToUpdate?: boolean;
-    seq: number;
-  } | null>(null);
+  const [boardsReq, setBoardsReq] = useState<BoardsPageRequest | null>(null);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [connectModalInitialTab, setConnectModalInitialTab] = useState<'ble' | 'wifi' | 'cloud' | 'demo'>('ble');
   const [connectModalNotice, setConnectModalNotice] = useState<string | null>(null);
@@ -66,30 +54,51 @@ export default function App() {
   const [connectModalIsHashPrefill, setConnectModalIsHashPrefill] = useState(false);
   const [, setTick] = useState(0);
 
+  const openBoardsWith = (next: Omit<BoardsPageRequest, 'seq'>) => {
+    setBoardsReq((prev) => ({
+      ...next,
+      seq: (prev?.seq || 0) + 1,
+    }));
+    setActiveTabRaw('boards');
+  };
+
   const openFirmwareUpdateTarget = (focusDeviceId?: string) => {
     const updatable = firmwareUpdates.getUpdatableDevices();
     const focus = focusDeviceId
       ? updatable.find((d) => d.id === focusDeviceId)
       : updatable[0];
-    const targetTab: 'wifi' | 'nodes' =
-      focus && focus.nodeId !== undefined ? 'nodes' : 'wifi';
-    setFlasherSubTabReq((prev) => ({
-      tab: targetTab,
+    openBoardsWith({
+      section: 'wizard',
+      action: 'update',
+      connectionMode: mqttCloudService.connectionState === 'connected' ? 'wifi_mqtt' : 'wifi',
       focusDeviceId: focus?.id || focusDeviceId,
-      scrollToUpdate: updatable.length > 0,
-      seq: (prev?.seq || 0) + 1,
-    }));
-    setActiveTabRaw('flasher');
+    });
   };
 
   const setActiveTab = (raw: string) => {
     const mapped = normalizeTab(raw);
-    if (mapped.tab === 'more' && firmwareUpdates.getUpdateCount() > 0 && activeTab !== 'flasher') {
+    if (mapped.tab === 'more' && firmwareUpdates.getUpdateCount() > 0 && activeTab !== 'boards') {
       openFirmwareUpdateTarget();
       return;
     }
     if (mapped.tab === 'flasher') {
       openFirmwareUpdateTarget();
+      return;
+    }
+    if (mapped.tab === 'devices') {
+      openBoardsWith({ section: 'registry' });
+      return;
+    }
+    if (mapped.tab === 'add_device') {
+      openBoardsWith({ section: 'wizard', action: 'new' });
+      return;
+    }
+    if (mapped.tab === 'cloud') {
+      openBoardsWith({ section: 'wizard', connectionMode: 'wifi_mqtt' });
+      return;
+    }
+    if (mapped.tab === 'connection' || mapped.tab === 'boards') {
+      openBoardsWith({ section: 'wizard' });
       return;
     }
     if (mapped.batSub) {
@@ -165,7 +174,7 @@ export default function App() {
     setIsConnectModalOpen(true);
   };
 
-  const moreSubIds = ['more', 'connection', 'cloud', 'devices', 'add_device', 'thresholds', 'parameters', 'flasher', 'logs', 'data_storage', 'about'];
+  const moreSubIds = ['more', 'boards', 'thresholds', 'parameters', 'logs', 'data_storage', 'about'];
 
   const bottomItems = [
     { id: 'home', label: uk ? 'Головна' : 'Home', icon: Home, badge: 0 },
@@ -244,46 +253,8 @@ export default function App() {
 
         {activeTab === 'more' && <MorePage onNavigate={setActiveTab} />}
 
-        {activeTab === 'connection' && (
-          <ConnectionPage
-            onOpenConnectModal={() => openConnectModalWithTab('wifi')}
-            onStartAddDevice={() => setActiveTab('add_device')}
-            onOpenMqttSetup={() => openConnectModalWithTab('cloud')}
-            onOpenDevices={() => setActiveTab('devices')}
-          />
-        )}
-
-        {activeTab === 'devices' && (
-          <DevicesPage onBack={() => setActiveTab('connection')} />
-        )}
-
-        {activeTab === 'cloud' && (
-          <div className="max-w-3xl mx-auto pb-10 space-y-4">
-            <button
-              type="button"
-              onClick={() => setActiveTabRaw('more')}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer hover:bg-slate-500/10"
-              style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
-            >
-              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-              <span>{uk ? 'Назад до «Ще»' : 'Back to More'}</span>
-            </button>
-            <MqttCloudTab
-              boardIp={safeGetItem(LS_KEYS.FLASHER_BOARD_ADDRESS) || '192.168.4.1'}
-              isDark={isDark}
-            />
-          </div>
-        )}
-
-        {activeTab === 'add_device' && (
-          <AddDeviceWizard
-            onBack={() => setActiveTab('connection')}
-            onOpenConnectModal={() => openConnectModalWithTab('wifi')}
-            onOpenUsbFlasher={(_role: FirmwareRole) => {
-              setFlasherSubTabReq((prev) => ({ tab: 'usb', seq: (prev?.seq || 0) + 1 }));
-              setActiveTabRaw('flasher');
-            }}
-          />
+        {activeTab === 'boards' && (
+          <BoardsPage requestedState={boardsReq} />
         )}
 
         {activeTab === 'thresholds' && <NotificationSettings />}
@@ -311,13 +282,6 @@ export default function App() {
               </button>
             </div>
           )
-        )}
-
-        {activeTab === 'flasher' && (
-          <Esp32FlashingConsole
-            onChangeTab={setActiveTab}
-            requestedSubTab={flasherSubTabReq}
-          />
         )}
 
         {activeTab === 'logs' && <BmsInfoConsole />}
