@@ -451,6 +451,8 @@ inline void mqttPublishState() {
   int voltCnt = 0;
   int onlineBmsCnt = 0;
   int onlineCnt = 0;
+  int offlineCnt = 0;
+  int problemCnt = 0;
   int knownCnt = 0;
   JsonArray batArr = doc.createNestedArray("batteries");
   // Deprecated alias kept temporarily for backward compatibility; will be removed in a future release.
@@ -465,8 +467,15 @@ inline void mqttPublishState() {
       bool hasRemoteOwner = st.hasOwnerMac || (i >= 1 && st.hasBoundMac);
       bool isReserved = isLocalHubSlot || hasRemoteOwner || isHubNodeKnown(i) || isHubNodeOnline(i);
       bool online = (isLocalHubSlot || hasRemoteOwner) && isHubNodeOnline(i);
-      bool known = isLocalHubSlot ? isHubNodeKnown(i) : (isHubNodeKnown(i) && hasRemoteOwner);
-      if (known) knownCnt++;
+      bool known = (i == 0 && !hubLocalBatEnabled && !hasRemoteOwner) ? false : (isHubNodeKnown(i) || (!isLocalHubSlot && hasRemoteOwner));
+      bool bmsConn = online && st.bmsConnected;
+      bool isProblem = known && (!online || !st.bmsConnected);
+      bool isStale = (known || isReserved) && !online;
+      if (known) {
+        knownCnt++;
+        if (!online) offlineCnt++;
+        if (isProblem) problemCnt++;
+      }
       float pwr = st.totalVoltage * st.current;
       if (online) {
         onlineCnt++;
@@ -503,14 +512,22 @@ inline void mqttPublishState() {
       uint8_t ownerNodeId = 0;
       String ownerNodeName;
       getHubSlotOwnerInfo((uint8_t)i, ownerNodeId, ownerNodeName);
+      unsigned long lastSeenSecVal = isLocalHubSlot
+        ? 0UL
+        : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL)
+                      : (liveDev ? (unsigned long)((now - liveDev->lastSeenMs) / 1000UL) : 999999UL));
+      uint32_t offlineSinceSecVal = online ? 0U : (uint32_t)lastSeenSecVal;
       o["name"] = effName;
       o["bmsName"] = String(st.bmsName);
       o["ownerNodeId"] = ownerNodeId;
       o["ownerNodeName"] = ownerNodeName;
       o["online"] = online;
       o["boardOnline"] = boardOnline;
-      o["bmsConnected"] = online && st.bmsConnected;
-      o["lastSeenSec"] = isLocalHubSlot ? 0UL : (st.hasData ? (unsigned long)((now - st.lastSeenMs) / 1000UL) : (liveDev ? (unsigned long)((now - liveDev->lastSeenMs) / 1000UL) : 999999UL));
+      o["bmsConnected"] = bmsConn;
+      o["lastSeenSec"] = lastSeenSecVal;
+      o["offlineSinceSec"] = offlineSinceSecVal;
+      o["problem"] = isProblem;
+      o["stale"] = isStale;
       o["voltage"] = st.totalVoltage;
       o["current"] = st.current;
       o["limitA"] = st.limitA;
@@ -552,7 +569,7 @@ inline void mqttPublishState() {
       batArr.add(batDoc.as<JsonObjectConst>());
       legacyNodesArr.add(batDoc.as<JsonObjectConst>());
 
-      if (online || isLocalHubSlot) {
+      if (isReserved || known) {
         o["hubId"] = getHardwareHubId();
         o["batteryId"] = i + 1;
         o["uptimeSec"] = (unsigned long)(now / 1000UL);
@@ -580,6 +597,8 @@ inline void mqttPublishState() {
   doc["totalCapacityAh"] = totalCap;
   doc["remainingCapacityAh"] = remCap;
   doc["onlineCount"] = onlineCnt;
+  doc["offlineCount"] = offlineCnt;
+  doc["problemCount"] = problemCnt;
   doc["onlineBmsCount"] = onlineBmsCnt;
   doc["maxBatteries"] = MESH_MAX_NODES;
   int effKnownCnt = (hubNodes != nullptr) ? knownCnt : (int)getHubKnownCount();

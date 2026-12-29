@@ -73,6 +73,8 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 
 .wbanner{display:none;background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.45);border-radius:14px;padding:11px 13px;gap:10px;align-items:flex-start;margin-bottom:14px}
 .wbanner.show{display:flex}
+.wbanner.err{background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.55)}
+.wbanner.err .wbanner-t{color:var(--err)}
 .wbanner-t{font-size:12px;font-weight:700;color:var(--warn)}
 .wbanner-d{font-size:11px;color:var(--txt);margin-top:2px;line-height:1.4}
 
@@ -84,8 +86,9 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 .bat-btn{background:var(--sur2);border:1px solid var(--brd);border-radius:12px;padding:7px 4px;display:flex;flex-direction:column;align-items:center;cursor:pointer;color:var(--txt);font-family:inherit;transition:border-color .15s,background-color .15s;min-width:0}
 .bat-btn:hover{border-color:var(--ac)}
 .bat-btn.on{border-color:var(--ac);background:rgba(34,211,238,.09)}
-.bat-btn.off{opacity:.78}
-.bat-card{background:var(--sur2);border:1px solid var(--brd);border-radius:12px;padding:7px 6px;display:flex;flex-direction:column;align-items:center;color:var(--txt);min-width:0;opacity:.85}
+.bat-btn.off{border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.05)}
+.bat-card{background:var(--sur2);border:1px solid var(--brd);border-radius:12px;padding:7px 6px;display:flex;flex-direction:column;align-items:center;color:var(--txt);min-width:0}
+.bat-card.off{border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.05)}
 .bat-card.on{border-color:var(--ac);background:rgba(34,211,238,.09)}
 .bat-card-main{background:none;border:none;padding:0;margin:0;color:inherit;font:inherit;display:flex;flex-direction:column;align-items:center;cursor:pointer;width:100%}
 .bat-btn.bg-lg,.bat-card.bg-lg{flex-direction:row;gap:14px;padding:12px 16px;align-items:center;justify-content:flex-start}
@@ -997,6 +1000,10 @@ function gNav(id, el) {
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--brd);flex-wrap:wrap">
       <h3 style="margin:0;padding:0;border:none" id="hubDevicesTitle">{{ESP32 у мережі: 0||ESP32 on network: 0}}</h3>
       <button type="button" onclick="loadHubDevices()" style="padding:4px 9px;font-size:11px">⟳</button>
+    </div>
+    <div id="hubDevTableFullWarn" class="ebanner warn" style="display:none;margin-bottom:10px" role="alert">
+      <span style="font-size:16px;line-height:1">⚠</span>
+      <div class="ebanner-d">{{Таблиця пристроїв заповнена (16/16): нові невідомі плати не додаються, доки ви не забудете офлайн-пристрої.||Device table full (16/16): new unknown boards are skipped until you forget offline devices.}}</div>
     </div>
     <div id="hubDevicesBody" style="display:flex;flex-direction:column;gap:8px">
       <div style="font-size:11px;color:var(--mut);text-align:center;padding:12px">{{Завантаження списку ESP32...||Loading ESP32 list...}}</div>
@@ -2926,6 +2933,8 @@ function loadHubDevices() {
         ttlEl.textContent = '{{ESP32 у мережі||ESP32 network}}: ' + tot + ' · {{онлайн||online}} ' + onl +
           ' ({{хаб||hub}} ' + Number(by.hub || 0) + ', {{нодів||nodes}} ' + Number(by.node || 0) + ', {{репітерів||repeaters}} ' + Number(by.repeater || 0) + ')';
       }
+      const fullWarnEl = document.getElementById('hubDevTableFullWarn');
+      if (fullWarnEl) fullWarnEl.style.display = d.deviceTableFull ? 'flex' : 'none';
       const body = document.getElementById('hubDevicesBody');
       if (!body) return;
       if (!list.length) {
@@ -3283,16 +3292,16 @@ function renderFlowAndWarnings(d) {
 
   const warns = [];
   if (boardInfo.displaySafeDisabled) warns.push('{{Дисплей вимкнено через збої завантаження||Display disabled after boot failures}}');
-  const noBmsNodes = cachedNodes.filter(n => n.online && !n.bmsConnected);
+  const offKnown = cachedNodes.filter(n => isNodeKnown(n) && !n.online);
+  if (offKnown.length) warns.push('{{Не на зв’язку||Offline}} (' + offKnown.length + '): ' + offKnown.map(n => '{{Батарея||Battery}} #' + n.id).join(', '));
+  const noBmsNodes = cachedNodes.filter(n => isNodeKnown(n) && n.online && !n.bmsConnected);
   if (noBmsNodes.length) warns.push('{{Без BMS по Bluetooth: ||No BLE BMS: }}' + noBmsNodes.map(n => '{{Батарея||Battery}} #' + n.id).join(', '));
-  const offSeen = cachedNodes.filter(n => !n.online && (n.lastSeenSec || 999999) < 86400);
-  if (offSeen.length) warns.push('{{Поза мережею: ||Offline: }}' + offSeen.map(n => '{{Батарея||Battery}} #' + n.id).join(', '));
   const temps = (d.temperatures || []).filter(t => t > -100 && t < 140);
   const mxT = temps.length ? Math.max(...temps) : null;
   if (mxT !== null && mxT >= 45) warns.push('{{Підвищена температура: ||High temperature: }}' + mxT.toFixed(1) + ' °C');
   if (d.protectionStatus && Number(d.protectionStatus) !== 0) warns.push('{{Активний захист BMS||BMS protection active}} (0x' + Number(d.protectionStatus).toString(16).toUpperCase() + ')');
   const wb = document.getElementById('warnBanner'), wt = document.getElementById('warnText'), wdb = document.getElementById('warnDispBtn');
-  if (wb && wt) { wb.className = 'wbanner' + (warns.length ? ' show' : ''); wt.textContent = warns.join(' · '); }
+  if (wb && wt) { wb.className = 'wbanner' + (warns.length ? ' show' : '') + (offKnown.length ? ' err' : ''); wt.textContent = warns.join(' · '); }
   if (wdb) wdb.style.display = boardInfo.displaySafeDisabled ? '' : 'none';
 }
 
@@ -4617,20 +4626,33 @@ function render(d) {
     updateBrownoutBanners(d.brownoutLastHour, d.brownoutAlert);
   }
   const bmsOk = !!d.bmsConnected;
+  let slotBoundProblem = false;
+  let hubOfflineBat = false;
+  /*ROLE:node*/
+  const curNodeSlotObj = nodeSlotsState[Number(d.slot ?? selectedNodeSlot)] || {};
+  slotBoundProblem = !bmsOk && (isNodeSlotOccupied(curNodeSlotObj) || Number(d.virtualNodeId || 0) >= 2 || !!(d.bmsMac));
+  /*/ROLE:node*/
+  /*ROLE:hub*/
+  hubOfflineBat = (d.nodeOnline === false);
+  slotBoundProblem = !bmsOk && (hubOfflineBat || !!d.known);
+  /*/ROLE:hub*/
   const soc = bmsOk ? Math.max(0, Math.min(100, Number(d.soc ?? 0))) : 0;
   const circ = 314.16;
   const arc = document.getElementById('bRingArc');
   if (arc) {
     arc.setAttribute('stroke-dashoffset', (circ * (1 - soc / 100)).toFixed(2));
-    arc.setAttribute('stroke', !bmsOk ? 'var(--mut)' : soc < 15 ? 'var(--err)' : soc < 30 ? 'var(--warn)' : 'var(--ac2)');
+    arc.setAttribute('stroke', !bmsOk ? (slotBoundProblem ? 'var(--err)' : 'var(--mut)') : soc < 15 ? 'var(--err)' : soc < 30 ? 'var(--warn)' : 'var(--ac2)');
   }
   const socN = document.getElementById('socN');
   if (socN) socN.textContent = bmsOk ? soc + '%' : '—';
   const curr = bmsOk ? Number(d.current ?? 0) : 0;
   const v = bmsOk ? Number(d.voltage ?? 0) : 0;
   const pwr = v * curr;
-  const modeTxt = !bmsOk ? '{{Не підключено||Disconnected}}' : curr > 0.3 ? '{{Заряд||Charge}}' : curr < -0.3 ? '{{Розряд||Discharge}}' : '{{Спокій||Idle}}';
-  const rm = document.getElementById('bRingMode'); if (rm) rm.textContent = modeTxt;
+  const modeTxt = !bmsOk
+    ? (hubOfflineBat ? '{{Не на зв’язку||Offline}}' : (slotBoundProblem ? '{{Немає зв’язку з BMS||BMS offline}}' : '{{Не підключено||Disconnected}}'))
+    : curr > 0.3 ? '{{Заряд||Charge}}' : curr < -0.3 ? '{{Розряд||Discharge}}' : '{{Спокій||Idle}}';
+  const rm = document.getElementById('bRingMode');
+  if (rm) { rm.textContent = modeTxt; rm.style.color = slotBoundProblem ? 'var(--err)' : ''; }
   const bv = document.getElementById('bVolt'); if (bv) bv.textContent = bmsOk ? v.toFixed(2) + ' {{В||V}}' : '—';
   const bc = document.getElementById('bCurr'); if (bc) bc.textContent = bmsOk ? (curr >= 0 ? '+' : '−') + Math.abs(curr).toFixed(1) + ' {{А||A}}' : '—';
   const bp = document.getElementById('bPwr'); if (bp) bp.textContent = bmsOk ? Math.round(pwr) + ' {{Вт||W}}' : '—';
@@ -4728,7 +4750,25 @@ function render(d) {
 
   updateMosfetUI(d.fetStatus ?? 0, bmsOk, d.protectionStatus ?? 0);
   const noBmsEl = document.getElementById('nodeNoBmsAlert');
-  if (noBmsEl) noBmsEl.style.display = (!bmsOk && (currentRole === 1 || d.nodeOnline !== false)) ? '' : 'none';
+  if (noBmsEl) {
+    if (!bmsOk && (hubOfflineBat || slotBoundProblem)) {
+      noBmsEl.textContent = hubOfflineBat
+        ? '{{⚠ Проблема зв’язку: нод / батарея не на зв’язку (офлайн)||⚠ Connection problem: Node / battery is offline}}'
+        : '{{⚠ Проблема зв’язку: BMS не відповідає або відключена по Bluetooth||⚠ Connection problem: BMS not responding or disconnected over Bluetooth}}';
+      noBmsEl.style.borderColor = 'rgba(248,113,113,.55)';
+      noBmsEl.style.background = 'rgba(248,113,113,.12)';
+      noBmsEl.style.color = 'var(--err)';
+      noBmsEl.style.display = '';
+    } else if (!bmsOk) {
+      noBmsEl.textContent = '{{⚠ BMS не підключено по Bluetooth||⚠ BMS not connected over Bluetooth}}';
+      noBmsEl.style.borderColor = 'rgba(251,191,36,.45)';
+      noBmsEl.style.background = 'rgba(251,191,36,.10)';
+      noBmsEl.style.color = 'var(--warn)';
+      noBmsEl.style.display = '';
+    } else {
+      noBmsEl.style.display = 'none';
+    }
+  }
   const tCnt = bmsOk ? (d.tempSensorCount !== undefined ? Number(d.tempSensorCount) : (Array.isArray(d.temperatures) ? d.temperatures.length : 0)) : 0;
   renderTemps(bmsOk ? d.temperatures : [], tCnt);
   if (bmsOk && d.cellVoltages && d.cellVoltages.length) {
@@ -4904,7 +4944,7 @@ function loadNodes() {
             const nPct = (on && !noBms && nLim > 0) ? Math.min(100, (nAbsC / nLim) * 100) : 0;
             const nCls = loadClsByPct(nPct, n.loadState || 0);
             const warn = on && (noBms || soc <= 15 || Number(n.loadState) >= 1);
-            const col = !on ? '#64748b' : Number(n.loadState) >= 2 ? '#f87171' : warn ? '#fbbf24' : '#34d399';
+            const col = !on ? '#f87171' : Number(n.loadState) >= 2 ? '#f87171' : warn ? '#fbbf24' : '#34d399';
             const macFull = String(n.boundMac || n.mac || '').trim();
             const dev = findHubDevByMac(macFull);
             const devName = dev ? dev.name : '';
@@ -4914,12 +4954,12 @@ function loadNodes() {
             const stTxt = !on ? ('{{Офлайн, остання відома||Offline, last seen}}: ' + fmtAgo(n.lastSeenSec)) : noBms ? '{{Без BMS||No BMS}}' : Number(n.loadState) >= 2 ? '{{УВАГА! Струм||CRIT! Current}}' : Number(n.loadState) === 1 ? '{{Увага: струм||Warn: current}}' : warn ? '{{Увага||Warn}}' : (n.current > 0.3 ? '{{Заряд||Charge}}' : n.current < -0.3 ? '{{Розряд||Disch}}' : '{{Норма||OK}}');
             const fy = 12 + 48 - (soc / 100) * 48, fh = (soc / 100) * 48;
             const inner = !on
-              ? `<line x1="13" y1="28" x2="27" y2="44" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/><line x1="27" y1="28" x2="13" y2="44" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/>`
+              ? `<line x1="13" y1="28" x2="27" y2="44" stroke="#f87171" stroke-width="2.2" stroke-linecap="round"/><line x1="27" y1="28" x2="13" y2="44" stroke="#f87171" stroke-width="2.2" stroke-linecap="round"/>`
               : noBms
               ? `<line x1="20" y1="22" x2="20" y2="39" stroke="#fbbf24" stroke-width="3" stroke-linecap="round"/><circle cx="20" cy="46" r="2.2" fill="#fbbf24"/>`
               : `<defs><clipPath id="bc${n.id}"><rect x="6" y="10" width="28" height="52" rx="5"/></clipPath></defs><g clip-path="url(#bc${n.id})"><rect x="6" y="${fy.toFixed(1)}" width="28" height="${(fh+4).toFixed(1)}" fill="${col}" fill-opacity=".82"/>${soc<98?`<g class="wave-anim"><path d="M0 ${fy.toFixed(1)} Q7 ${(fy-2.4).toFixed(1)} 14 ${fy.toFixed(1)} T28 ${fy.toFixed(1)} T42 ${fy.toFixed(1)} T56 ${fy.toFixed(1)} L56 ${(fy+7).toFixed(1)} L0 ${(fy+7).toFixed(1)} Z" fill="${col}" fill-opacity=".95"/></g>`:''}</g>`;
             const hubBadge = isLoc ? '<span class="bat-hub-tag">{{Хаб||Hub}}</span>' : '';
-            const svg = `<svg class="bat-svg" viewBox="0 0 40 66" aria-hidden="true"><rect x="14" y="4" width="12" height="5" rx="2" fill="${col}" opacity="${on?.85:.45}"/><rect x="5" y="9" width="30" height="54" rx="6" fill="rgba(15,23,42,.35)" stroke="${active?'#22d3ee':col}" stroke-width="${active?2.2:1.5}"/>${inner}</svg>`;
+            const svg = `<svg class="bat-svg" viewBox="0 0 40 66" aria-hidden="true"><rect x="14" y="4" width="12" height="5" rx="2" fill="${col}" opacity="${on?.85:.75}"/><rect x="5" y="9" width="30" height="54" rx="6" fill="rgba(15,23,42,.35)" stroke="${active?'#22d3ee':col}" stroke-width="${active?2.2:1.5}"/>${inner}</svg>`;
             const meta = (on && !noBms) ? `<div class="bat-meta num">${Number(n.voltage || 0).toFixed(1)} {{В||V}} · ${Number(n.current || 0) >= 0 ? '+' : '−'}${nAbsC.toFixed(1)} {{А||A}}</div>` : '';
             const loadHtml = (on && !noBms && nLim > 0) ? `<div class="load-wrap"><div class="load-bar"><div class="load-fill ${nCls}" style="width:${nPct.toFixed(1)}%"></div></div><div class="load-txt num">${fmtLoadTxt(nAbsC, nLim)}</div></div>` : '';
             const isBound = !!n.bound;
@@ -4929,7 +4969,7 @@ function loadNodes() {
                   : '<span class="bat-bnd-no">{{Не прив’язаний||Unbound}}</span>')
               : '';
             const nodeHtml = `<div class="bat-node-sub" title="${escHtml(macFull || nodeOwnerLine)}">${escHtml(nodeOwnerLine)}${bndBadge}</div>`;
-            const info = `<div class="bat-info"><div class="bat-pct num" style="color:${!on?'var(--mut)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--txt)'}">${on&&!noBms?soc+'%':'—'}</div><div class="bat-id num">${escHtml(dispName)}${hubBadge}</div>${nodeHtml}${subBms?`<div class="bat-bms-sub">${escHtml(subBms)}</div>`:''}${meta}${loadHtml}<div class="bat-st" style="color:${!on?'var(--mut)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--ac2)'}">${stTxt}</div></div>`;
+            const info = `<div class="bat-info"><div class="bat-pct num" style="color:${!on?'var(--err)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--txt)'}">${on&&!noBms?soc+'%':'—'}</div><div class="bat-id num">${escHtml(dispName)}${hubBadge}</div>${nodeHtml}${subBms?`<div class="bat-bms-sub">${escHtml(subBms)}</div>`:''}${meta}${loadHtml}<div class="bat-st" style="color:${!on?'var(--err)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--ac2)'}">${stTxt}</div></div>`;
             if (!isLoc && Number(n.id) >= 2) {
               const bindBtn = (!isBound && macFull)
                 ? `<button type="button" class="bat-bind" onclick="bindHubNode(${n.id},'${escHtml(macFull)}')">{{Прив’язати||Bind}}</button>`
@@ -4940,7 +4980,7 @@ function loadNodes() {
               const forgetBtn = !on
                 ? `<button type="button" class="bat-forget" onclick="forgetHubNode(${n.id})">{{Забути||Forget}}</button>`
                 : '';
-              return `<div class="bat-card${active?' on':''}${isLg?' bg-lg':''}" data-node="${n.id}"><button type="button" class="bat-card-main" onclick="selectNode(${n.id})" aria-label="${escHtml(dispName)}">${svg}${info}</button><div class="bat-actions">${bindBtn}${unbindBtn}${forgetBtn}</div></div>`;
+              return `<div class="bat-card${active?' on':''}${on?'':' off'}${isLg?' bg-lg':''}" data-node="${n.id}"><button type="button" class="bat-card-main" onclick="selectNode(${n.id})" aria-label="${escHtml(dispName)}">${svg}${info}</button><div class="bat-actions">${bindBtn}${unbindBtn}${forgetBtn}</div></div>`;
             }
             return `<button type="button" class="bat-btn${active?' on':''}${on?'':' off'}${isLg?' bg-lg':''}" data-node="${n.id}" onclick="selectNode(${n.id})" aria-label="${escHtml(dispName)}">${svg}${info}</button>`;
           }).join('');

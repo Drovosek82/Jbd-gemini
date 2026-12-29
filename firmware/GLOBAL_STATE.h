@@ -281,6 +281,7 @@ inline String nodeName =
 inline uint8_t hubChannel = MESH_DEFAULT_CH; // 1..13
 #if defined(FW_ROLE_HUB)
 inline bool hubLocalBatEnabled = true;      // Hub optional local BMS on slot #1 (when false, slot #1 is free for Nodes)
+inline bool hubDeviceTableFull = false;     // True when HUB_DEVICES_MAX is full of protected entries
 #endif
 
 // Hybrid Web / AP Auto-Sleep State (Node & Repeater)

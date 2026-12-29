@@ -452,7 +452,7 @@ inline void handleApiNodes() {
       bool hasRemoteOwner = st.hasOwnerMac || (i >= 1 && st.hasBoundMac);
       bool isReserved = isLocalHubSlot || hasRemoteOwner || isHubNodeKnown(i) || isHubNodeOnline(i);
       bool online = (isLocalHubSlot || hasRemoteOwner) && isHubNodeOnline(i);
-      bool known = isLocalHubSlot ? isHubNodeKnown(i) : (isHubNodeKnown(i) && hasRemoteOwner);
+      bool known = (i == 0 && !hubLocalBatEnabled && !hasRemoteOwner) ? false : (isHubNodeKnown(i) || (!isLocalHubSlot && hasRemoteOwner));
       float pwr = st.totalVoltage * st.current;
       if (online) {
         onlineCnt++;
@@ -675,6 +675,7 @@ inline void handleApiDevices() {
   doc["total"] = total;
   doc["online"] = online;
   doc["noBattery"] = noBat;
+  doc["deviceTableFull"] = hubDeviceTableFull;
   JsonObject br = doc.createNestedObject("byRole");
   br["hub"] = hubCnt;
   br["node"] = nodeCnt;

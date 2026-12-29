@@ -598,6 +598,23 @@ inline void _saveHubKnownMask() {
   p.end();
 }
 
+inline void _saveHubSlotOwnersNvs() {
+  if (!hubNodes) return;
+  uint8_t owners[MESH_MAX_NODES][6];
+  memset(owners, 0, sizeof(owners));
+  for (int i = 0; i < MESH_MAX_NODES; i++) {
+    if (hubNodes[i].hasOwnerMac) {
+      bool nz = false;
+      for (int b = 0; b < 6; b++) if (hubNodes[i].ownerMac[b] != 0) nz = true;
+      if (nz) memcpy(owners[i], hubNodes[i].ownerMac, 6);
+    }
+  }
+  Preferences p;
+  p.begin("hub_known", false);
+  p.putBytes("owners", owners, sizeof(owners));
+  p.end();
+}
+
 inline void saveHubBreakerTotalA(uint16_t amps) {
   hubBreakerTotalA = amps;
   Preferences p;
@@ -642,6 +659,19 @@ inline void loadHubKnownState() {
         String clean = sanitizeBmsName(saved);
         strncpy(hubNodes[i].bmsName, clean.c_str(), sizeof(hubNodes[i].bmsName) - 1);
         hubNodes[i].bmsName[sizeof(hubNodes[i].bmsName) - 1] = '\0';
+      }
+    }
+    size_t oLen = p.getBytesLength("owners");
+    if (oLen == sizeof(uint8_t) * 6 * MESH_MAX_NODES) {
+      uint8_t owners[MESH_MAX_NODES][6];
+      p.getBytes("owners", owners, sizeof(owners));
+      for (int i = 0; i < MESH_MAX_NODES; i++) {
+        bool nz = false;
+        for (int b = 0; b < 6; b++) if (owners[i][b] != 0) nz = true;
+        if (nz) {
+          memcpy(hubNodes[i].ownerMac, owners[i], 6);
+          hubNodes[i].hasOwnerMac = true;
+        }
       }
     }
   }
@@ -757,12 +787,15 @@ inline bool forgetHubNode(uint8_t nodeId) {
   p.remove(key);
   p.end();
   if (hubNodes != nullptr) {
+    hubNodes[idx].hasOwnerMac = false;
+    memset(hubNodes[idx].ownerMac, 0, 6);
     hubNodes[idx].hasBoundMac = false;
     memset(hubNodes[idx].boundMac, 0, 6);
     hubNodes[idx].hasMac = false;
     memset(hubNodes[idx].mac, 0, 6);
     hubNodes[idx].staIp = 0;
   }
+  _saveHubSlotOwnersNvs();
   saveHubNodeBindingsNvs();
   clearHubSlotConflictsForNode(nodeId);
   Serial.printf("[Hub] Node #%u forgotten (mask=0x%03X)\n", (unsigned)nodeId, (unsigned)hubKnownMask);
@@ -1056,6 +1089,7 @@ inline void clearHubBatterySlot(uint8_t slot1to10) {
   st.fwVersion[0] = '\0';
   st.imageKey[0] = '\0';
   st.chipCode[0] = '\0';
+  _saveHubSlotOwnersNvs();
   clearHubSlotConflictsForNode(slot1to10);
 }
 
@@ -1223,6 +1257,7 @@ inline void getHubSlotOwnerInfo(uint8_t idx0to9, uint8_t& outOwnerNodeId, String
 
 inline void loadHubDevices() {
   memset(hubDevices, 0, sizeof(hubDevices));
+  hubDeviceTableFull = false;
   Preferences p;
   p.begin("hub_devs", true);
   size_t len = p.getBytesLength("list");
@@ -1334,6 +1369,21 @@ inline void loadHubDevices() {
   refreshHubSelfDevice();
 }
 
+inline bool _isHubDeviceProtectedFromEviction(int devIdx, const uint8_t selfMac[6]) {
+  const HubDeviceEntry& d = hubDevices[devIdx];
+  if (!d.used) return false;
+  if (memcmp(d.mac, selfMac, 6) == 0) return true;
+  if (isHubDeviceOnline(d.lastSeenMs)) return true;
+  if (d.bound || d.known) return true;
+  if (hubNodes != nullptr) {
+    for (int s = 0; s < MESH_MAX_NODES; s++) {
+      if (hubNodes[s].hasOwnerMac && memcmp(hubNodes[s].ownerMac, d.mac, 6) == 0) return true;
+      if (s >= 1 && hubNodes[s].hasBoundMac && memcmp(hubNodes[s].boundMac, d.mac, 6) == 0) return true;
+    }
+  }
+  return false;
+}
+
 inline void upsertHubDeviceFromInfo(const MeshDeviceInfoPayload& info, size_t payloadLen, const uint8_t* srcMac, uint8_t hdrNodeId = 0) {
   uint8_t devMac[6];
   bool payloadMacOk = false;
@@ -1357,22 +1407,39 @@ inline void upsertHubDeviceFromInfo(const MeshDeviceInfoPayload& info, size_t pa
       if (!hubDevices[i].used) { idx = i; break; }
     }
     if (idx < 0) {
-      // Replace oldest offline non-self entry if table is full
+      // Only overwrite offline entries that are NOT bound, NOT known, and NOT battery slot owners
       unsigned long oldestMs = 0xFFFFFFFFUL;
       for (int i = 0; i < HUB_DEVICES_MAX; i++) {
-        if (memcmp(hubDevices[i].mac, selfMac, 6) == 0) continue;
-        if (!isHubDeviceOnline(hubDevices[i].lastSeenMs) && hubDevices[i].lastSeenMs < oldestMs) {
+        if (_isHubDeviceProtectedFromEviction(i, selfMac)) continue;
+        if (hubDevices[i].lastSeenMs < oldestMs) {
           oldestMs = hubDevices[i].lastSeenMs;
           idx = i;
         }
       }
-      if (idx < 0) return;
+      if (idx < 0) {
+        static unsigned long lastFullLogMs = 0;
+        unsigned long nowMs = millis();
+        if (!hubDeviceTableFull || (nowMs - lastFullLogMs) >= 60000UL) {
+          lastFullLogMs = nowMs;
+          char macStr[18];
+          formatMacAddress(devMac, macStr, sizeof(macStr));
+          Serial.printf("[Hub] Device table full (%d/%d): cannot add %s (all slots protected)\n",
+                        HUB_DEVICES_MAX, HUB_DEVICES_MAX, macStr);
+        }
+        hubDeviceTableFull = true;
+        return;
+      }
     }
     memset(&hubDevices[idx], 0, sizeof(HubDeviceEntry));
     hubDevices[idx].used = true;
     hubDevices[idx].known = true;
     memcpy(hubDevices[idx].mac, devMac, 6);
     persistChanged = true;
+    bool anyFree = false;
+    for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+      if (!hubDevices[i].used) { anyFree = true; break; }
+    }
+    if (anyFree) hubDeviceTableFull = false;
   }
 
   HubDeviceEntry& d = hubDevices[idx];
@@ -1455,6 +1522,7 @@ inline bool forgetHubDevice(const uint8_t mac[6], int& outErrCode) {
   if (idx < 0) { outErrCode = 1; return false; }
   if (isHubDeviceOnline(hubDevices[idx].lastSeenMs)) { outErrCode = 3; return false; }
   memset(&hubDevices[idx], 0, sizeof(HubDeviceEntry));
+  hubDeviceTableFull = false;
   _saveHubDevicesNvs();
   outErrCode = 0;
   return true;
@@ -1479,6 +1547,7 @@ inline void removeForeignPeerAndDevice(const uint8_t mac[6]) {
     int idx = _findHubDeviceByMac(mac);
     if (idx >= 0) {
       memset(&hubDevices[idx], 0, sizeof(HubDeviceEntry));
+      hubDeviceTableFull = false;
       _saveHubDevicesNvs();
     }
   }
@@ -2605,10 +2674,14 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       return;
     }
     if (srcMac && hdr.ttl == MESH_MAX_TTL) {
+      bool ownerChanged = (!st.hasOwnerMac || memcmp(st.ownerMac, srcMac, 6) != 0);
       memcpy(st.mac, srcMac, 6);
       st.hasMac = true;
       memcpy(st.ownerMac, srcMac, 6);
       st.hasOwnerMac = true;
+      if (ownerChanged) {
+        _saveHubSlotOwnersNvs();
+      }
     }
     st.nodeId = hdr.nodeId;
     st.hasData = true;
