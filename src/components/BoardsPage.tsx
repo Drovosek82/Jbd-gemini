@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowUpCircle,
   Bluetooth,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -118,9 +119,13 @@ interface DiscoveredBoardOption {
 }
 
 type WizardStepId =
+  | 'action'
+  | 'board'
+  | 'connection'
   | 'ble_diagram'
   | 'wifi_creds'
   | 'mqtt_creds'
+  | 'repeater_info'
   | 'flash_action'
   | 'wifi_test'
   | 'ble_connect'
@@ -176,7 +181,184 @@ function parseImageKey(imageKey?: string): {
   };
 }
 
-/* SVG schematic illustrating board topology & active link / SVG-схема з’єднання плат */
+/* ---------- Inline Graphic SVG Illustrations (light/dark aware) ---------- */
+
+const ActionModeSvg: React.FC<{ mode: BoardActionMode; isDark: boolean }> = ({ mode, isDark }) => {
+  const stroke = isDark ? '#94a3b8' : '#475569';
+  const fill = isDark ? '#0f172a' : '#f8fafc';
+  const ac = mode === 'new' ? (isDark ? '#22d3ee' : '#0284c7') : (isDark ? '#34d399' : '#059669');
+
+  if (mode === 'new') {
+    return (
+      <svg viewBox="0 0 220 84" className="w-full h-20" aria-hidden="true">
+        <rect x="14" y="18" width="54" height="44" rx="6" fill={fill} stroke={stroke} strokeWidth="1.6" />
+        <line x1="22" y1="62" x2="60" y2="62" stroke={ac} strokeWidth="2.5" strokeLinecap="round" />
+        <rect x="24" y="26" width="34" height="24" rx="2" fill={isDark ? '#1e293b' : '#e2e8f0'} />
+        <path d="M68 40 H102" stroke={ac} strokeWidth="2.4" strokeLinecap="round" />
+        <rect x="102" y="34" width="16" height="12" rx="2" fill={ac} />
+        <rect x="122" y="16" width="84" height="52" rx="9" fill={fill} stroke={ac} strokeWidth="2" />
+        <rect x="140" y="28" width="38" height="28" rx="4" fill={isDark ? '#1e293b' : '#e2e8f0'} stroke={stroke} strokeWidth="1.2" />
+        <text x="159" y="46" textAnchor="middle" fontSize="9" fontWeight="800" fill={ac}>ESP</text>
+        <path d="M188 26 V58" stroke={stroke} strokeWidth="1.6" strokeDasharray="3 3" />
+      </svg>
+    );
+  }
+
+  return (
+    <svg viewBox="0 0 220 84" className="w-full h-20" aria-hidden="true">
+      <rect x="16" y="18" width="66" height="48" rx="8" fill={fill} stroke={stroke} strokeWidth="1.6" />
+      <text x="49" y="40" textAnchor="middle" fontSize="9.5" fontWeight="700" fill={stroke}>v1.0</text>
+      <text x="49" y="54" textAnchor="middle" fontSize="8.5" fill={stroke} opacity="0.7">ESP32</text>
+      <path d="M88 42 H132" stroke={ac} strokeWidth="2.4" strokeLinecap="round" strokeDasharray="4 4" />
+      <path d="M124 35 L133 42 L124 49" fill="none" stroke={ac} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="138" y="18" width="66" height="48" rx="8" fill={fill} stroke={ac} strokeWidth="2" />
+      <text x="171" y="40" textAnchor="middle" fontSize="10" fontWeight="800" fill={ac}>v2.x</text>
+      <text x="171" y="54" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={ac}>OTA</text>
+    </svg>
+  );
+};
+
+const RoleCardSvg: React.FC<{ role: FirmwareRole; isDark: boolean }> = ({ role, isDark }) => {
+  const stroke = isDark ? '#94a3b8' : '#475569';
+  const fill = isDark ? '#0f172a' : '#f8fafc';
+  const ac = isDark ? '#22d3ee' : '#0284c7';
+  const em = isDark ? '#34d399' : '#059669';
+  const vi = isDark ? '#a78bfa' : '#7c3aed';
+
+  if (role === 'hub') {
+    return (
+      <svg viewBox="0 0 210 74" className="w-full h-16" aria-hidden="true">
+        <rect x="6" y="18" width="48" height="38" rx="7" fill={fill} stroke={stroke} strokeWidth="1.5" />
+        <text x="30" y="41" textAnchor="middle" fontSize="9.5" fontWeight="700" fill={stroke}>BMS</text>
+        <line x1="54" y1="37" x2="76" y2="37" stroke={em} strokeWidth="2" strokeDasharray="3 3" />
+        <rect x="76" y="12" width="58" height="50" rx="9" fill={fill} stroke={ac} strokeWidth="2.1" />
+        <text x="105" y="36" textAnchor="middle" fontSize="11" fontWeight="800" fill={ac}>HUB</text>
+        <text x="105" y="50" textAnchor="middle" fontSize="9" fill={stroke}>#1</text>
+        <line x1="134" y1="37" x2="156" y2="37" stroke={ac} strokeWidth="2" />
+        <rect x="156" y="18" width="48" height="38" rx="7" fill={fill} stroke={em} strokeWidth="1.5" />
+        <text x="180" y="36" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={em}>Wi-Fi</text>
+        <text x="180" y="48" textAnchor="middle" fontSize="8" fill={stroke}>MQTT</text>
+      </svg>
+    );
+  }
+  if (role === 'node') {
+    return (
+      <svg viewBox="0 0 210 74" className="w-full h-16" aria-hidden="true">
+        <rect x="6" y="18" width="48" height="38" rx="7" fill={fill} stroke={stroke} strokeWidth="1.5" />
+        <text x="30" y="41" textAnchor="middle" fontSize="9.5" fontWeight="700" fill={stroke}>BMS</text>
+        <line x1="54" y1="37" x2="76" y2="37" stroke={em} strokeWidth="2" strokeDasharray="3 3" />
+        <rect x="76" y="12" width="58" height="50" rx="9" fill={fill} stroke={em} strokeWidth="2.1" />
+        <text x="105" y="36" textAnchor="middle" fontSize="10.5" fontWeight="800" fill={em}>NODE</text>
+        <text x="105" y="50" textAnchor="middle" fontSize="9" fill={stroke}>#2–10</text>
+        <line x1="134" y1="37" x2="156" y2="37" stroke={ac} strokeWidth="2" strokeDasharray="4 3" />
+        <rect x="156" y="18" width="48" height="38" rx="7" fill={fill} stroke={ac} strokeWidth="1.5" />
+        <text x="180" y="41" textAnchor="middle" fontSize="9.5" fontWeight="700" fill={ac}>HUB</text>
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 210 74" className="w-full h-16" aria-hidden="true">
+      <rect x="6" y="18" width="48" height="38" rx="7" fill={fill} stroke={em} strokeWidth="1.5" />
+      <text x="30" y="41" textAnchor="middle" fontSize="9" fontWeight="700" fill={em}>NODE</text>
+      <line x1="54" y1="37" x2="76" y2="37" stroke={vi} strokeWidth="2" strokeDasharray="4 3" />
+      <rect x="76" y="12" width="58" height="50" rx="9" fill={fill} stroke={vi} strokeWidth="2.1" />
+      <text x="105" y="35" textAnchor="middle" fontSize="9.5" fontWeight="800" fill={vi}>RELAY</text>
+      <text x="105" y="49" textAnchor="middle" fontSize="8" fill={stroke}>ESP-NOW</text>
+      <line x1="134" y1="37" x2="156" y2="37" stroke={vi} strokeWidth="2" strokeDasharray="4 3" />
+      <rect x="156" y="18" width="48" height="38" rx="7" fill={fill} stroke={ac} strokeWidth="1.5" />
+      <text x="180" y="41" textAnchor="middle" fontSize="9.5" fontWeight="700" fill={ac}>HUB</text>
+    </svg>
+  );
+};
+
+const ChipModelSvg: React.FC<{ model: FirmwareBoard; isDark: boolean }> = ({ model, isDark }) => {
+  const stroke = isDark ? '#94a3b8' : '#475569';
+  const pcb = isDark ? '#0f172a' : '#f1f5f9';
+  const ac = model === 's3' ? (isDark ? '#22d3ee' : '#0284c7') : (isDark ? '#34d399' : '#059669');
+  if (model === 's3') {
+    return (
+      <svg viewBox="0 0 180 68" className="w-full h-14" aria-hidden="true">
+        <rect x="18" y="10" width="144" height="48" rx="8" fill={pcb} stroke={ac} strokeWidth="1.8" />
+        {/* Pins */}
+        {[34, 48, 62, 76, 90, 104, 118, 132, 146].map((x) => (
+          <React.Fragment key={x}>
+            <line x1={x} y1="4" x2={x} y2="10" stroke={stroke} strokeWidth="2" />
+            <line x1={x} y1="58" x2={x} y2="64" stroke={stroke} strokeWidth="2" />
+          </React.Fragment>
+        ))}
+        <rect x="34" y="20" width="50" height="28" rx="4" fill={isDark ? '#1e293b' : '#ffffff'} stroke={ac} strokeWidth="1.3" />
+        <text x="59" y="37" textAnchor="middle" fontSize="9" fontWeight="800" fill={ac}>S3</text>
+        <rect x="92" y="22" width="38" height="24" rx="3" fill={isDark ? '#164e63' : '#e0f2fe'} stroke={ac} strokeWidth="1.2" />
+        <text x="111" y="37" textAnchor="middle" fontSize="7.5" fontWeight="800" fill={ac}>PSRAM</text>
+        <rect x="140" y="24" width="12" height="20" rx="2" fill={stroke} opacity="0.5" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 180 68" className="w-full h-14" aria-hidden="true">
+      <rect x="44" y="14" width="92" height="40" rx="7" fill={pcb} stroke={ac} strokeWidth="1.8" />
+      {[58, 72, 86, 100, 114].map((x) => (
+        <React.Fragment key={x}>
+          <line x1={x} y1="8" x2={x} y2="14" stroke={stroke} strokeWidth="2" />
+          <line x1={x} y1="54" x2={x} y2="60" stroke={stroke} strokeWidth="2" />
+        </React.Fragment>
+      ))}
+      <rect x="64" y="22" width="38" height="24" rx="4" fill={isDark ? '#1e293b' : '#ffffff'} stroke={ac} strokeWidth="1.3" />
+      <text x="83" y="37" textAnchor="middle" fontSize="9" fontWeight="800" fill={ac}>C3</text>
+      <path d="M112 24 H122 V44 H112" fill="none" stroke={stroke} strokeWidth="1.6" />
+    </svg>
+  );
+};
+
+const ConnectionModeSvg: React.FC<{ mode: BoardConnectionMode; isDark: boolean }> = ({ mode, isDark }) => {
+  const stroke = isDark ? '#94a3b8' : '#475569';
+  const fill = isDark ? '#0f172a' : '#f8fafc';
+  const em = isDark ? '#34d399' : '#059669';
+  const cy = isDark ? '#22d3ee' : '#0284c7';
+  const am = isDark ? '#fbbf24' : '#d97706';
+
+  if (mode === 'ble') {
+    return (
+      <svg viewBox="0 0 210 74" className="w-full h-16" aria-hidden="true">
+        <rect x="14" y="18" width="58" height="38" rx="8" fill={fill} stroke={em} strokeWidth="1.8" />
+        <text x="43" y="41" textAnchor="middle" fontSize="10" fontWeight="800" fill={em}>BMS</text>
+        <path d="M76 37 H134" stroke={em} strokeWidth="2" strokeDasharray="3 4" />
+        <text x="105" y="28" textAnchor="middle" fontSize="9" fontWeight="700" fill={em}>BLE</text>
+        <rect x="138" y="16" width="58" height="42" rx="8" fill={fill} stroke={stroke} strokeWidth="1.6" />
+        <text x="167" y="41" textAnchor="middle" fontSize="9" fontWeight="700" fill={stroke}>Phone</text>
+      </svg>
+    );
+  }
+  if (mode === 'wifi') {
+    return (
+      <svg viewBox="0 0 210 74" className="w-full h-16" aria-hidden="true">
+        <rect x="8" y="18" width="48" height="38" rx="7" fill={fill} stroke={cy} strokeWidth="1.8" />
+        <text x="32" y="41" textAnchor="middle" fontSize="9" fontWeight="800" fill={cy}>ESP32</text>
+        <line x1="56" y1="37" x2="80" y2="37" stroke={cy} strokeWidth="2" />
+        <rect x="80" y="18" width="50" height="38" rx="7" fill={fill} stroke={cy} strokeWidth="1.8" />
+        <text x="105" y="36" textAnchor="middle" fontSize="8.5" fontWeight="800" fill={cy}>Wi-Fi</text>
+        <text x="105" y="48" textAnchor="middle" fontSize="7.5" fill={stroke}>2.4G</text>
+        <line x1="130" y1="37" x2="154" y2="37" stroke={stroke} strokeWidth="2" />
+        <rect x="154" y="18" width="48" height="38" rx="7" fill={fill} stroke={stroke} strokeWidth="1.6" />
+        <text x="178" y="41" textAnchor="middle" fontSize="9" fontWeight="700" fill={stroke}>LAN</text>
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 210 74" className="w-full h-16" aria-hidden="true">
+      <rect x="6" y="18" width="46" height="38" rx="7" fill={fill} stroke={cy} strokeWidth="1.8" />
+      <text x="29" y="41" textAnchor="middle" fontSize="9" fontWeight="800" fill={cy}>HUB</text>
+      <line x1="52" y1="37" x2="72" y2="37" stroke={cy} strokeWidth="2" />
+      <rect x="72" y="18" width="46" height="38" rx="7" fill={fill} stroke={stroke} strokeWidth="1.5" />
+      <text x="95" y="41" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={stroke}>Wi-Fi</text>
+      <line x1="118" y1="37" x2="138" y2="37" stroke={am} strokeWidth="2" strokeDasharray="3 3" />
+      <rect x="138" y="14" width="66" height="46" rx="10" fill={fill} stroke={am} strokeWidth="2" />
+      <text x="171" y="36" textAnchor="middle" fontSize="9.5" fontWeight="800" fill={am}>MQTT</text>
+      <text x="171" y="49" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={stroke}>:8084</text>
+    </svg>
+  );
+};
+
 const BoardTopologySvg: React.FC<{
   role: FirmwareRole;
   board: FirmwareBoard;
@@ -191,16 +373,12 @@ const BoardTopologySvg: React.FC<{
   const amber = isDark ? '#fbbf24' : '#d97706';
 
   const roleLabel =
-    role === 'hub'
-      ? uk ? 'HUB (#1)' : 'HUB (#1)'
-      : role === 'node'
-      ? uk ? 'NODE (#2–10)' : 'NODE (#2–10)'
-      : uk ? 'REPEATER' : 'REPEATER';
+    role === 'hub' ? 'HUB (#1)' : role === 'node' ? 'NODE (#2–10)' : 'REPEATER';
   const modelLabel = board === 's3' ? 'ESP32-S3' : 'ESP32-C3';
 
   return (
     <svg
-      viewBox="0 0 560 112"
+      viewBox="0 0 560 108"
       className="w-full max-w-2xl mx-auto h-24 sm:h-28"
       role="img"
       aria-label={
@@ -209,46 +387,50 @@ const BoardTopologySvg: React.FC<{
           : `Diagram: ${roleLabel} (${modelLabel}), mode ${connectionMode}`
       }
     >
-      {/* Left: Battery / BMS */}
-      <rect x="12" y="24" width="106" height="64" rx="10" fill={cardFill} stroke={stroke} strokeWidth="1.6" />
-      <text x="65" y="51" textAnchor="middle" fontSize="12" fontWeight="700" fill={stroke}>
+      <rect x="12" y="22" width="106" height="64" rx="10" fill={cardFill} stroke={stroke} strokeWidth="1.6" />
+      <text x="65" y="49" textAnchor="middle" fontSize="12" fontWeight="700" fill={stroke}>
         {role === 'repeater' ? (uk ? 'Вузол' : 'Node') : 'JBD BMS'}
       </text>
-      <text x="65" y="70" textAnchor="middle" fontSize="10" fill={stroke} opacity="0.8">
-        {role === 'hub' ? (uk ? 'Батарея #1' : 'Battery #1') : role === 'node' ? (uk ? 'Батареї #2–10' : 'Batteries #2–10') : 'ESP-NOW'}
+      <text x="65" y="68" textAnchor="middle" fontSize="10" fill={stroke} opacity="0.8">
+        {role === 'hub'
+          ? uk ? 'Батарея #1' : 'Battery #1'
+          : role === 'node'
+          ? uk ? 'Батареї #2–10' : 'Batteries #2–10'
+          : 'ESP-NOW'}
       </text>
 
-      {/* Link 1 */}
-      <line x1="118" y1="56" x2="178" y2="56" stroke={emerald} strokeWidth="2.2" strokeDasharray="4 4" />
-      <text x="148" y="45" textAnchor="middle" fontSize="9.5" fontWeight="700" fill={emerald}>
+      <line x1="118" y1="54" x2="178" y2="54" stroke={emerald} strokeWidth="2.2" strokeDasharray="4 4" />
+      <text x="148" y="43" textAnchor="middle" fontSize="9.5" fontWeight="700" fill={emerald}>
         {role === 'repeater' ? 'Radio' : 'BLE'}
       </text>
 
-      {/* Center: Selected ESP32 Board */}
-      <rect x="178" y="16" width="136" height="80" rx="12" fill={cardFill} stroke={cyan} strokeWidth="2.2" />
-      <text x="246" y="46" textAnchor="middle" fontSize="12.5" fontWeight="800" fill={cyan}>
+      <rect x="178" y="14" width="136" height="80" rx="12" fill={cardFill} stroke={cyan} strokeWidth="2.2" />
+      <text x="246" y="44" textAnchor="middle" fontSize="12.5" fontWeight="800" fill={cyan}>
         {roleLabel}
       </text>
-      <text x="246" y="65" textAnchor="middle" fontSize="10.5" fontWeight="600" fill={stroke}>
+      <text x="246" y="63" textAnchor="middle" fontSize="10.5" fontWeight="600" fill={stroke}>
         {modelLabel}
       </text>
-      <text x="246" y="81" textAnchor="middle" fontSize="9.5" fill={stroke} opacity="0.75">
-        {role === 'hub' ? (uk ? 'PSRAM обов’язкова' : 'PSRAM required') : uk ? 'Ретрансляція' : 'Relay'}
+      <text x="246" y="79" textAnchor="middle" fontSize="9.5" fill={stroke} opacity="0.75">
+        {role === 'hub'
+          ? uk ? 'PSRAM обов’язкова' : 'PSRAM required'
+          : role === 'node'
+          ? uk ? 'BLE → ESP-NOW' : 'BLE → ESP-NOW'
+          : uk ? 'Ретранслятор' : 'Range relay'}
       </text>
 
-      {/* Link 2 */}
       <line
         x1="314"
-        y1="56"
+        y1="54"
         x2="386"
-        y2="56"
+        y2="54"
         stroke={connectionMode === 'ble' ? emerald : connectionMode === 'wifi' ? cyan : amber}
         strokeWidth="2.2"
         strokeDasharray={connectionMode === 'ble' ? '4 4' : undefined}
       />
       <text
         x="350"
-        y="44"
+        y="42"
         textAnchor="middle"
         fontSize="9.5"
         fontWeight="700"
@@ -261,10 +443,9 @@ const BoardTopologySvg: React.FC<{
           : 'MQTT :8084'}
       </text>
 
-      {/* Right: Phone / Router / Cloud */}
       <rect
         x="386"
-        y="24"
+        y="22"
         width="162"
         height="64"
         rx="10"
@@ -274,7 +455,7 @@ const BoardTopologySvg: React.FC<{
       />
       <text
         x="467"
-        y="50"
+        y="48"
         textAnchor="middle"
         fontSize="11.5"
         fontWeight="700"
@@ -286,7 +467,7 @@ const BoardTopologySvg: React.FC<{
           ? uk ? 'Домашній Wi-Fi' : 'Home Wi-Fi'
           : uk ? 'Інтернет (MQTT)' : 'Internet (MQTT)'}
       </text>
-      <text x="467" y="69" textAnchor="middle" fontSize="9.5" fill={stroke} opacity="0.8">
+      <text x="467" y="67" textAnchor="middle" fontSize="9.5" fill={stroke} opacity="0.8">
         {connectionMode === 'ble'
           ? uk ? 'Прямо біля батареї' : 'Direct near battery'
           : connectionMode === 'wifi'
@@ -297,13 +478,49 @@ const BoardTopologySvg: React.FC<{
   );
 };
 
+const UsbCableDiagramSvg: React.FC<{ isDark: boolean; uk: boolean }> = ({ isDark, uk }) => {
+  const stroke = isDark ? '#94a3b8' : '#475569';
+  const fill = isDark ? '#0f172a' : '#f8fafc';
+  const cy = isDark ? '#22d3ee' : '#0284c7';
+  const em = isDark ? '#34d399' : '#059669';
+  return (
+    <svg viewBox="0 0 460 88" className="w-full max-w-lg mx-auto h-20" aria-hidden="true">
+      <rect x="16" y="16" width="110" height="56" rx="10" fill={fill} stroke={stroke} strokeWidth="1.6" />
+      <text x="71" y="41" textAnchor="middle" fontSize="11" fontWeight="800" fill={stroke}>
+        {uk ? 'Комп’ютер' : 'Computer'}
+      </text>
+      <text x="71" y="57" textAnchor="middle" fontSize="9" fill={stroke} opacity="0.8">
+        Chrome / Edge
+      </text>
+      <path d="M126 44 H222" stroke={cy} strokeWidth="3.5" strokeLinecap="round" />
+      <rect x="222" y="34" width="26" height="20" rx="3" fill={cy} />
+      <text x="174" y="32" textAnchor="middle" fontSize="9" fontWeight="700" fill={cy}>
+        {uk ? 'USB-кабель (дані)' : 'USB data cable'}
+      </text>
+      <line x1="248" y1="44" x2="292" y2="44" stroke={em} strokeWidth="2.4" strokeDasharray="4 3" />
+      <rect x="292" y="14" width="152" height="60" rx="11" fill={fill} stroke={em} strokeWidth="2" />
+      <text x="368" y="40" textAnchor="middle" fontSize="11.5" fontWeight="800" fill={em}>
+        ESP32
+      </text>
+      <text x="368" y="57" textAnchor="middle" fontSize="9" fill={stroke}>
+        {uk ? 'За потреби утримуйте BOOT' : 'Hold BOOT if prompted'}
+      </text>
+    </svg>
+  );
+};
+
+/* ---------- Main Unified Boards Page ---------- */
+
 export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   const [, setTick] = useState(0);
   const [viewSection, setViewSection] = useState<BoardsViewSection>(
     requestedState?.section || 'wizard'
   );
 
-  // Top 5 required dropdown selections / 5 основних випадаючих списків
+  // Core selections across wizard windows
+  const [actionMode, setActionMode] = useState<BoardActionMode>(
+    requestedState?.action || 'new'
+  );
   const [board, setBoard] = useState<FirmwareBoard>(() => loadSavedBoard());
   const [role, setRole] = useState<FirmwareRole>(() => {
     const b = loadSavedBoard();
@@ -311,16 +528,14 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     return b === 'c3' && r === 'hub' ? 'node' : r;
   });
   const [fwLang, setFwLang] = useState<FirmwareLang>(() => loadSavedFwLang(langManager.lang));
-  const [actionMode, setActionMode] = useState<BoardActionMode>(
-    requestedState?.action || 'new'
-  );
   const [connectionMode, setConnectionMode] = useState<BoardConnectionMode>(
     requestedState?.connectionMode || 'wifi'
   );
   const [selectedBoardId, setSelectedBoardId] = useState<string>('');
+  const [manualBoardUnlock, setManualBoardUnlock] = useState<boolean>(false);
   const [stepIndex, setStepIndex] = useState<number>(0);
 
-  // Discovery / manifest state / Стан пошуку плат та прошивок
+  // Discovery / manifest state
   const [manifest, setManifest] = useState<FirmwareManifest | null>(() => firmwareUpdates.manifest);
   const [availability, setAvailability] = useState<'checking' | 'ready' | 'unavailable'>('checking');
   const [availableSizeBytes, setAvailableSizeBytes] = useState<number | null>(null);
@@ -331,7 +546,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   );
   const [isScanningBoards, setIsScanningBoards] = useState(false);
 
-  // Wi-Fi credentials & connection check / Домашній Wi-Fi та перевірка зв'язку
+  // Wi-Fi credentials & test
   const [wifiSsid, setWifiSsid] = useState('');
   const [wifiPass, setWifiPass] = useState('');
   const [showWifiPass, setShowWifiPass] = useState(false);
@@ -339,7 +554,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   const [wifiTestState, setWifiTestState] = useState<'idle' | 'checking' | 'ok' | 'fail'>('idle');
   const [wifiTestDetail, setWifiTestDetail] = useState('');
 
-  // MQTT settings (default port 8084) / Налаштування MQTT (порт 8084 за замовчуванням)
+  // MQTT settings (default port 8084)
   const [mqttHost, setMqttHost] = useState(() => mqttCloudService.config.host || DEFAULT_MQTT_HOST);
   const [mqttWsPort, setMqttWsPort] = useState(() =>
     mqttCloudService.config.wsPort
@@ -362,11 +577,11 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   const [mqttTestDetail, setMqttTestDetail] = useState('');
   const [mqttSavedNotice, setMqttSavedNotice] = useState(false);
 
-  // BLE direct battery connection state / Пряме підключення по Bluetooth
+  // Direct BLE connect
   const [bleConnecting, setBleConnecting] = useState(false);
   const [bleError, setBleError] = useState<string | null>(null);
 
-  // USB flash & provisioning state / Прошивка через USB та запис налаштувань
+  // USB flash & provisioning
   const [flashState, setFlashState] = useState<FlashState>(espWebFlasher.state);
   const [flashLogs, setFlashLogs] = useState<string[]>([...espWebFlasher.logs]);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -383,14 +598,13 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   const [eraseAll, setEraseAll] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Provisioning state after USB flash / Передача Wi-Fi та MQTT на плату
   const [provStage, setProvStage] = useState<string>('idle');
   const [provTransport, setProvTransport] = useState<'none' | 'usb' | 'ble'>('none');
   const [provResult, setProvResult] = useState<ProvisionResult | null>(null);
   const [provError, setProvError] = useState<string | null>(null);
   const [provPong, setProvPong] = useState<SerialPongInfo | null>(null);
 
-  // Confirmation modal/dialog state before overwriting board / Підтвердження перезапису плати
+  // Overwrite confirmation dialog
   const [confirmOverwrite, setConfirmOverwrite] = useState<{
     open: boolean;
     kind: 'usb_flash' | 'hub_mqtt_ota';
@@ -403,7 +617,15 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     [effectiveRole, board, fwLang]
   );
 
-  // Subscribe to services / Підписка на сервіси
+  // Auto-enforce valid connection mode when role changes
+  useEffect(() => {
+    if (effectiveRole === 'repeater' && connectionMode !== 'wifi') {
+      setConnectionMode('wifi');
+    } else if (effectiveRole === 'node' && connectionMode === 'wifi_mqtt') {
+      setConnectionMode('wifi');
+    }
+  }, [effectiveRole, connectionMode]);
+
   useEffect(() => {
     const u1 = langManager.subscribe(() => setTick((t) => t + 1));
     const u2 = themeManager.subscribe(() => setTick((t) => t + 1));
@@ -429,7 +651,6 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     };
   }, []);
 
-  // Refresh manifest once on mount / Перевірити список прошивок при відкритті
   useEffect(() => {
     let cancelled = false;
     firmwareUpdates.checkForUpdates().then((mf) => {
@@ -444,17 +665,24 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     };
   }, []);
 
-  // Apply external navigation requests / Застосувати зовнішні переходи на вкладку
   useEffect(() => {
     if (!requestedState) return;
     if (requestedState.section) setViewSection(requestedState.section);
     if (requestedState.action) setActionMode(requestedState.action);
     if (requestedState.connectionMode) setConnectionMode(requestedState.connectionMode);
-    if (requestedState.focusDeviceId) setSelectedBoardId(requestedState.focusDeviceId);
-    setStepIndex(0);
+    if (requestedState.focusDeviceId) {
+      setSelectedBoardId(requestedState.focusDeviceId);
+      setManualBoardUnlock(false);
+    }
+    if (requestedState.action === 'update' && requestedState.focusDeviceId) {
+      setStepIndex(3);
+    } else if (requestedState.connectionMode === 'wifi_mqtt' && !requestedState.action) {
+      setStepIndex(2);
+    } else {
+      setStepIndex(0);
+    }
   }, [requestedState]);
 
-  // Persist selections / Зберігати вибрані параметри
   useEffect(() => {
     safeSetItem(LS_KEYS.FLASHER_ROLE, effectiveRole);
     safeSetItem(LS_KEYS.FLASHER_BOARD, board);
@@ -465,7 +693,6 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     safeSetItem(LS_KEYS.FLASHER_BOARD_ADDRESS, boardIp);
   }, [boardIp]);
 
-  // Check GitHub binary availability whenever target changes / Перевірка файлу прошивки
   useEffect(() => {
     let cancelled = false;
     setAvailability('checking');
@@ -495,7 +722,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   const isDark = themeManager.theme === 'dark';
   const tFlash = translations[lang].flasherPage;
 
-  // Build unified discovered boards list for "Update existing board" / Список знайдених плат
+  // Discovered boards list
   const discoveredBoards = useMemo<DiscoveredBoardOption[]>(() => {
     const map = new Map<string, DiscoveredBoardOption>();
 
@@ -603,13 +830,13 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     [discoveredBoards, selectedBoardId]
   );
 
-  // Sync role/board/fwLang/IP when user picks a discovered board in Update mode / Синхронізація вибраної плати
   const applyDiscoveredBoard = useCallback((dev: DiscoveredBoardOption) => {
     setSelectedBoardId(dev.id);
     setRole(dev.role);
     setBoard(dev.role === 'hub' ? 's3' : dev.board);
     setFwLang(dev.fwLang);
     if (dev.ip) setBoardIp(dev.ip);
+    setManualBoardUnlock(false);
   }, []);
 
   useEffect(() => {
@@ -618,33 +845,96 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     }
   }, [actionMode, selectedBoardId, discoveredBoards, applyDiscoveredBoard]);
 
-  // Dynamic step sequence depending on actionMode & connectionMode / Динамічні кроки майстра
-  const steps = useMemo<Array<{ id: WizardStepId; title: string }>>(() => {
-    if (connectionMode === 'ble') {
+  // Derived locking flags based on previous window choices
+  const boardAutoLocked = actionMode === 'update' && Boolean(selectedDiscoveredBoard) && !manualBoardUnlock;
+  const c3Locked = effectiveRole === 'hub';
+  const hubLocked = board === 'c3';
+  const mqttLocked = effectiveRole !== 'hub';
+  const bleModeLocked = effectiveRole === 'repeater';
+
+  // Separate wizard window sequence
+  const steps = useMemo<Array<{ id: WizardStepId; shortLabel: string; title: string }>>(() => {
+    const base: Array<{ id: WizardStepId; shortLabel: string; title: string }> = [
+      {
+        id: 'action',
+        shortLabel: uk ? 'Дія' : 'Action',
+        title: uk ? 'Що ви хочете зробити?' : 'What would you like to do?',
+      },
+      {
+        id: 'board',
+        shortLabel: uk ? 'Плата' : 'Board',
+        title: uk ? 'Оберіть роль, модель і мову плати' : 'Choose board role, model, and language',
+      },
+      {
+        id: 'connection',
+        shortLabel: uk ? 'Зв’язок' : 'Link',
+        title: uk ? 'Як плата буде підключатися?' : 'How will the board connect?',
+      },
+    ];
+
+    if (effectiveRole === 'repeater') {
       if (actionMode === 'new') {
         return [
+          ...base,
           {
-            id: 'ble_diagram',
-            title: uk ? '1. Схема підключення Bluetooth' : '1. Bluetooth connection diagram',
+            id: 'repeater_info',
+            shortLabel: uk ? 'Точка AP' : 'Setup AP',
+            title: uk ? 'Як налаштувати репітер після прошивки' : 'How to configure the repeater',
           },
           {
             id: 'flash_action',
-            title: uk ? '2. Прошивка плати (за потреби)' : '2. Flash board (if needed)',
-          },
-          {
-            id: 'ble_connect',
-            title: uk ? '3. Підключення до батареї' : '3. Connect to battery',
+            shortLabel: uk ? 'Прошивка' : 'Flash',
+            title: uk ? 'Прошивка репітера по USB' : 'Flash repeater via USB',
           },
         ];
       }
       return [
+        ...base,
+        {
+          id: 'wifi_test',
+          shortLabel: uk ? 'Перевірка' : 'Check',
+          title: uk ? 'Перевірка зв’язку з репітером' : 'Check repeater connection',
+        },
+        {
+          id: 'update_action',
+          shortLabel: uk ? 'Оновлення' : 'Update',
+          title: uk ? 'Підтвердження та оновлення репітера' : 'Confirm and update repeater',
+        },
+      ];
+    }
+
+    if (connectionMode === 'ble') {
+      if (actionMode === 'new') {
+        return [
+          ...base,
+          {
+            id: 'ble_diagram',
+            shortLabel: 'Bluetooth',
+            title: uk ? 'Пряма схема Bluetooth' : 'Direct Bluetooth diagram',
+          },
+          {
+            id: 'flash_action',
+            shortLabel: uk ? 'USB' : 'USB',
+            title: uk ? 'Прошивка плати (за потреби)' : 'Flash board via USB (if needed)',
+          },
+          {
+            id: 'ble_connect',
+            shortLabel: uk ? 'Старт' : 'Connect',
+            title: uk ? 'Підключення до батареї' : 'Connect to battery',
+          },
+        ];
+      }
+      return [
+        ...base,
         {
           id: 'ble_diagram',
-          title: uk ? '1. Перевірка вибраної плати' : '1. Selected board check',
+          shortLabel: 'Bluetooth',
+          title: uk ? 'Перевірка плати для Bluetooth' : 'Check board for Bluetooth',
         },
         {
           id: 'flash_action',
-          title: uk ? '2. Оновлення плати через USB' : '2. Update board via USB',
+          shortLabel: uk ? 'USB' : 'USB',
+          title: uk ? 'Оновлення плати через USB' : 'Update board via USB',
         },
       ];
     }
@@ -652,93 +942,104 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     if (connectionMode === 'wifi') {
       if (actionMode === 'new') {
         return [
+          ...base,
           {
             id: 'wifi_creds',
-            title: uk ? '1. Домашній Wi-Fi' : '1. Home Wi-Fi',
+            shortLabel: 'Wi-Fi',
+            title: uk ? 'Домашня мережа Wi-Fi' : 'Home Wi-Fi network',
           },
           {
             id: 'flash_action',
-            title: uk ? '2. Прошивка та запис Wi-Fi' : '2. Flash & write Wi-Fi',
+            shortLabel: uk ? 'Прошивка' : 'Flash',
+            title: uk ? 'Прошивка та запис Wi-Fi' : 'Flash and send Wi-Fi settings',
           },
           {
             id: 'wifi_test',
-            title: uk ? '3. Перевірка зв’язку з платою' : '3. Check board connection',
+            shortLabel: uk ? 'Перевірка' : 'Verify',
+            title: uk ? 'Перевірка зв’язку з платою' : 'Verify board connection',
           },
         ];
       }
       return [
+        ...base,
         {
           id: 'wifi_test',
-          title: uk ? '1. Перевірка зв’язку по Wi-Fi' : '1. Check board over Wi-Fi',
+          shortLabel: 'Wi-Fi',
+          title: uk ? 'Перевірка зв’язку по Wi-Fi' : 'Check board over Wi-Fi',
         },
         {
           id: 'update_action',
-          title: uk ? '2. Підтвердження та оновлення' : '2. Confirm & update',
+          shortLabel: uk ? 'Оновлення' : 'Update',
+          title: uk ? 'Підтвердження та оновлення' : 'Confirm and update',
         },
       ];
     }
 
-    // connectionMode === 'wifi_mqtt'
+    // wifi_mqtt (hub only)
     if (actionMode === 'new') {
       return [
+        ...base,
         {
           id: 'wifi_creds',
-          title: uk ? '1. Домашній Wi-Fi' : '1. Home Wi-Fi',
+          shortLabel: 'Wi-Fi',
+          title: uk ? 'Домашня мережа Wi-Fi' : 'Home Wi-Fi network',
         },
         {
           id: 'mqtt_creds',
-          title: uk ? '2. Налаштування MQTT (порт 8084)' : '2. MQTT setup (port 8084)',
+          shortLabel: 'MQTT',
+          title: uk ? 'Інтернет через MQTT (порт 8084)' : 'Internet via MQTT (port 8084)',
         },
         {
           id: 'flash_action',
-          title: uk ? '3. Прошивка та запис налаштувань' : '3. Flash & send settings',
+          shortLabel: uk ? 'Прошивка' : 'Flash',
+          title: uk ? 'Прошивка та передача налаштувань' : 'Flash and send settings',
         },
         {
           id: 'wifi_test',
-          title: uk ? '4. Перевірка Wi-Fi та MQTT' : '4. Verify Wi-Fi & MQTT',
+          shortLabel: uk ? 'Перевірка' : 'Verify',
+          title: uk ? 'Перевірка Wi-Fi та MQTT' : 'Verify Wi-Fi and MQTT',
         },
       ];
     }
 
     return [
+      ...base,
       {
         id: 'wifi_test',
-        title: uk ? '1. Перевірка зв’язку по Wi-Fi' : '1. Check board over Wi-Fi',
+        shortLabel: 'Wi-Fi',
+        title: uk ? 'Перевірка зв’язку по Wi-Fi' : 'Check board over Wi-Fi',
       },
       {
         id: 'mqtt_creds',
-        title: uk ? '2. Налаштування MQTT (порт 8084)' : '2. MQTT setup (port 8084)',
+        shortLabel: 'MQTT',
+        title: uk ? 'Налаштування MQTT (порт 8084)' : 'MQTT settings (port 8084)',
       },
       {
         id: 'update_action',
-        title: uk ? '3. Підтвердження та оновлення' : '3. Confirm & update',
+        shortLabel: uk ? 'Оновлення' : 'Update',
+        title: uk ? 'Підтвердження та оновлення' : 'Confirm and update',
       },
     ];
-  }, [connectionMode, actionMode, uk]);
+  }, [actionMode, connectionMode, effectiveRole, uk]);
 
   const clampedStepIndex = Math.min(stepIndex, Math.max(0, steps.length - 1));
   const currentStep = steps[clampedStepIndex];
 
   useEffect(() => {
-    if (stepIndex >= steps.length) {
-      setStepIndex(0);
-    }
+    if (stepIndex >= steps.length) setStepIndex(Math.max(0, steps.length - 1));
   }, [steps.length, stepIndex]);
 
-  // Handlers for dropdown changes / Обробники зміни випадаючих списків
   const handleRoleChange = (nextRole: FirmwareRole) => {
+    if (boardAutoLocked) return;
+    if (nextRole === 'hub' && board === 'c3') return;
     setRole(nextRole);
-    if (nextRole === 'hub' && board === 'c3') {
-      setBoard('s3');
-    }
     setFlashUiError(null);
   };
 
   const handleModelChange = (nextBoard: FirmwareBoard) => {
+    if (boardAutoLocked) return;
+    if (nextBoard === 'c3' && effectiveRole === 'hub') return;
     setBoard(nextBoard);
-    if (nextBoard === 'c3' && role === 'hub') {
-      setRole('node');
-    }
     setFlashUiError(null);
   };
 
@@ -756,7 +1057,6 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     }
   };
 
-  // Wi-Fi reachability test / Перевірка зв'язку з платою в мережі Wi-Fi
   const handleTestWifiBoard = async () => {
     const cleanIp = boardIp.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
     if (!cleanIp) {
@@ -788,7 +1088,6 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     }
   };
 
-  // MQTT validation & test (default port 8084) / Перевірка і збереження MQTT
   const handleSaveAndTestMqtt = async (runTest: boolean) => {
     const missing = getMissingMqttFieldsMessage(
       { host: mqttHost, prefix: mqttPrefix, username: mqttUser },
@@ -859,7 +1158,6 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     }
   };
 
-  // USB flashing execution (only called AFTER confirmation dialog) / Запуск прошивки після підтвердження
   const isFlashing =
     isDownloading ||
     [
@@ -955,7 +1253,6 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     }
   };
 
-  // Provision Wi-Fi / MQTT to freshly flashed board / Запис Wi-Fi та MQTT у плату
   const buildProvisionPayload = (): ProvisionPayload => ({
     cmd: 'provision',
     wifi_ssid: wifiSsid.trim(),
@@ -1051,7 +1348,6 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     }
   };
 
-  // Hub MQTT OTA after confirmation / Запуск OTA хаба по MQTT після підтвердження
   const executeHubMqttOta = () => {
     setConfirmOverwrite({ open: false, kind: 'hub_mqtt_ota' });
     const expectedVer = availableVersion || manifest?.images?.[target.key]?.version;
@@ -1100,37 +1396,73 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     return <Loader2 className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />;
   };
 
-  const selectClass = `w-full min-h-[44px] px-3 py-2 rounded-xl border text-sm font-medium outline-none cursor-pointer transition-colors focus-visible:ring-2 focus-visible:ring-cyan-500 ${
-    isDark
-      ? 'bg-slate-950 border-slate-700 text-slate-100'
-      : 'bg-white border-slate-300 text-slate-900'
-  }`;
-
   const inputClass = `w-full min-h-[44px] px-3 py-2 rounded-xl border text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-cyan-500 ${
     isDark
       ? 'bg-slate-950 border-slate-700 text-slate-100 placeholder-slate-500'
       : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400'
   }`;
 
+  const selectClass = `${inputClass} font-medium cursor-pointer`;
+
   const boardUrl = normalizeBoardUrl(boardIp);
   const fwUpdateCount = firmwareUpdates.getUpdateCount();
 
+  // Compute plain summary of locked / unused parameters based on selections
+  const lockedReasons = useMemo<string[]>(() => {
+    const list: string[] = [];
+    if (boardAutoLocked) {
+      list.push(
+        uk ? 'Параметри плати зафіксовані зі знайденого пристрою' : 'Board params locked from selected device'
+      );
+    }
+    if (effectiveRole === 'hub') {
+      list.push(uk ? 'Модель C3 заблокована (hub потребує S3 з PSRAM)' : 'Model C3 locked (hub needs S3 PSRAM)');
+    } else if (board === 'c3') {
+      list.push(uk ? 'Роль hub заблокована на C3' : 'Role hub locked on C3');
+    }
+    if (effectiveRole === 'repeater') {
+      list.push(uk ? 'Bluetooth і MQTT не використовуються репітером' : 'Bluetooth and MQTT unused by repeater');
+    } else if (effectiveRole === 'node') {
+      list.push(uk ? 'MQTT заблокований для вузла' : 'MQTT locked for node');
+    }
+    if (effectiveRole === 'hub' && connectionMode === 'ble') {
+      list.push(uk ? 'Wi-Fi та MQTT не використовуються (режим Bluetooth)' : 'Wi-Fi and MQTT unused (Bluetooth mode)');
+    } else if (effectiveRole === 'hub' && connectionMode === 'wifi') {
+      list.push(uk ? 'MQTT не використовується (локальний Wi-Fi)' : 'MQTT unused (local Wi-Fi)');
+    }
+    return list;
+  }, [boardAutoLocked, effectiveRole, board, connectionMode, uk]);
+
+  const cardInteractive = (selected: boolean, locked: boolean) =>
+    `relative rounded-2xl border p-4 sm:p-5 text-left transition-all flex flex-col gap-2.5 ${
+      locked
+        ? isDark
+          ? 'bg-slate-900/40 border-slate-800 text-slate-500 cursor-not-allowed opacity-65'
+          : 'bg-slate-100/80 border-slate-200 text-slate-400 cursor-not-allowed opacity-70'
+        : selected
+        ? isDark
+          ? 'bg-cyan-500/12 border-cyan-500 text-slate-100 cursor-pointer ring-1 ring-cyan-500/40'
+          : 'bg-cyan-50 border-cyan-600 text-slate-900 cursor-pointer ring-1 ring-cyan-500/30'
+        : isDark
+        ? 'bg-slate-950/60 border-slate-800 text-slate-200 hover:border-cyan-500/60 cursor-pointer'
+        : 'bg-white border-slate-200 text-slate-800 hover:border-cyan-500/60 cursor-pointer'
+    }`;
+
   return (
     <div className="max-w-4xl mx-auto pb-12 space-y-5">
-      {/* Header + internal view toggle (Wizard vs Discovered Boards Registry) */}
-      <section className="jbd-card rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1">
+      {/* Top Bar: Title + Wizard/Registry Switch */}
+      <section className="jbd-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-0.5">
           <h1 className="text-lg sm:text-xl font-extrabold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             {uk ? 'Плати' : 'Boards'}
           </h1>
-          <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          <p className="text-xs sm:text-sm" style={{ color: 'var(--text-muted)' }}>
             {uk
-              ? 'Єдине налаштування, прошивка та оновлення плат ESP32 за простими кроками.'
-              : 'One place to configure, flash, and update ESP32 boards step by step.'}
+              ? 'Покрокове налаштування в окремих вікнах із блокуванням зайвих параметрів.'
+              : 'Step-by-step setup in separate screens with automatic locking of unused options.'}
           </p>
         </div>
 
-        {/* Functional segmented view toggle (Wizard vs Network boards registry) */}
         <div
           className={`inline-flex p-1 rounded-xl border shrink-0 self-start sm:self-center ${
             isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'
@@ -1147,7 +1479,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                 : 'text-slate-700 hover:text-slate-900'
             }`}
           >
-            {uk ? 'Майстер налаштування' : 'Setup wizard'}
+            {uk ? 'Майстер' : 'Wizard'}
           </button>
           <button
             type="button"
@@ -1163,12 +1495,12 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
             <Network className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>
               {uk
-                ? `Знайдені плати (${discoveredBoards.length})`
-                : `Discovered boards (${discoveredBoards.length})`}
+                ? `Знайдені (${discoveredBoards.length})`
+                : `Discovered (${discoveredBoards.length})`}
             </span>
             {fwUpdateCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] font-bold leading-none">
-                {fwUpdateCount}
+              <span className="text-[10px] font-extrabold text-amber-400">
+                · {fwUpdateCount}
               </span>
             )}
           </button>
@@ -1189,13 +1521,15 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                 setViewSection('wizard');
                 setActionMode('update');
                 setConnectionMode('wifi_mqtt');
-                setStepIndex(1);
+                const idx = steps.findIndex((s) => s.id === 'mqtt_creds');
+                setStepIndex(idx >= 0 ? idx : 0);
               }}
               onTriggerHubOta={() => {
                 setViewSection('wizard');
                 setActionMode('update');
                 setConnectionMode('wifi_mqtt');
-                setStepIndex(2);
+                const idx = steps.findIndex((s) => s.id === 'update_action');
+                setStepIndex(idx >= 0 ? idx : 0);
               }}
             />
           </div>
@@ -1204,740 +1538,1007 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
           </div>
         </div>
       ) : (
-        <div className="space-y-5">
-          {/* Top Dropdown Controls / Верхні випадаючі списки */}
-          <section className="jbd-card rounded-2xl p-5 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {/* 1. Role dropdown */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="boards-role-select"
-                  className="block text-xs font-bold"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {uk ? '1. Вибір плати (роль)' : '1. Board role'}
-                </label>
-                <select
-                  id="boards-role-select"
-                  value={effectiveRole}
-                  disabled={isFlashing}
-                  onChange={(e) => handleRoleChange(e.target.value as FirmwareRole)}
-                  className={selectClass}
-                >
-                  <option value="hub">
-                    {uk ? 'hub — Хаб (головна, батарея №1)' : 'hub — Hub (main, battery #1)'}
-                  </option>
-                  <option value="node">
-                    {uk ? 'node — Нод (батареї №2–10)' : 'node — Node (batteries #2–10)'}
-                  </option>
-                  <option value="repeater">
-                    {uk ? 'repeater — Репітер (ретранслятор)' : 'repeater — Repeater (range relay)'}
-                  </option>
-                </select>
-              </div>
-
-              {/* 2. Model dropdown (s3 / c3) */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="boards-model-select"
-                  className="block text-xs font-bold"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {uk ? '2. Модель плати' : '2. Board model'}
-                </label>
-                <select
-                  id="boards-model-select"
-                  value={board}
-                  disabled={isFlashing}
-                  onChange={(e) => handleModelChange(e.target.value as FirmwareBoard)}
-                  className={selectClass}
-                >
-                  <option value="s3">
-                    {uk ? 's3 — ESP32-S3 (з PSRAM)' : 's3 — ESP32-S3 (with PSRAM)'}
-                  </option>
-                  <option value="c3">
-                    {uk ? 'c3 — ESP32-C3 (лише node / repeater)' : 'c3 — ESP32-C3 (node / repeater only)'}
-                  </option>
-                </select>
-              </div>
-
-              {/* 3. Firmware language dropdown */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="boards-lang-select"
-                  className="block text-xs font-bold"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {uk ? '3. Мова прошивки' : '3. Firmware language'}
-                </label>
-                <select
-                  id="boards-lang-select"
-                  value={fwLang}
-                  disabled={isFlashing}
-                  onChange={(e) => setFwLang(e.target.value as FirmwareLang)}
-                  className={selectClass}
-                >
-                  <option value="uk">uk — Українська</option>
-                  <option value="en">en — English</option>
-                </select>
-              </div>
-
-              {/* 4. Action dropdown (new vs update) */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="boards-action-select"
-                  className="block text-xs font-bold"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {uk ? '4. Спосіб (дія)' : '4. Action'}
-                </label>
-                <select
-                  id="boards-action-select"
-                  value={actionMode}
-                  disabled={isFlashing}
-                  onChange={(e) => {
-                    setActionMode(e.target.value as BoardActionMode);
-                    setStepIndex(0);
-                  }}
-                  className={selectClass}
-                >
-                  <option value="new">
-                    {uk ? 'Нова прошивка (USB)' : 'New firmware (USB)'}
-                  </option>
-                  <option value="update">
-                    {uk
-                      ? `Оновлення існуючої плати (${discoveredBoards.length})`
-                      : `Update existing board (${discoveredBoards.length})`}
-                  </option>
-                </select>
-              </div>
-
-              {/* 5. Connection mode dropdown */}
-              <div className="space-y-1.5 sm:col-span-2">
-                <label
-                  htmlFor="boards-conn-select"
-                  className="block text-xs font-bold"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {uk ? '5. Спосіб зв’язку (визначає кроки нижче)' : '5. Connection mode (sets steps below)'}
-                </label>
-                <select
-                  id="boards-conn-select"
-                  value={connectionMode}
-                  onChange={(e) => {
-                    setConnectionMode(e.target.value as BoardConnectionMode);
-                    setStepIndex(0);
-                  }}
-                  className={selectClass}
-                >
-                  <option value="ble">
-                    {uk
-                      ? 'Лише Bluetooth до батареї (без Wi-Fi та MQTT)'
-                      : 'Bluetooth only to battery (no Wi-Fi or MQTT)'}
-                  </option>
-                  <option value="wifi">
-                    {uk
-                      ? 'Wi-Fi — домашня мережа (без MQTT)'
-                      : 'Wi-Fi — home network (no MQTT)'}
-                  </option>
-                  <option value="wifi_mqtt">
-                    {uk
-                      ? 'Wi-Fi + MQTT — доступ через інтернет (порт 8084)'
-                      : 'Wi-Fi + MQTT — internet access (port 8084)'}
-                  </option>
-                </select>
-              </div>
-            </div>
-
-            {/* Discovered boards picker when Action = Update */}
-            {actionMode === 'update' && (
-              <div className="pt-3 border-t flex flex-col sm:flex-row sm:items-end gap-3" style={{ borderColor: 'var(--border-card)' }}>
-                <div className="flex-1 space-y-1.5">
-                  <label
-                    htmlFor="boards-discovered-select"
-                    className="block text-xs font-bold"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    {uk ? 'Знайдені плати для оновлення' : 'Discovered boards to update'}
-                  </label>
-                  {discoveredBoards.length > 0 ? (
-                    <select
-                      id="boards-discovered-select"
-                      value={selectedDiscoveredBoard?.id || ''}
-                      onChange={(e) => {
-                        const found = discoveredBoards.find((d) => d.id === e.target.value);
-                        if (found) applyDiscoveredBoard(found);
-                      }}
-                      className={`${selectClass} tabular-nums`}
-                    >
-                      {discoveredBoards.map((dev) => (
-                        <option key={dev.id} value={dev.id}>
-                          {dev.online ? (uk ? '[Онлайн] ' : '[Online] ') : (uk ? '[Офлайн] ' : '[Offline] ')}
-                          {dev.label}
-                          {dev.ip ? ` · ${dev.ip}` : ''}
-                          {dev.currentVersion !== 'unknown' ? ` · v${dev.currentVersion}` : ''}
-                          {dev.hasUpdate && dev.latestVersion !== '—' ? ` → v${dev.latestVersion}` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <div
-                      className="min-h-[44px] px-3 py-2.5 rounded-xl border text-xs flex items-center"
-                      style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
-                    >
-                      {uk
-                        ? 'Знайдених плат ще немає. Натисніть «Пошук плат» або підключіть хаб по Wi-Fi / MQTT.'
-                        : 'No discovered boards yet. Click "Scan boards" or connect your Hub via Wi-Fi / MQTT.'}
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  disabled={isScanningBoards}
-                  onClick={handleRefreshBoards}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 hover:bg-slate-500/10"
-                  style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
-                >
-                  <RefreshCw className={`w-4 h-4 ${isScanningBoards ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  <span>{isScanningBoards ? (uk ? 'Пошук…' : 'Scanning…') : (uk ? 'Оновити список' : 'Scan boards')}</span>
-                </button>
-              </div>
-            )}
-
-            {/* Plain-language S3/PSRAM hint + target metadata */}
-            <div
-              className="pt-3 border-t flex flex-wrap items-center justify-between gap-2 text-xs"
-              style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
-            >
-              <span>
-                {uk
-                  ? 'Підказка: роль hub працює лише на ESP32-S3 з PSRAM (ESP32-C3 підтримує тільки node і repeater).'
-                  : 'Hint: the hub role only runs on ESP32-S3 with PSRAM (ESP32-C3 supports node and repeater only).'}
-              </span>
-              <span className="font-mono tabular-nums">
-                {target.mergedFile}
-                {availableVersion ? ` · v${availableVersion}` : ''}
-              </span>
-            </div>
-
-            {effectiveRole !== 'hub' && connectionMode === 'wifi_mqtt' && (
-              <div
-                className={`rounded-xl border px-3.5 py-2.5 text-xs ${
-                  isDark
-                    ? 'bg-amber-950/30 border-amber-700/50 text-amber-200'
-                    : 'bg-amber-50 border-amber-200 text-amber-900'
-                }`}
-              >
-                {uk
-                  ? 'Зверніть увагу: в інтернет по MQTT виходить лише Хаб (hub). Нод (node) або репітер (repeater) передають дані на Хаб, а локальний Wi-Fi на ноді може працювати для перегляду поруч.'
-                  : 'Note: only the Hub connects to cloud MQTT. Nodes and repeaters talk to the Hub over ESP-NOW, while local Wi-Fi on a node works for nearby monitoring.'}
-              </div>
-            )}
-          </section>
-
-          {/* Dynamic Wizard Card: shows ONLY current step / Поточний крок майстра */}
-          <section className="jbd-card rounded-2xl p-5 sm:p-6 space-y-5">
-            {/* Step Progress Strip (clickable step tabs) */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b" style={{ borderColor: 'var(--border-card)' }}>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {steps.map((st, idx) => {
-                  const active = idx === clampedStepIndex;
-                  const passed = idx < clampedStepIndex;
-                  return (
+        <div className="space-y-4">
+          {/* Compact Graphic Stepper + Current Selection Summary */}
+          <div className="jbd-card rounded-2xl p-4 space-y-3">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {steps.map((st, idx) => {
+                const active = idx === clampedStepIndex;
+                const done = idx < clampedStepIndex;
+                return (
+                  <React.Fragment key={st.id}>
                     <button
-                      key={st.id}
                       type="button"
                       onClick={() => setStepIndex(idx)}
-                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                      className={`min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                         active
                           ? 'bg-cyan-600 text-white'
-                          : passed
+                          : done
                           ? isDark
                             ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                             : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                           : isDark
-                          ? 'bg-slate-800/70 text-slate-300 hover:bg-slate-800'
-                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+                          : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
                       }`}
                     >
-                      {st.title}
+                      <span
+                        className={`w-5 h-5 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center shrink-0 tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : done
+                            ? 'bg-emerald-500/20 text-emerald-500'
+                            : isDark
+                            ? 'bg-slate-800 text-slate-400'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {done ? <Check className="w-3 h-3" aria-hidden="true" /> : idx + 1}
+                      </span>
+                      <span>{st.shortLabel}</span>
                     </button>
-                  );
-                })}
+                    {idx < steps.length - 1 && (
+                      <ChevronRight
+                        className="w-3.5 h-3.5 shrink-0 opacity-40"
+                        style={{ color: 'var(--text-muted)' }}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </div>
+
+            {/* Quiet unboxed metadata line showing chosen configuration */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t text-xs tabular-nums"
+              style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
+            >
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {actionMode === 'new'
+                    ? uk ? 'Нова прошивка' : 'New flash'
+                    : uk ? 'Оновлення плати' : 'Update board'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">{effectiveRole}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono uppercase">{board}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">{fwLang}</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {connectionMode === 'ble'
+                    ? 'Bluetooth'
+                    : connectionMode === 'wifi'
+                    ? 'Wi-Fi'
+                    : 'Wi-Fi + MQTT :8084'}
+                </span>
               </div>
-              <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <span className="font-semibold shrink-0">
                 {uk
-                  ? `Крок ${clampedStepIndex + 1} з ${steps.length}`
+                  ? `Вікно ${clampedStepIndex + 1} з ${steps.length}`
                   : `Step ${clampedStepIndex + 1} of ${steps.length}`}
               </span>
             </div>
+          </div>
 
-            {/* STEP CONTENT: BLE Diagram */}
-            {currentStep?.id === 'ble_diagram' && (
-              <div className="space-y-4">
-                <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {currentStep.title}
-                </h2>
-                <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          {/* Standalone Current Step Window */}
+          <section
+            key={currentStep?.id}
+            className="jbd-card rounded-2xl p-5 sm:p-7 space-y-6 min-h-[360px] flex flex-col justify-between"
+          >
+            <div className="space-y-5">
+              {/* Window Title */}
+              <div className="space-y-1">
+                <div className="text-xs font-bold" style={{ color: 'var(--accent-cyan)' }}>
                   {uk
-                    ? 'У цьому режимі Wi-Fi та інтернет не потрібні: ви підключаєтесь напряму по Bluetooth до батареї або переглядаєте її з плати поруч. Наступний крок дозволить за потреби прошити плату по USB або відразу під’єднатися до батареї.'
-                    : 'No Wi-Fi or internet is needed in this mode: you connect directly over Bluetooth to the battery or monitor it from a nearby board. Next, you can flash a board via USB if needed or connect straight to the battery.'}
-                </p>
-                <BoardTopologySvg
-                  role={effectiveRole}
-                  board={board}
-                  connectionMode={connectionMode}
-                  isDark={isDark}
-                  uk={uk}
-                />
+                    ? `Крок ${clampedStepIndex + 1} · ${currentStep?.shortLabel}`
+                    : `Step ${clampedStepIndex + 1} · ${currentStep?.shortLabel}`}
+                </div>
+                <h2
+                  className="text-lg sm:text-xl font-extrabold tracking-tight"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {currentStep?.title}
+                </h2>
               </div>
-            )}
 
-            {/* STEP CONTENT: Home Wi-Fi credentials */}
-            {currentStep?.id === 'wifi_creds' && (
-              <div className="space-y-4">
-                <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {currentStep.title}
-                </h2>
-                <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  {uk
-                    ? 'Плата має бути в тій самій домашній мережі (2,4 ГГц), що й телефон або комп’ютер. Ці дані знадобляться після прошивки, щоб плата сама під’єдналася до роутера.'
-                    : 'The board must be on the same 2.4 GHz home network as your phone or computer. These credentials are sent to the board right after flashing so it joins your router.'}
-                </p>
+              {/* WINDOW 1: Action (New USB Flash vs Update Existing Board) */}
+              {currentStep?.id === 'action' && (
+                <div className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionMode('new');
+                        setManualBoardUnlock(false);
+                      }}
+                      className={cardInteractive(actionMode === 'new', false)}
+                    >
+                      <ActionModeSvg mode="new" isDark={isDark} />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-base font-extrabold">
+                          {uk ? 'Нова прошивка (USB)' : 'New firmware (USB)'}
+                        </span>
+                        {actionMode === 'new' && (
+                          <CheckCircle2 className="w-5 h-5 text-cyan-500 shrink-0" aria-hidden="true" />
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        {uk
+                          ? 'Для нової або чистої плати ESP32. Підключіть її кабелем USB до комп’ютера.'
+                          : 'For a fresh or blank ESP32 board. Connect it to your computer via USB cable.'}
+                      </p>
+                    </button>
 
-                <BoardTopologySvg
-                  role={effectiveRole}
-                  board={board}
-                  connectionMode={connectionMode}
-                  isDark={isDark}
-                  uk={uk}
-                />
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                  <div className="space-y-1.5">
-                    <label htmlFor="boards-wifi-ssid" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                      {uk ? 'Назва мережі Wi-Fi (SSID)' : 'Wi-Fi network name (SSID)'}
-                    </label>
-                    <input
-                      id="boards-wifi-ssid"
-                      type="text"
-                      value={wifiSsid}
-                      onChange={(e) => setWifiSsid(e.target.value)}
-                      placeholder={uk ? 'Наприклад, Home_2.4G' : 'For example, Home_2.4G'}
-                      className={inputClass}
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setActionMode('update')}
+                      className={cardInteractive(actionMode === 'update', false)}
+                    >
+                      <ActionModeSvg mode="update" isDark={isDark} />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-base font-extrabold">
+                          {uk ? 'Оновити наявну плату' : 'Update existing board'}
+                        </span>
+                        {actionMode === 'update' && (
+                          <CheckCircle2 className="w-5 h-5 text-cyan-500 shrink-0" aria-hidden="true" />
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        {uk
+                          ? 'Для плати, яка вже працює. Можна оновити по Wi-Fi, MQTT або USB.'
+                          : 'For an already configured board. Update over Wi-Fi, MQTT, or USB.'}
+                      </p>
+                    </button>
                   </div>
-                  <div className="space-y-1.5">
-                    <label htmlFor="boards-wifi-pass" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                      {uk ? 'Пароль Wi-Fi' : 'Wi-Fi password'}
-                    </label>
-                    <div className="relative">
-                      <input
-                        id="boards-wifi-pass"
-                        type={showWifiPass ? 'text' : 'password'}
-                        value={wifiPass}
-                        onChange={(e) => setWifiPass(e.target.value)}
-                        placeholder="••••••••"
-                        className={`${inputClass} pr-10`}
-                      />
+
+                  {/* Discovered boards picker shown only when Update is selected */}
+                  {actionMode === 'update' && (
+                    <div
+                      className="pt-4 border-t space-y-3"
+                      style={{ borderColor: 'var(--border-card)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor="boards-step1-discovered"
+                          className="text-xs font-bold"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {uk ? 'Оберіть знайдену плату' : 'Select a discovered board'}
+                        </label>
+                        <button
+                          type="button"
+                          disabled={isScanningBoards}
+                          onClick={handleRefreshBoards}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-500/10"
+                          style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isScanningBoards ? 'animate-spin' : ''}`} aria-hidden="true" />
+                          <span>{isScanningBoards ? (uk ? 'Пошук…' : 'Scanning…') : (uk ? 'Знайти плати' : 'Scan boards')}</span>
+                        </button>
+                      </div>
+
+                      {discoveredBoards.length > 0 ? (
+                        <select
+                          id="boards-step1-discovered"
+                          value={selectedDiscoveredBoard?.id || ''}
+                          onChange={(e) => {
+                            const found = discoveredBoards.find((d) => d.id === e.target.value);
+                            if (found) applyDiscoveredBoard(found);
+                          }}
+                          className={`${selectClass} tabular-nums`}
+                        >
+                          {discoveredBoards.map((dev) => (
+                            <option key={dev.id} value={dev.id}>
+                              {dev.online ? (uk ? '[Онлайн] ' : '[Online] ') : (uk ? '[Офлайн] ' : '[Offline] ')}
+                              {dev.label}
+                              {dev.ip ? ` · ${dev.ip}` : ''}
+                              {dev.currentVersion !== 'unknown' ? ` · v${dev.currentVersion}` : ''}
+                              {dev.hasUpdate && dev.latestVersion !== '—' ? ` → v${dev.latestVersion}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                          {uk
+                            ? 'Плати ще не знайдені. Натисніть «Знайти плати» або перейдіть далі, щоб вибрати модель і IP вручну.'
+                            : 'No boards discovered yet. Click "Scan boards" or continue to enter the model and IP manually.'}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* WINDOW 2: Board (Role, Model, Language with smart locking) */}
+              {currentStep?.id === 'board' && (
+                <div className="space-y-5">
+                  {boardAutoLocked && selectedDiscoveredBoard && (
+                    <div
+                      className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                        isDark
+                          ? 'bg-slate-900 border-slate-700 text-slate-200'
+                          : 'bg-slate-50 border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Lock className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />
+                        <span>
+                          {uk
+                            ? `Параметри заблоковано, бо вони підставлені автоматично з плати «${selectedDiscoveredBoard.label}».`
+                            : `Options are locked because they were auto-filled from "${selectedDiscoveredBoard.label}".`}
+                        </span>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => setShowWifiPass((v) => !v)}
-                        aria-label={uk ? 'Показати або сховати пароль' : 'Show or hide password'}
-                        className="absolute right-2.5 top-2.5 p-1 opacity-70 hover:opacity-100 cursor-pointer"
+                        onClick={() => setManualBoardUnlock(true)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-500/10 shrink-0"
+                        style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
                       >
-                        {showWifiPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        <Unlock className="w-3.5 h-3.5 text-cyan-500" aria-hidden="true" />
+                        <span>{uk ? 'Змінити вручну' : 'Edit manually'}</span>
                       </button>
+                    </div>
+                  )}
+
+                  {/* Role cards */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                      {uk ? 'Роль плати' : 'Board role'}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {(
+                        [
+                          {
+                            id: 'hub' as FirmwareRole,
+                            title: uk ? 'Хаб (hub)' : 'Hub (hub)',
+                            desc: uk ? 'Головна плата · батарея №1' : 'Main board · battery #1',
+                            locked: boardAutoLocked || hubLocked,
+                            reason: boardAutoLocked
+                              ? uk ? 'Зафіксовано з плати' : 'Auto-filled'
+                              : uk ? 'Потрібен ESP32-S3' : 'Requires ESP32-S3',
+                          },
+                          {
+                            id: 'node' as FirmwareRole,
+                            title: uk ? 'Нод (node)' : 'Node (node)',
+                            desc: uk ? 'Вузол · батареї №2–10' : 'Node · batteries #2–10',
+                            locked: boardAutoLocked,
+                            reason: uk ? 'Зафіксовано з плати' : 'Auto-filled',
+                          },
+                          {
+                            id: 'repeater' as FirmwareRole,
+                            title: uk ? 'Репітер (repeater)' : 'Repeater',
+                            desc: uk ? 'Посилювач ESP-NOW' : 'ESP-NOW range relay',
+                            locked: boardAutoLocked,
+                            reason: uk ? 'Зафіксовано з плати' : 'Auto-filled',
+                          },
+                        ] as const
+                      ).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          disabled={item.locked}
+                          onClick={() => handleRoleChange(item.id)}
+                          className={cardInteractive(effectiveRole === item.id, item.locked)}
+                        >
+                          <RoleCardSvg role={item.id} isDark={isDark} />
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-extrabold">{item.title}</span>
+                            {item.locked ? (
+                              <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            ) : effectiveRole === item.id ? (
+                              <CheckCircle2 className="w-4 h-4 text-cyan-500 shrink-0" aria-hidden="true" />
+                            ) : null}
+                          </div>
+                          <p className="text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>
+                            {item.locked ? item.reason : item.desc}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Chip Model cards (S3 vs C3) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t" style={{ borderColor: 'var(--border-card)' }}>
+                    <div className="space-y-2">
+                      <div className="text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                        {uk ? 'Модель чипа' : 'Chip model'}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          disabled={boardAutoLocked}
+                          onClick={() => handleModelChange('s3')}
+                          className={cardInteractive(board === 's3', boardAutoLocked)}
+                        >
+                          <ChipModelSvg model="s3" isDark={isDark} />
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-sm font-extrabold">ESP32-S3</span>
+                            {boardAutoLocked ? (
+                              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            ) : board === 's3' ? (
+                              <CheckCircle2 className="w-4 h-4 text-cyan-500 shrink-0" aria-hidden="true" />
+                            ) : null}
+                          </div>
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            {uk ? 'З PSRAM · усі ролі' : 'PSRAM · all roles'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={boardAutoLocked || c3Locked}
+                          onClick={() => handleModelChange('c3')}
+                          className={cardInteractive(board === 'c3', boardAutoLocked || c3Locked)}
+                        >
+                          <ChipModelSvg model="c3" isDark={isDark} />
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-sm font-extrabold">ESP32-C3</span>
+                            {boardAutoLocked || c3Locked ? (
+                              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            ) : board === 'c3' ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" aria-hidden="true" />
+                            ) : null}
+                          </div>
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            {c3Locked
+                              ? uk ? 'Недоступно для hub' : 'Locked for hub'
+                              : uk ? 'Лише node / repeater' : 'node / repeater only'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Firmware Language cards */}
+                    <div className="space-y-2">
+                      <div className="text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                        {uk ? 'Мова меню плати' : 'Firmware language'}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {(['uk', 'en'] as const).map((code) => (
+                          <button
+                            key={code}
+                            type="button"
+                            disabled={boardAutoLocked}
+                            onClick={() => setFwLang(code)}
+                            className={cardInteractive(fwLang === code, boardAutoLocked)}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-base font-extrabold uppercase">{code}</span>
+                              {boardAutoLocked ? (
+                                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              ) : fwLang === code ? (
+                                <CheckCircle2 className="w-4 h-4 text-cyan-500 shrink-0" aria-hidden="true" />
+                              ) : null}
+                            </div>
+                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                              {code === 'uk' ? 'Українська' : 'English'}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] font-mono tabular-nums pt-1" style={{ color: 'var(--text-muted)' }}>
+                        {target.mergedFile}
+                        {availableVersion ? ` · v${availableVersion}` : ''}
+                      </p>
                     </div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* STEP CONTENT: MQTT credentials (default port 8084) */}
-            {currentStep?.id === 'mqtt_creds' && (
-              <div className="space-y-4">
-                <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {currentStep.title}
-                </h2>
-                <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  {uk
-                    ? 'Це облікові дані вашого MQTT-брокера (адреса сервера, порт 8084 за замовчуванням, логін і пароль) для доступу до батарей через інтернет. Після заповнення натисніть «Перевірити MQTT», щоб переконатися, що сервер відповідає.'
-                    : 'These are your MQTT broker credentials (server host, default port 8084, username, and password) for monitoring batteries over the internet. Click "Test MQTT" to confirm the server responds.'}
-                </p>
+              {/* WINDOW 3: Connection mode with intelligent locking */}
+              {currentStep?.id === 'connection' && (
+                <div className="space-y-4">
+                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {uk
+                      ? 'Несумісні з вибраною платою варіанти заблоковані автоматично. Наступні вікна покажуть лише потрібні кроки.'
+                      : 'Options incompatible with the selected board are locked automatically. Next screens will show only the needed steps.'}
+                  </p>
 
-                <EmqxSetupGuide isDark={isDark} compact />
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    <button
+                      type="button"
+                      disabled={bleModeLocked}
+                      onClick={() => setConnectionMode('ble')}
+                      className={cardInteractive(connectionMode === 'ble', bleModeLocked)}
+                    >
+                      <ConnectionModeSvg mode="ble" isDark={isDark} />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold">Bluetooth</span>
+                        {bleModeLocked ? (
+                          <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        ) : connectionMode === 'ble' ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" aria-hidden="true" />
+                        ) : null}
+                      </div>
+                      <p className="text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>
+                        {bleModeLocked
+                          ? uk
+                            ? 'Заблоковано: репітер не має Bluetooth до BMS.'
+                            : 'Locked: repeater has no BMS Bluetooth link.'
+                          : uk
+                          ? 'Прямо до батареї поруч. Wi-Fi і MQTT не потрібні.'
+                          : 'Direct to battery nearby. Wi-Fi and MQTT skipped.'}
+                      </p>
+                    </button>
 
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <div className="sm:col-span-2 space-y-1">
-                    <label htmlFor="boards-mqtt-host" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                      {uk ? 'Сервер MQTT (Host)' : 'MQTT server (Host)'}
-                    </label>
-                    <input
-                      id="boards-mqtt-host"
-                      type="text"
-                      value={mqttHost}
-                      onChange={(e) => {
-                        setMqttHost(e.target.value);
-                        setMqttSavedNotice(false);
-                      }}
-                      placeholder={DEFAULT_MQTT_HOST || 'your-broker.emqx.io'}
-                      className={`${inputClass} font-mono text-xs`}
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setConnectionMode('wifi')}
+                      className={cardInteractive(connectionMode === 'wifi', false)}
+                    >
+                      <ConnectionModeSvg mode="wifi" isDark={isDark} />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold">
+                          {effectiveRole === 'repeater'
+                            ? uk ? 'Локальна точка (AP)' : 'Local setup AP'
+                            : uk ? 'Домашній Wi-Fi' : 'Home Wi-Fi'}
+                        </span>
+                        {connectionMode === 'wifi' && (
+                          <CheckCircle2 className="w-4 h-4 text-cyan-500 shrink-0" aria-hidden="true" />
+                        )}
+                      </div>
+                      <p className="text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>
+                        {effectiveRole === 'repeater'
+                          ? uk
+                            ? 'Точка 192.168.4.1 для вибору каналу ESP-NOW.'
+                            : '192.168.4.1 AP to configure ESP-NOW channel.'
+                          : uk
+                          ? 'Робота вдома в одній мережі. Поля MQTT заблоковані.'
+                          : 'Local home network only. MQTT fields stay locked.'}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={mqttLocked}
+                      onClick={() => setConnectionMode('wifi_mqtt')}
+                      className={cardInteractive(connectionMode === 'wifi_mqtt', mqttLocked)}
+                    >
+                      <ConnectionModeSvg mode="wifi_mqtt" isDark={isDark} />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold">Wi-Fi + MQTT</span>
+                        {mqttLocked ? (
+                          <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        ) : connectionMode === 'wifi_mqtt' ? (
+                          <CheckCircle2 className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />
+                        ) : null}
+                      </div>
+                      <p className="text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>
+                        {mqttLocked
+                          ? uk
+                            ? `Заблоковано: у мережу MQTT виходить лише hub (не ${effectiveRole}).`
+                            : `Locked: only hub connects to MQTT (not ${effectiveRole}).`
+                          : uk
+                          ? 'Доступ через інтернет (порт 8084 за замовчуванням).'
+                          : 'Remote internet access (default port 8084).'}
+                      </p>
+                    </button>
                   </div>
-                  <div className="space-y-1">
-                    <label htmlFor="boards-mqtt-port" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                      {uk ? 'Порт сайту (WSS)' : 'Web port (WSS)'}
-                    </label>
-                    <input
-                      id="boards-mqtt-port"
-                      type="number"
-                      value={mqttWsPort}
-                      onChange={(e) => {
-                        setMqttWsPort(e.target.value);
-                        setMqttSavedNotice(false);
-                      }}
-                      placeholder="8084"
-                      className={`${inputClass} font-mono text-xs tabular-nums`}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="boards-mqtt-prefix" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                      {uk ? 'Префікс топіків' : 'Topic prefix'}
-                    </label>
-                    <input
-                      id="boards-mqtt-prefix"
-                      type="text"
-                      value={mqttPrefix}
-                      onChange={(e) => {
-                        setMqttPrefix(e.target.value);
-                        setMqttSavedNotice(false);
-                      }}
-                      placeholder={DEFAULT_MQTT_PREFIX || 'jbd/my-hub'}
-                      className={`${inputClass} font-mono text-xs`}
-                    />
-                  </div>
+
+                  {/* Visual note listing locked/unused params */}
+                  {lockedReasons.length > 0 && (
+                    <div
+                      className={`rounded-xl border p-3.5 text-xs space-y-1 ${
+                        isDark
+                          ? 'bg-slate-950/60 border-slate-800 text-slate-300'
+                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                        <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                        <span>{uk ? 'Заблоковані параметри:' : 'Locked parameters:'}</span>
+                      </div>
+                      <ul className="list-disc pl-5 space-y-0.5" style={{ color: 'var(--text-muted)' }}>
+                        {lockedReasons.map((r, i) => (
+                          <li key={i}>{r}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
+              )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label htmlFor="boards-mqtt-user" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                      {uk ? 'Логін перегляду (для сайту)' : 'Viewer username (for website)'}
-                    </label>
-                    <input
-                      id="boards-mqtt-user"
-                      type="text"
-                      value={mqttUser}
-                      onChange={(e) => setMqttUser(e.target.value)}
-                      placeholder={DEFAULT_MQTT_READONLY_USER || 'viewer_user'}
-                      className={`${inputClass} font-mono text-xs`}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="boards-mqtt-pass" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                      {uk ? 'Пароль перегляду (для сайту)' : 'Viewer password (for website)'}
-                    </label>
-                    <div className="relative">
-                      <input
-                        id="boards-mqtt-pass"
-                        type={showMqttPass ? 'text' : 'password'}
-                        value={mqttPass}
-                        onChange={(e) => setMqttPass(e.target.value)}
-                        placeholder="••••••••"
-                        className={`${inputClass} font-mono text-xs pr-10`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowMqttPass((v) => !v)}
-                        aria-label={uk ? 'Показати або сховати пароль' : 'Show or hide password'}
-                        className="absolute right-2.5 top-2.5 p-1 opacity-70 hover:opacity-100 cursor-pointer"
-                      >
-                        {showMqttPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
+              {/* WINDOW: BLE Diagram */}
+              {currentStep?.id === 'ble_diagram' && (
+                <div className="space-y-4">
+                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {uk
+                      ? 'Wi-Fi та MQTT не використовуються — ви підключаєтесь напряму по Bluetooth до батареї поруч.'
+                      : 'Wi-Fi and MQTT are not used — you connect directly over Bluetooth to the nearby battery.'}
+                  </p>
+                  <BoardTopologySvg
+                    role={effectiveRole}
+                    board={board}
+                    connectionMode="ble"
+                    isDark={isDark}
+                    uk={uk}
+                  />
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div
+                      className="rounded-xl border p-3 flex items-center gap-2 opacity-60"
+                      style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
+                    >
+                      <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{uk ? 'Домашній Wi-Fi — вимкнено' : 'Home Wi-Fi — locked'}</span>
+                    </div>
+                    <div
+                      className="rounded-xl border p-3 flex items-center gap-2 opacity-60"
+                      style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
+                    >
+                      <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{uk ? 'MQTT (8084) — вимкнено' : 'MQTT (8084) — locked'}</span>
                     </div>
                   </div>
                 </div>
+              )}
 
-                {/* Hub TLS credentials when flashing a new hub */}
-                {actionMode === 'new' && effectiveRole === 'hub' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t" style={{ borderColor: 'var(--border-card)' }}>
-                    <div className="space-y-1">
-                      <label htmlFor="boards-mqtt-hub-user" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                        {uk ? 'Логін плати хаба' : 'Hub board username'}
+              {/* WINDOW: Repeater setup AP info */}
+              {currentStep?.id === 'repeater_info' && (
+                <div className="space-y-4">
+                  <BoardTopologySvg
+                    role="repeater"
+                    board={board}
+                    connectionMode="wifi"
+                    isDark={isDark}
+                    uk={uk}
+                  />
+                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {uk
+                      ? 'Репітер не потребує домашнього Wi-Fi чи MQTT. Після прошивки він на 60 секунд піднімає власну точку доступу JBD-Repeater-Setup (пароль 12345678) за адресою 192.168.4.1 для вибору каналу ESP-NOW.'
+                      : 'The repeater does not need home Wi-Fi or MQTT. After flashing it opens JBD-Repeater-Setup (password 12345678) at 192.168.4.1 for 60 seconds to set the ESP-NOW channel.'}
+                  </p>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div
+                      className="rounded-xl border p-3 flex items-center gap-2 opacity-60"
+                      style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
+                    >
+                      <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{uk ? 'Bluetooth BMS — не використовується' : 'BMS Bluetooth — locked'}</span>
+                    </div>
+                    <div
+                      className="rounded-xl border p-3 flex items-center gap-2 opacity-60"
+                      style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
+                    >
+                      <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{uk ? 'MQTT (8084) — не використовується' : 'MQTT (8084) — locked'}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* WINDOW: Home Wi-Fi Credentials */}
+              {currentStep?.id === 'wifi_creds' && (
+                <div className="space-y-4">
+                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {uk
+                      ? 'Плата має бути в тій самій мережі (2,4 ГГц), що й телефон або комп’ютер. Ці дані будуть записані у плату після прошивки.'
+                      : 'The board must join the same 2.4 GHz network as your phone or computer. These credentials will be written after flashing.'}
+                  </p>
+
+                  <BoardTopologySvg
+                    role={effectiveRole}
+                    board={board}
+                    connectionMode={connectionMode}
+                    isDark={isDark}
+                    uk={uk}
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label htmlFor="boards-wifi-ssid" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                        {uk ? 'Назва мережі Wi-Fi (SSID)' : 'Wi-Fi network name (SSID)'}
                       </label>
                       <input
-                        id="boards-mqtt-hub-user"
+                        id="boards-wifi-ssid"
                         type="text"
-                        value={mqttHubUser}
-                        onChange={(e) => setMqttHubUser(e.target.value)}
-                        placeholder="hub_user"
+                        value={wifiSsid}
+                        onChange={(e) => setWifiSsid(e.target.value)}
+                        placeholder={uk ? 'Наприклад, Home_2.4G' : 'For example, Home_2.4G'}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="boards-wifi-pass" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                        {uk ? 'Пароль Wi-Fi' : 'Wi-Fi password'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="boards-wifi-pass"
+                          type={showWifiPass ? 'text' : 'password'}
+                          value={wifiPass}
+                          onChange={(e) => setWifiPass(e.target.value)}
+                          placeholder="••••••••"
+                          className={`${inputClass} pr-10`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowWifiPass((v) => !v)}
+                          aria-label={uk ? 'Показати або сховати пароль' : 'Show or hide password'}
+                          className="absolute right-2.5 top-2.5 p-1 opacity-70 hover:opacity-100 cursor-pointer"
+                        >
+                          {showWifiPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {connectionMode === 'wifi' && (
+                    <div
+                      className="rounded-xl border p-3 flex items-center gap-2 text-xs opacity-65"
+                      style={{ borderColor: 'var(--border-card)', color: 'var(--text-muted)' }}
+                    >
+                      <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {uk
+                          ? 'Поля MQTT заблоковані, бо на попередньому кроці вибрано лише домашній Wi-Fi.'
+                          : 'MQTT fields are locked because you selected home Wi-Fi only in the previous step.'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* WINDOW: MQTT Credentials (default port 8084) */}
+              {currentStep?.id === 'mqtt_creds' && (
+                <div className="space-y-4">
+                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {uk
+                      ? 'Введіть дані вашого MQTT-брокера (адреса сервера, порт 8084 за замовчуванням, логін і пароль) для доступу через інтернет.'
+                      : 'Enter your MQTT broker details (server host, default port 8084, username, and password) for internet access.'}
+                  </p>
+
+                  <EmqxSetupGuide isDark={isDark} compact />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div className="sm:col-span-2 space-y-1">
+                      <label htmlFor="boards-mqtt-host" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                        {uk ? 'Сервер MQTT (Host)' : 'MQTT server (Host)'}
+                      </label>
+                      <input
+                        id="boards-mqtt-host"
+                        type="text"
+                        value={mqttHost}
+                        onChange={(e) => {
+                          setMqttHost(e.target.value);
+                          setMqttSavedNotice(false);
+                        }}
+                        placeholder={DEFAULT_MQTT_HOST || 'your-broker.emqx.io'}
                         className={`${inputClass} font-mono text-xs`}
                       />
                     </div>
                     <div className="space-y-1">
-                      <label htmlFor="boards-mqtt-hub-pass" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                        {uk ? 'Пароль плати хаба' : 'Hub board password'}
+                      <label htmlFor="boards-mqtt-port" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                        {uk ? 'Порт сайту (WSS)' : 'Web port (WSS)'}
+                      </label>
+                      <input
+                        id="boards-mqtt-port"
+                        type="number"
+                        value={mqttWsPort}
+                        onChange={(e) => {
+                          setMqttWsPort(e.target.value);
+                          setMqttSavedNotice(false);
+                        }}
+                        placeholder="8084"
+                        className={`${inputClass} font-mono text-xs tabular-nums`}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="boards-mqtt-prefix" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                        {uk ? 'Префікс топіків' : 'Topic prefix'}
+                      </label>
+                      <input
+                        id="boards-mqtt-prefix"
+                        type="text"
+                        value={mqttPrefix}
+                        onChange={(e) => {
+                          setMqttPrefix(e.target.value);
+                          setMqttSavedNotice(false);
+                        }}
+                        placeholder={DEFAULT_MQTT_PREFIX || 'jbd/my-hub'}
+                        className={`${inputClass} font-mono text-xs`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label htmlFor="boards-mqtt-user" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                        {uk ? 'Логін перегляду (viewer_user)' : 'Viewer username (viewer_user)'}
+                      </label>
+                      <input
+                        id="boards-mqtt-user"
+                        type="text"
+                        value={mqttUser}
+                        onChange={(e) => setMqttUser(e.target.value)}
+                        placeholder={DEFAULT_MQTT_READONLY_USER || 'viewer_user'}
+                        className={`${inputClass} font-mono text-xs`}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="boards-mqtt-pass" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                        {uk ? 'Пароль перегляду' : 'Viewer password'}
                       </label>
                       <div className="relative">
                         <input
-                          id="boards-mqtt-hub-pass"
-                          type={showHubPass ? 'text' : 'password'}
-                          value={mqttHubPass}
-                          onChange={(e) => setMqttHubPass(e.target.value)}
+                          id="boards-mqtt-pass"
+                          type={showMqttPass ? 'text' : 'password'}
+                          value={mqttPass}
+                          onChange={(e) => setMqttPass(e.target.value)}
                           placeholder="••••••••"
                           className={`${inputClass} font-mono text-xs pr-10`}
                         />
                         <button
                           type="button"
-                          onClick={() => setShowHubPass((v) => !v)}
-                          aria-label={uk ? 'Показати або сховати пароль хаба' : 'Show or hide hub password'}
+                          onClick={() => setShowMqttPass((v) => !v)}
+                          aria-label={uk ? 'Показати або сховати пароль' : 'Show or hide password'}
                           className="absolute right-2.5 top-2.5 p-1 opacity-70 hover:opacity-100 cursor-pointer"
                         >
-                          {showHubPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          {showMqttPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                         </button>
                       </div>
                     </div>
-                    <div className="space-y-1">
-                      <label htmlFor="boards-mqtt-tls-port" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                        {uk ? 'Порт плати (TLS)' : 'Board TLS port'}
-                      </label>
-                      <input
-                        id="boards-mqtt-tls-port"
-                        type="number"
-                        value={mqttTlsPort}
-                        onChange={(e) => setMqttTlsPort(e.target.value)}
-                        placeholder="8883"
-                        className={`${inputClass} font-mono text-xs tabular-nums`}
-                      />
-                    </div>
                   </div>
-                )}
 
-                {sanitizeMqttHost(mqttHost) && (
-                  <p className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                    {buildMqttWssUrl(
-                      sanitizeMqttHost(mqttHost),
-                      Number(mqttWsPort) || 8084
-                    )}
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={mqttTestState === 'checking'}
-                    onClick={() => handleSaveAndTestMqtt(true)}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${mqttTestState === 'checking' ? 'animate-spin' : ''}`} aria-hidden="true" />
-                    <span>
-                      {mqttTestState === 'checking'
-                        ? uk ? 'Перевірка MQTT…' : 'Testing MQTT…'
-                        : uk ? 'Зберегти й перевірити MQTT' : 'Save & test MQTT'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => mqttCloudService.openControlAuthModal()}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
-                  >
-                    {mqttCloudService.ctrlState === 'connected' ? (
-                      <Unlock className="w-4 h-4" aria-hidden="true" />
-                    ) : (
-                      <Lock className="w-4 h-4" aria-hidden="true" />
-                    )}
-                    <span>{uk ? 'Вхід керування' : 'Control sign-in'}</span>
-                  </button>
-
-                  {mqttSavedNotice && mqttTestState === 'idle' && (
-                    <span className="text-xs font-semibold text-emerald-500">
-                      {uk ? 'Збережено' : 'Saved'}
-                    </span>
+                  {actionMode === 'new' && (
+                    <div
+                      className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t"
+                      style={{ borderColor: 'var(--border-card)' }}
+                    >
+                      <div className="space-y-1">
+                        <label htmlFor="boards-mqtt-hub-user" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                          {uk ? 'Логін плати хаба' : 'Hub board username'}
+                        </label>
+                        <input
+                          id="boards-mqtt-hub-user"
+                          type="text"
+                          value={mqttHubUser}
+                          onChange={(e) => setMqttHubUser(e.target.value)}
+                          placeholder="hub_user"
+                          className={`${inputClass} font-mono text-xs`}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="boards-mqtt-hub-pass" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                          {uk ? 'Пароль плати хаба' : 'Hub board password'}
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="boards-mqtt-hub-pass"
+                            type={showHubPass ? 'text' : 'password'}
+                            value={mqttHubPass}
+                            onChange={(e) => setMqttHubPass(e.target.value)}
+                            placeholder="••••••••"
+                            className={`${inputClass} font-mono text-xs pr-10`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowHubPass((v) => !v)}
+                            aria-label={uk ? 'Показати або сховати пароль хаба' : 'Show or hide hub password'}
+                            className="absolute right-2.5 top-2.5 p-1 opacity-70 hover:opacity-100 cursor-pointer"
+                          >
+                            {showHubPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="boards-mqtt-tls-port" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                          {uk ? 'Порт плати (TLS)' : 'Board TLS port'}
+                        </label>
+                        <input
+                          id="boards-mqtt-tls-port"
+                          type="number"
+                          value={mqttTlsPort}
+                          onChange={(e) => setMqttTlsPort(e.target.value)}
+                          placeholder="8883"
+                          className={`${inputClass} font-mono text-xs tabular-nums`}
+                        />
+                      </div>
+                    </div>
                   )}
-                </div>
 
-                {mqttTestState !== 'idle' && mqttTestDetail && (
-                  <div
-                    className={`rounded-xl border p-3 text-xs font-semibold flex items-start gap-2 ${
-                      mqttTestState === 'ok' || mqttTestState === 'offline'
-                        ? isDark
-                          ? 'bg-emerald-950/35 border-emerald-700/50 text-emerald-200'
-                          : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                        : mqttTestState === 'fail'
-                        ? isDark
+                  {sanitizeMqttHost(mqttHost) && (
+                    <p className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      {buildMqttWssUrl(sanitizeMqttHost(mqttHost), Number(mqttWsPort) || 8084)}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={mqttTestState === 'checking'}
+                      onClick={() => handleSaveAndTestMqtt(true)}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${mqttTestState === 'checking' ? 'animate-spin' : ''}`} aria-hidden="true" />
+                      <span>
+                        {mqttTestState === 'checking'
+                          ? uk ? 'Перевірка MQTT…' : 'Testing MQTT…'
+                          : uk ? 'Зберегти й перевірити MQTT' : 'Save & test MQTT'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => mqttCloudService.openControlAuthModal()}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      {mqttCloudService.ctrlState === 'connected' ? (
+                        <Unlock className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Lock className="w-4 h-4" aria-hidden="true" />
+                      )}
+                      <span>{uk ? 'Вхід керування' : 'Control sign-in'}</span>
+                    </button>
+                    {mqttSavedNotice && mqttTestState === 'idle' && (
+                      <span className="text-xs font-semibold text-emerald-500">
+                        {uk ? 'Збережено' : 'Saved'}
+                      </span>
+                    )}
+                  </div>
+
+                  {mqttTestState !== 'idle' && mqttTestDetail && (
+                    <div
+                      className={`rounded-xl border p-3 text-xs font-semibold flex items-start gap-2 ${
+                        mqttTestState === 'ok' || mqttTestState === 'offline'
+                          ? isDark
+                            ? 'bg-emerald-950/35 border-emerald-700/50 text-emerald-200'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : isDark
                           ? 'bg-rose-950/35 border-rose-700/50 text-rose-200'
                           : 'bg-rose-50 border-rose-200 text-rose-900'
-                        : isDark
-                        ? 'bg-slate-900 border-slate-700 text-slate-300'
-                        : 'bg-slate-50 border-slate-200 text-slate-700'
-                    }`}
-                  >
-                    {mqttTestState === 'fail' ? (
-                      <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" aria-hidden="true" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" aria-hidden="true" />
-                    )}
-                    <span>{mqttTestDetail}</span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* STEP CONTENT: USB Flash & Provisioning (New board) */}
-            {currentStep?.id === 'flash_action' && (
-              <div className="space-y-4">
-                <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {currentStep.title}
-                </h2>
-                <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  {uk
-                    ? 'Підключіть плату ESP32 USB-кабелем до комп’ютера і натисніть кнопку прошивки. Перед перезаписом з’явиться вікно підтвердження.'
-                    : 'Connect the ESP32 board to your computer using a USB data cable and press Flash. You will be asked to confirm before overwriting the board.'}
-                </p>
-
-                {/* Target image readiness */}
-                <div
-                  className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-                  style={{ borderColor: 'var(--border-card)', backgroundColor: 'var(--bg-card-alt)' }}
-                >
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    {availability === 'checking' && <Loader2 className="w-4 h-4 animate-spin text-cyan-500" aria-hidden="true" />}
-                    {availability === 'ready' && <CheckCircle2 className="w-4 h-4 text-emerald-500" aria-hidden="true" />}
-                    {availability === 'unavailable' && <AlertTriangle className="w-4 h-4 text-amber-500" aria-hidden="true" />}
-                    <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
-                      {availability === 'checking'
-                        ? tFlash.fileChecking
-                        : availability === 'ready'
-                        ? tFlash.fileReady
-                        : tFlash.fileUnavailable}
-                    </span>
-                    <span className="font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                      {customFile ? customFile.name : target.mergedFile}
-                      {availableVersion && !customFile ? ` · v${availableVersion}` : ''}
-                      {availableSizeBytes && !customFile
-                        ? ` · ${(availableSizeBytes / 1024 / 1024).toFixed(2)} MB`
-                        : ''}
-                    </span>
-                  </div>
-                  {availability === 'unavailable' && (
-                    <a
-                      href={GITHUB_RELEASES_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-cyan-500 font-bold hover:underline"
+                      }`}
                     >
-                      <span>{tFlash.githubReleasesLink}</span>
-                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                    </a>
+                      {mqttTestState === 'fail' ? (
+                        <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" aria-hidden="true" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" aria-hidden="true" />
+                      )}
+                      <span>{mqttTestDetail}</span>
+                    </div>
                   )}
                 </div>
+              )}
 
-                {!webSerialSupported && (
-                  <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400 font-semibold">
-                    {tFlash.usbWarningBrowserUnsupported}
-                  </div>
-                )}
+              {/* WINDOW: USB Flash */}
+              {currentStep?.id === 'flash_action' && (
+                <div className="space-y-4">
+                  <UsbCableDiagramSvg isDark={isDark} uk={uk} />
+                  <p className="text-xs sm:text-sm leading-relaxed text-center max-w-xl mx-auto" style={{ color: 'var(--text-muted)' }}>
+                    {uk
+                      ? 'Підключіть плату USB-кабелем до комп’ютера і натисніть кнопку запуску. Перед записом з’явиться вікно підтвердження.'
+                      : 'Connect your board via USB data cable and click Start. You will confirm before overwriting the board.'}
+                  </p>
 
-                {/* Main Launch Flash Button (opens confirmation first!) */}
-                <button
-                  type="button"
-                  disabled={!webSerialSupported || isFlashing}
-                  onClick={() => setConfirmOverwrite({ open: true, kind: 'usb_flash' })}
-                  className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm sm:text-base font-extrabold flex items-center justify-center gap-2.5 cursor-pointer transition-colors"
-                >
-                  {isFlashing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Zap className="w-5 h-5" />}
-                  <span>
-                    {isDownloading
-                      ? `${tFlash.flashingDownloading} ${downloadProgress.percent ?? ''}%`
-                      : isFlashing
-                      ? `${tFlash.flashingWriting} ${flashState.percent}%`
-                      : uk
-                      ? 'Запустити прошивку по USB'
-                      : 'Start USB flashing'}
-                  </span>
-                </button>
-
-                {/* Progress bar */}
-                {(isFlashing || flashState.status === 'done') && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs font-bold tabular-nums">
-                      <span style={{ color: 'var(--text-primary)' }}>
-                        {flashState.status === 'done'
-                          ? tFlash.flashDoneTitle
-                          : isDownloading
-                          ? tFlash.flashingDownloading
-                          : tFlash.flashingWriting}
-                      </span>
-                      <span className="font-mono text-cyan-500">
-                        {isDownloading
-                          ? downloadProgress.percent !== null
-                            ? `${downloadProgress.percent}%`
-                            : '…'
-                          : `${flashState.percent}%`}
-                      </span>
-                    </div>
-                    <div className={`w-full h-2.5 rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`}>
-                      <div
-                        className={`h-full transition-all duration-150 ${
-                          flashState.status === 'done' ? 'bg-emerald-500' : 'bg-cyan-500'
-                        }`}
-                        style={{
-                          width: `${
-                            isDownloading
-                              ? downloadProgress.percent ?? 50
-                              : flashState.percent
-                          }%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* Verification checklist */}
-                {flashState.verificationReport && (
                   <div
-                    className="rounded-xl border p-3.5 space-y-1.5 text-xs"
+                    className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                     style={{ borderColor: 'var(--border-card)', backgroundColor: 'var(--bg-card-alt)' }}
                   >
-                    <div className="font-bold">{tFlash.verifyChecklistTitle}</div>
-                    <ul className="space-y-1">
-                      {[
-                        { label: tFlash.verifyChipMatch, status: flashState.verificationReport.chipMatch },
-                        { label: tFlash.verifyWriteImage, status: flashState.verificationReport.writeImage },
-                        { label: tFlash.verifyMd5Match, status: flashState.verificationReport.md5Match },
-                        { label: tFlash.verifyBoardBooted, status: flashState.verificationReport.boardBooted },
-                        { label: tFlash.verifyRoleVersionMatch, status: flashState.verificationReport.roleVersionMatch },
-                      ].map((item, idx) => (
-                        <li key={idx} className="flex items-center gap-2">
-                          {renderCheckIcon(item.status)}
-                          <span>{item.label}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {flashUiError && (
-                  <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400 font-semibold">
-                    {flashUiError}
-                  </div>
-                )}
-
-                {/* Provision Wi-Fi/MQTT onto board when in wifi or wifi_mqtt mode */}
-                {(connectionMode === 'wifi' || connectionMode === 'wifi_mqtt') && (
-                  <div className="pt-3 border-t space-y-3" style={{ borderColor: 'var(--border-card)' }}>
-                    <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                      {effectiveRole === 'repeater'
-                        ? uk
-                          ? 'Для репітера: після прошивки відкрийте тимчасову точку JBD-Repeater-Setup (пароль 12345678) на 192.168.4.1.'
-                          : 'For Repeater: after flashing, join the temporary AP JBD-Repeater-Setup (password 12345678) at 192.168.4.1.'
-                        : uk
-                        ? 'Передати введені налаштування Wi-Fi (та MQTT) на плату:'
-                        : 'Send entered Wi-Fi (and MQTT) settings to the board:'}
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      {availability === 'checking' && <Loader2 className="w-4 h-4 animate-spin text-cyan-500" aria-hidden="true" />}
+                      {availability === 'ready' && <CheckCircle2 className="w-4 h-4 text-emerald-500" aria-hidden="true" />}
+                      {availability === 'unavailable' && <AlertTriangle className="w-4 h-4 text-amber-500" aria-hidden="true" />}
+                      <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                        {availability === 'checking'
+                          ? tFlash.fileChecking
+                          : availability === 'ready'
+                          ? tFlash.fileReady
+                          : tFlash.fileUnavailable}
+                      </span>
+                      <span className="font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                        {customFile ? customFile.name : target.mergedFile}
+                        {availableVersion && !customFile ? ` · v${availableVersion}` : ''}
+                        {availableSizeBytes && !customFile
+                          ? ` · ${(availableSizeBytes / 1024 / 1024).toFixed(2)} MB`
+                          : ''}
+                      </span>
                     </div>
-                    {effectiveRole !== 'repeater' && (
+                    {availability === 'unavailable' && (
+                      <a
+                        href={GITHUB_RELEASES_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-cyan-500 font-bold hover:underline"
+                      >
+                        <span>{tFlash.githubReleasesLink}</span>
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
+
+                  {!webSerialSupported && (
+                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400 font-semibold">
+                      {tFlash.usbWarningBrowserUnsupported}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!webSerialSupported || isFlashing}
+                    onClick={() => setConfirmOverwrite({ open: true, kind: 'usb_flash' })}
+                    className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm sm:text-base font-extrabold flex items-center justify-center gap-2.5 cursor-pointer transition-colors"
+                  >
+                    {isFlashing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Zap className="w-5 h-5" />}
+                    <span>
+                      {isDownloading
+                        ? `${tFlash.flashingDownloading} ${downloadProgress.percent ?? ''}%`
+                        : isFlashing
+                        ? `${tFlash.flashingWriting} ${flashState.percent}%`
+                        : uk
+                        ? 'Запустити прошивку по USB'
+                        : 'Start USB flashing'}
+                    </span>
+                  </button>
+
+                  {(isFlashing || flashState.status === 'done') && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs font-bold tabular-nums">
+                        <span style={{ color: 'var(--text-primary)' }}>
+                          {flashState.status === 'done'
+                            ? tFlash.flashDoneTitle
+                            : isDownloading
+                            ? tFlash.flashingDownloading
+                            : tFlash.flashingWriting}
+                        </span>
+                        <span className="font-mono text-cyan-500">
+                          {isDownloading
+                            ? downloadProgress.percent !== null
+                              ? `${downloadProgress.percent}%`
+                              : '…'
+                            : `${flashState.percent}%`}
+                        </span>
+                      </div>
+                      <div className={`w-full h-2.5 rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`}>
+                        <div
+                          className={`h-full transition-all duration-150 ${
+                            flashState.status === 'done' ? 'bg-emerald-500' : 'bg-cyan-500'
+                          }`}
+                          style={{
+                            width: `${isDownloading ? downloadProgress.percent ?? 50 : flashState.percent}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {flashState.verificationReport && (
+                    <div
+                      className="rounded-xl border p-3.5 space-y-1.5 text-xs"
+                      style={{ borderColor: 'var(--border-card)', backgroundColor: 'var(--bg-card-alt)' }}
+                    >
+                      <div className="font-bold">{tFlash.verifyChecklistTitle}</div>
+                      <ul className="space-y-1">
+                        {[
+                          { label: tFlash.verifyChipMatch, status: flashState.verificationReport.chipMatch },
+                          { label: tFlash.verifyWriteImage, status: flashState.verificationReport.writeImage },
+                          { label: tFlash.verifyMd5Match, status: flashState.verificationReport.md5Match },
+                          { label: tFlash.verifyBoardBooted, status: flashState.verificationReport.boardBooted },
+                          { label: tFlash.verifyRoleVersionMatch, status: flashState.verificationReport.roleVersionMatch },
+                        ].map((item, idx) => (
+                          <li key={idx} className="flex items-center gap-2">
+                            {renderCheckIcon(item.status)}
+                            <span>{item.label}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {flashUiError && (
+                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400 font-semibold">
+                      {flashUiError}
+                    </div>
+                  )}
+
+                  {/* Send entered Wi-Fi / MQTT right after flashing */}
+                  {effectiveRole !== 'repeater' && (connectionMode === 'wifi' || connectionMode === 'wifi_mqtt') && (
+                    <div className="pt-3 border-t space-y-2.5" style={{ borderColor: 'var(--border-card)' }}>
+                      <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                        {uk
+                          ? 'Записати введені Wi-Fi' + (connectionMode === 'wifi_mqtt' ? ' та MQTT' : '') + ' у плату:'
+                          : 'Send entered Wi-Fi' + (connectionMode === 'wifi_mqtt' ? ' & MQTT' : '') + ' to board:'}
+                      </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
@@ -1959,377 +2560,366 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                           <span>{uk ? 'Надіслати по Bluetooth' : 'Send via BLE'}</span>
                         </button>
                       </div>
-                    )}
-                    {provStage !== 'idle' && (
-                      <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                        {provStage === 'done' && provResult?.ip
-                          ? uk
-                            ? `Налаштування записано (${provTransport.toUpperCase()}). IP плати: ${provResult.ip}${provPong?.version ? ` · v${provPong.version}` : ''}`
-                            : `Settings saved (${provTransport.toUpperCase()}). Board IP: ${provResult.ip}`
-                          : provError
-                          ? provError
-                          : uk
-                          ? `Стан передачі: ${provStage}`
-                          : `Provisioning status: ${provStage}`}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Collapsible Advanced USB Options */}
-                <div className="pt-2 border-t" style={{ borderColor: 'var(--border-card)' }}>
-                  <button
-                    type="button"
-                    onClick={() => setAdvancedOpen((v) => !v)}
-                    className="inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    {advancedOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                    <span>{tFlash.advancedToggle}</span>
-                  </button>
-                  {advancedOpen && (
-                    <div className="mt-3 space-y-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept=".bin"
-                          onChange={handleLocalFileChange}
-                          className="hidden"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => fileInputRef.current?.click()}
-                          className="min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                          style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
-                        >
-                          <FolderOpen className="w-3.5 h-3.5 text-cyan-500" aria-hidden="true" />
-                          <span>{tFlash.pickLocalBtn}</span>
-                        </button>
-                        {customFile && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCustomFile(null);
-                              setFlashAddress(0x0);
-                            }}
-                            className="min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                            style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{tFlash.resetToGithubBtn}</span>
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <select
-                          value={flashAddress}
-                          onChange={(e) => setFlashAddress(Number(e.target.value) as 0x0 | 0x10000)}
-                          className={selectClass}
-                        >
-                          <option value={0x0}>{tFlash.addressMerged}</option>
-                          <option value={0x10000}>{tFlash.addressApp}</option>
-                        </select>
-                        <select
-                          value={baudrate}
-                          onChange={(e) => setBaudrate(Number(e.target.value) as 921600 | 460800 | 115200)}
-                          className={selectClass}
-                        >
-                          <option value={921600}>{tFlash.baudFast}</option>
-                          <option value={460800}>{tFlash.baudStable}</option>
-                          <option value={115200}>{tFlash.baudMaxStable}</option>
-                        </select>
-                      </div>
-
-                      <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={eraseAll}
-                          onChange={(e) => setEraseAll(e.target.checked)}
-                          className="w-4 h-4 accent-cyan-600"
-                        />
-                        <span>{tFlash.eraseAllLabel}</span>
-                      </label>
-
-                      {flashLogs.length > 0 && (
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
-                            <span className="inline-flex items-center gap-1">
-                              <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>{tFlash.logLabel}</span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => espWebFlasher.clearLogs()}
-                              className="inline-flex items-center gap-1 hover:underline cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" aria-hidden="true" />
-                              <span>{tFlash.clearLog}</span>
-                            </button>
-                          </div>
-                          <pre className="h-36 overflow-y-auto rounded-xl bg-slate-950 text-slate-200 p-2.5 text-[11px] font-mono whitespace-pre-wrap break-all">
-                            {flashLogs.join('\n')}
-                          </pre>
+                      {provStage !== 'idle' && (
+                        <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                          {provStage === 'done' && provResult?.ip
+                            ? uk
+                              ? `Записано (${provTransport.toUpperCase()}). IP плати: ${provResult.ip}${provPong?.version ? ` · v${provPong.version}` : ''}`
+                              : `Saved (${provTransport.toUpperCase()}). Board IP: ${provResult.ip}`
+                            : provError || `${uk ? 'Стан:' : 'Status:'} ${provStage}`}
                         </div>
                       )}
                     </div>
                   )}
-                </div>
-              </div>
-            )}
 
-            {/* STEP CONTENT: Direct Bluetooth battery connection */}
-            {currentStep?.id === 'ble_connect' && (
-              <div className="space-y-4">
-                <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {currentStep.title}
-                </h2>
-                <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  {uk
-                    ? 'Підійдіть на 3–5 метрів до батареї з увімкненим Bluetooth і натисніть кнопку нижче. Якщо відкриється список пристроїв, оберіть вашу JBD BMS.'
-                    : 'Stand within 3–5 meters of the battery with Bluetooth enabled and press the button below. Pick your JBD BMS from the browser popup.'}
-                </p>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={bleConnecting}
-                    onClick={async () => {
-                      setBleConnecting(true);
-                      setBleError(null);
-                      try {
-                        await bleManager.connectRealDevice();
-                      } catch (e: any) {
-                        setBleError(e?.message || String(e));
-                      } finally {
-                        setBleConnecting(false);
-                      }
-                    }}
-                    className="min-h-[48px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
-                  >
-                    {bleConnecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bluetooth className="w-4 h-4" />}
-                    <span>
-                      {bleManager.connectionState === 'connected' && !bleManager.isSimulationMode
-                        ? uk ? 'Bluetooth підключено' : 'Bluetooth connected'
-                        : uk ? 'Підключитися по Bluetooth' : 'Connect via Bluetooth'}
-                    </span>
-                  </button>
-                </div>
-
-                {bleError && (
-                  <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400 font-semibold">
-                    {bleError}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* STEP CONTENT: Wi-Fi connection test */}
-            {currentStep?.id === 'wifi_test' && (
-              <div className="space-y-4">
-                <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {currentStep.title}
-                </h2>
-                <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  {uk
-                    ? 'Плата має бути в тій самій мережі, що й телефон або комп’ютер. Натисніть «Перевірити зв’язок», щоб сайт під’єднався до плати.'
-                    : 'The board must be on the same network as your phone or computer. Click "Test connection" to check if the website can reach the board.'}
-                </p>
-
-                <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-                  <div className="flex-1 space-y-1.5">
-                    <label htmlFor="boards-ip-input" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
-                      {uk ? 'IP-адреса плати у Wi-Fi' : 'Board Wi-Fi IP address'}
-                    </label>
-                    <input
-                      id="boards-ip-input"
-                      type="text"
-                      value={boardIp}
-                      onChange={(e) => {
-                        setBoardIp(e.target.value);
-                        setWifiTestState('idle');
-                      }}
-                      placeholder="192.168.1.100"
-                      className={`${inputClass} font-mono tabular-nums`}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={wifiTestState === 'checking'}
-                    onClick={handleTestWifiBoard}
-                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
-                  >
-                    {wifiTestState === 'checking' ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Wifi className="w-4 h-4" />
-                    )}
-                    <span>{uk ? 'Перевірити зв’язок' : 'Test connection'}</span>
-                  </button>
-                  <a
-                    href={boardUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[44px] px-4 py-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
-                    style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
-                  >
-                    <ExternalLink className="w-4 h-4 text-cyan-500" aria-hidden="true" />
-                    <span>{uk ? 'Веб-інтерфейс' : 'Web UI'}</span>
-                  </a>
-                </div>
-
-                {wifiTestState === 'ok' && (
-                  <div
-                    className={`rounded-xl border p-3.5 text-xs font-semibold flex items-start gap-2 ${
-                      isDark
-                        ? 'bg-emerald-950/35 border-emerald-700/50 text-emerald-200'
-                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>{wifiTestDetail}</span>
-                  </div>
-                )}
-
-                {wifiTestState === 'fail' && (
-                  <div
-                    className={`rounded-xl border p-3.5 text-xs font-semibold flex items-start gap-2 ${
-                      isDark
-                        ? 'bg-rose-950/35 border-rose-700/50 text-rose-200'
-                        : 'bg-rose-50 border-rose-200 text-rose-900'
-                    }`}
-                  >
-                    <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>
-                      {wifiTestDetail ||
-                        (uk
-                          ? 'Перевірте, чи плата під живленням і чи правильний пароль.'
-                          : 'Check that the board is powered on and the password is correct.')}
-                    </span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* STEP CONTENT: Update Existing Board (OTA or USB) */}
-            {currentStep?.id === 'update_action' && (
-              <div className="space-y-4">
-                <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {currentStep.title}
-                </h2>
-                <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  {uk
-                    ? 'Перевірте вибрану плату та версію прошивки, після чого запустіть оновлення. Перед перезаписом плати система запитає підтвердження.'
-                    : 'Review the selected board and firmware version, then start the update. You will be asked to confirm before overwriting the board.'}
-                </p>
-
-                <LegacyMqttBanner />
-                <HubOtaStatusBanner />
-
-                {selectedDiscoveredBoard && (
-                  <div
-                    className="rounded-xl border p-4 space-y-2 text-xs"
-                    style={{ borderColor: 'var(--border-card)', backgroundColor: 'var(--bg-card-alt)' }}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                        {selectedDiscoveredBoard.label}
-                      </span>
-                      <span className="font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                        {selectedDiscoveredBoard.currentVersion !== 'unknown'
-                          ? `v${selectedDiscoveredBoard.currentVersion}`
-                          : uk ? 'версія невідома' : 'unknown'}
-                        {selectedDiscoveredBoard.latestVersion !== '—'
-                          ? ` → v${selectedDiscoveredBoard.latestVersion}`
-                          : ''}
-                      </span>
-                    </div>
-                    {(() => {
-                      const entry = manifest?.images?.[target.key];
-                      const notes = resolveLocalizedNotes(entry, lang);
-                      if (!notes.text) return null;
-                      return (
-                        <p style={{ color: 'var(--text-muted)' }}>{notes.text}</p>
-                      );
-                    })()}
-                  </div>
-                )}
-
-                {hubOtaNotice && (
-                  <div className="rounded-xl border p-3 text-xs font-semibold" style={{ borderColor: 'var(--border-card)' }}>
-                    {hubOtaNotice}
-                  </div>
-                )}
-
-                {/* Action buttons depending on role & connection mode */}
-                <div className="flex flex-wrap items-center gap-3">
-                  {effectiveRole === 'hub' && connectionMode === 'wifi_mqtt' && (
+                  {/* Collapsible Advanced USB Options */}
+                  <div className="pt-2 border-t" style={{ borderColor: 'var(--border-card)' }}>
                     <button
                       type="button"
-                      onClick={() => setConfirmOverwrite({ open: true, kind: 'hub_mqtt_ota' })}
-                      className="min-h-[46px] px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                      onClick={() => setAdvancedOpen((v) => !v)}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
+                      style={{ color: 'var(--text-muted)' }}
                     >
-                      <Cloud className="w-4 h-4" aria-hidden="true" />
-                      <span>{uk ? 'Оновити Хаб через MQTT' : 'Update Hub via MQTT'}</span>
+                      {advancedOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                      <span>{tFlash.advancedToggle}</span>
                     </button>
+                    {advancedOpen && (
+                      <div className="mt-3 space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept=".bin"
+                            onChange={handleLocalFileChange}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
+                          >
+                            <FolderOpen className="w-3.5 h-3.5 text-cyan-500" aria-hidden="true" />
+                            <span>{tFlash.pickLocalBtn}</span>
+                          </button>
+                          {customFile && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCustomFile(null);
+                                setFlashAddress(0x0);
+                              }}
+                              className="min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                              style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>{tFlash.resetToGithubBtn}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <select
+                            value={flashAddress}
+                            onChange={(e) => setFlashAddress(Number(e.target.value) as 0x0 | 0x10000)}
+                            className={selectClass}
+                          >
+                            <option value={0x0}>{tFlash.addressMerged}</option>
+                            <option value={0x10000}>{tFlash.addressApp}</option>
+                          </select>
+                          <select
+                            value={baudrate}
+                            onChange={(e) => setBaudrate(Number(e.target.value) as 921600 | 460800 | 115200)}
+                            className={selectClass}
+                          >
+                            <option value={921600}>{tFlash.baudFast}</option>
+                            <option value={460800}>{tFlash.baudStable}</option>
+                            <option value={115200}>{tFlash.baudMaxStable}</option>
+                          </select>
+                        </div>
+
+                        <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={eraseAll}
+                            onChange={(e) => setEraseAll(e.target.checked)}
+                            className="w-4 h-4 accent-cyan-600"
+                          />
+                          <span>{tFlash.eraseAllLabel}</span>
+                        </label>
+
+                        {flashLogs.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
+                              <span className="inline-flex items-center gap-1">
+                                <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{tFlash.logLabel}</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => espWebFlasher.clearLogs()}
+                                className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                <span>{tFlash.clearLog}</span>
+                              </button>
+                            </div>
+                            <pre className="h-36 overflow-y-auto rounded-xl bg-slate-950 text-slate-200 p-2.5 text-[11px] font-mono whitespace-pre-wrap break-all">
+                              {flashLogs.join('\n')}
+                            </pre>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* WINDOW: Direct Bluetooth Connect */}
+              {currentStep?.id === 'ble_connect' && (
+                <div className="space-y-4">
+                  <BoardTopologySvg
+                    role={effectiveRole}
+                    board={board}
+                    connectionMode="ble"
+                    isDark={isDark}
+                    uk={uk}
+                  />
+                  <p className="text-xs sm:text-sm leading-relaxed text-center max-w-xl mx-auto" style={{ color: 'var(--text-muted)' }}>
+                    {uk
+                      ? 'Підійдіть на 3–5 метрів до батареї з увімкненим Bluetooth і натисніть кнопку нижче.'
+                      : 'Stand within 3–5 meters of your battery with Bluetooth enabled and press the button below.'}
+                  </p>
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      disabled={bleConnecting}
+                      onClick={async () => {
+                        setBleConnecting(true);
+                        setBleError(null);
+                        try {
+                          await bleManager.connectRealDevice();
+                        } catch (e: any) {
+                          setBleError(e?.message || String(e));
+                        } finally {
+                          setBleConnecting(false);
+                        }
+                      }}
+                      className="min-h-[48px] px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      {bleConnecting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bluetooth className="w-4 h-4" />}
+                      <span>
+                        {bleManager.connectionState === 'connected' && !bleManager.isSimulationMode
+                          ? uk ? 'Bluetooth підключено' : 'Bluetooth connected'
+                          : uk ? 'Підключитися по Bluetooth' : 'Connect via Bluetooth'}
+                      </span>
+                    </button>
+                  </div>
+                  {bleError && (
+                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400 font-semibold">
+                      {bleError}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* WINDOW: Wi-Fi Reachability Check */}
+              {currentStep?.id === 'wifi_test' && (
+                <div className="space-y-4">
+                  <BoardTopologySvg
+                    role={effectiveRole}
+                    board={board}
+                    connectionMode={connectionMode}
+                    isDark={isDark}
+                    uk={uk}
+                  />
+                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {uk
+                      ? 'Плата має бути в тій самій мережі, що й телефон або комп’ютер. Натисніть «Перевірити зв’язок».'
+                      : 'The board must be on the same network as your phone or computer. Click "Test connection".'}
+                  </p>
+                  <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                    <div className="flex-1 space-y-1.5">
+                      <label htmlFor="boards-ip-input" className="block text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                        {uk ? 'IP-адреса плати' : 'Board IP address'}
+                      </label>
+                      <input
+                        id="boards-ip-input"
+                        type="text"
+                        value={boardIp}
+                        onChange={(e) => {
+                          setBoardIp(e.target.value);
+                          setWifiTestState('idle');
+                        }}
+                        placeholder="192.168.1.100"
+                        className={`${inputClass} font-mono tabular-nums`}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={wifiTestState === 'checking'}
+                      onClick={handleTestWifiBoard}
+                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
+                    >
+                      {wifiTestState === 'checking' ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Wifi className="w-4 h-4" />
+                      )}
+                      <span>{uk ? 'Перевірити зв’язок' : 'Test connection'}</span>
+                    </button>
+                    <a
+                      href={boardUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[44px] px-4 py-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
+                      style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
+                    >
+                      <ExternalLink className="w-4 h-4 text-cyan-500" aria-hidden="true" />
+                      <span>{uk ? 'Веб-інтерфейс' : 'Web UI'}</span>
+                    </a>
+                  </div>
+
+                  {wifiTestState === 'ok' && (
+                    <div
+                      className={`rounded-xl border p-3.5 text-xs font-semibold flex items-start gap-2 ${
+                        isDark
+                          ? 'bg-emerald-950/35 border-emerald-700/50 text-emerald-200'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{wifiTestDetail}</span>
+                    </div>
+                  )}
+                  {wifiTestState === 'fail' && (
+                    <div
+                      className={`rounded-xl border p-3.5 text-xs font-semibold flex items-start gap-2 ${
+                        isDark
+                          ? 'bg-rose-950/35 border-rose-700/50 text-rose-200'
+                          : 'bg-rose-50 border-rose-200 text-rose-900'
+                      }`}
+                    >
+                      <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        {wifiTestDetail ||
+                          (uk
+                            ? 'Перевірте, чи плата під живленням і чи правильний пароль.'
+                            : 'Check that the board is powered on and the password is correct.')}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* WINDOW: Update Existing Board */}
+              {currentStep?.id === 'update_action' && (
+                <div className="space-y-4">
+                  <LegacyMqttBanner />
+                  <HubOtaStatusBanner />
+
+                  {selectedDiscoveredBoard && (
+                    <div
+                      className="rounded-xl border p-4 space-y-1.5 text-xs"
+                      style={{ borderColor: 'var(--border-card)', backgroundColor: 'var(--bg-card-alt)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                          {selectedDiscoveredBoard.label}
+                        </span>
+                        <span className="font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                          {selectedDiscoveredBoard.currentVersion !== 'unknown'
+                            ? `v${selectedDiscoveredBoard.currentVersion}`
+                            : uk ? 'версія невідома' : 'unknown'}
+                          {selectedDiscoveredBoard.latestVersion !== '—'
+                            ? ` → v${selectedDiscoveredBoard.latestVersion}`
+                            : ''}
+                        </span>
+                      </div>
+                      {(() => {
+                        const entry = manifest?.images?.[target.key];
+                        const notes = resolveLocalizedNotes(entry, lang);
+                        if (!notes.text) return null;
+                        return <p style={{ color: 'var(--text-muted)' }}>{notes.text}</p>;
+                      })()}
+                    </div>
                   )}
 
-                  <a
-                    href={otaAppUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[46px] px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-2"
-                    style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
-                  >
-                    <Download className="w-4 h-4 text-cyan-500" aria-hidden="true" />
-                    <span>
-                      {uk
-                        ? `Завантажити ${target.appFile} (для Wi-Fi OTA)`
-                        : `Download ${target.appFile} (for Wi-Fi OTA)`}
-                    </span>
-                  </a>
+                  {hubOtaNotice && (
+                    <div className="rounded-xl border p-3 text-xs font-semibold" style={{ borderColor: 'var(--border-card)' }}>
+                      {hubOtaNotice}
+                    </div>
+                  )}
 
-                  <button
-                    type="button"
-                    disabled={!webSerialSupported || isFlashing}
-                    onClick={() => setConfirmOverwrite({ open: true, kind: 'usb_flash' })}
-                    className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 disabled:opacity-45 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
-                  >
-                    <Usb className="w-4 h-4" aria-hidden="true" />
-                    <span>{uk ? 'Прошити через USB-кабель' : 'Flash via USB cable'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {effectiveRole === 'hub' && connectionMode === 'wifi_mqtt' && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmOverwrite({ open: true, kind: 'hub_mqtt_ota' })}
+                        className="min-h-[46px] px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <Cloud className="w-4 h-4" aria-hidden="true" />
+                        <span>{uk ? 'Оновити Хаб через MQTT' : 'Update Hub via MQTT'}</span>
+                      </button>
+                    )}
+
+                    <a
+                      href={otaAppUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[46px] px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-2"
+                      style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
+                    >
+                      <Download className="w-4 h-4 text-cyan-500" aria-hidden="true" />
+                      <span>
+                        {uk
+                          ? `Завантажити ${target.appFile}`
+                          : `Download ${target.appFile}`}
+                      </span>
+                    </a>
+
+                    <button
+                      type="button"
+                      disabled={!webSerialSupported || isFlashing}
+                      onClick={() => setConfirmOverwrite({ open: true, kind: 'usb_flash' })}
+                      className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 disabled:opacity-45 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Usb className="w-4 h-4" aria-hidden="true" />
+                      <span>{uk ? 'Прошити по USB' : 'Flash via USB'}</span>
+                    </button>
+                  </div>
+
+                  {effectiveRole === 'node' && (
+                    <div className="pt-3 border-t" style={{ borderColor: 'var(--border-card)' }}>
+                      <NodesOtaTab
+                        isDark={isDark}
+                        manifest={manifest}
+                        onNavigateToMqtt={() => {
+                          setConnectionMode('wifi_mqtt');
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {flashUiError && (
+                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400 font-semibold">
+                      {flashUiError}
+                    </div>
+                  )}
                 </div>
+              )}
+            </div>
 
-                {/* Node batch/single OTA section when updating a node */}
-                {effectiveRole === 'node' && (
-                  <div className="pt-3 border-t" style={{ borderColor: 'var(--border-card)' }}>
-                    <NodesOtaTab
-                      isDark={isDark}
-                      manifest={manifest}
-                      onNavigateToMqtt={() => {
-                        setConnectionMode('wifi_mqtt');
-                        setStepIndex(1);
-                      }}
-                    />
-                  </div>
-                )}
-
-                {flashUiError && (
-                  <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400 font-semibold">
-                    {flashUiError}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Step Navigation Footer: Back & Next */}
-            <div className="pt-4 border-t flex items-center justify-between gap-3" style={{ borderColor: 'var(--border-card)' }}>
+            {/* Bottom Back / Next Navigation Bar inside the Step Window */}
+            <div
+              className="pt-4 border-t flex items-center justify-between gap-3"
+              style={{ borderColor: 'var(--border-card)' }}
+            >
               <button
                 type="button"
                 disabled={clampedStepIndex === 0}
                 onClick={() => setStepIndex((i) => Math.max(0, i - 1))}
-                className="min-h-[44px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="min-h-[44px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                 style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
               >
                 <ArrowLeft className="w-4 h-4" aria-hidden="true" />
@@ -2340,15 +2930,15 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                 <button
                   type="button"
                   onClick={() => setStepIndex((i) => Math.min(steps.length - 1, i + 1))}
-                  className="min-h-[44px] px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <span>{uk ? 'Далі' : 'Next'}</span>
                   <ArrowRight className="w-4 h-4" aria-hidden="true" />
                 </button>
               ) : (
-                <span className="text-xs font-semibold inline-flex items-center gap-1.5 text-emerald-500">
+                <span className="text-xs font-bold inline-flex items-center gap-1.5 text-emerald-500 whitespace-nowrap shrink-0">
                   <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                  <span>{uk ? 'Останній крок' : 'Final step'}</span>
+                  <span>{uk ? 'Завершальний крок' : 'Final step'}</span>
                 </span>
               )}
             </div>
@@ -2356,7 +2946,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
         </div>
       )}
 
-      {/* Mandatory Overwrite Confirmation Dialog / Підтвердження перед перезаписом плати */}
+      {/* Mandatory Overwrite Confirmation Dialog */}
       {confirmOverwrite.open && (
         <div
           role="dialog"
