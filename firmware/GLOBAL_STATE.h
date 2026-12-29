@@ -297,6 +297,7 @@ inline uint32_t repeaterDedupCount = 0;
 inline uint8_t selectedHubNode = 1;
 #if defined(FW_ROLE_NODE)
 inline uint16_t hubReservedSlotsMask = 0;       // Bit (id-1) = reserved on Hub (1..10)
+inline uint8_t  hubSlotOwners[MESH_MAX_NODES] = {0}; // 0=free, 1=Hub, 2..10=owner Node ID
 inline bool     hubReservedMaskValid = false;
 inline unsigned long lastHubReservedMaskMs = 0;
 inline uint16_t nodeOfflineSelectedMask = 0;    // Bit (id-1) = slot picked while Hub was unreachable
@@ -842,6 +843,7 @@ void clearHubBatterySlot(uint8_t slot1to10);
 void setHubLocalBatEnabled(bool enabled);
 uint16_t getHubReservedSlotsMask();
 const char* getHubSlotReserveReason(uint8_t idx0to9);
+void getHubSlotOwnerInfo(uint8_t idx0to9, uint8_t& outOwnerNodeId, String& outOwnerNodeName);
 void saveHubBreakerTotalA(uint16_t amps);
 float getHubTotalAbsCurrent();
 void updateHubTotalLoadState(unsigned long nowMs);

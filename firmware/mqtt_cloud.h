@@ -407,7 +407,7 @@ inline void mqttPublishOtaStatus(const char* state, const String& msg) {
 inline void mqttPublishState() {
   if (!mqttClient.connected()) return;
 
-  PSRAM_JSON_DOC(doc, 16384);
+  PSRAM_JSON_DOC(doc, 32768);
   doc["hubId"] = getHardwareHubId();
   doc["role"] = deviceRole;
   doc["channel"] = hubChannel;
@@ -443,9 +443,18 @@ inline void mqttPublishState() {
   float totalPower = 0.0f;
   float totalCap = 0.0f;
   float remCap = 0.0f;
+  float sumVoltage = 0.0f;
+  float minVoltage = 0.0f;
+  float maxVoltage = 0.0f;
+  float totalCurrent = 0.0f;
+  uint32_t sumSoc = 0;
+  int voltCnt = 0;
+  int onlineBmsCnt = 0;
   int onlineCnt = 0;
   int knownCnt = 0;
-  JsonArray arr = doc.createNestedArray("nodes");
+  JsonArray batArr = doc.createNestedArray("batteries");
+  // Deprecated alias kept temporarily for backward compatibility; will be removed in a future release.
+  JsonArray legacyNodesArr = doc.createNestedArray("nodes");
 
   if (hubNodes != nullptr) {
     unsigned long now = millis();
@@ -462,12 +471,22 @@ inline void mqttPublishState() {
       if (online) {
         onlineCnt++;
         if (st.bmsConnected) {
+          onlineBmsCnt++;
           totalPower += pwr;
           totalCap += st.capacityTotal;
           remCap += st.capacityRemaining;
+          totalCurrent += st.current;
+          sumSoc += st.soc;
+          if (st.totalVoltage > 0.0f) {
+            sumVoltage += st.totalVoltage;
+            if (voltCnt == 0 || st.totalVoltage < minVoltage) minVoltage = st.totalVoltage;
+            if (voltCnt == 0 || st.totalVoltage > maxVoltage) maxVoltage = st.totalVoltage;
+            voltCnt++;
+          }
         }
       }
-      JsonObject o = arr.createNestedObject();
+      PSRAM_JSON_DOC(batDoc, 2048);
+      JsonObject o = batDoc.to<JsonObject>();
       o["id"] = i + 1;
       if (isLocalHubSlot) o["local"] = true;
       o["known"] = known;
@@ -481,8 +500,13 @@ inline void mqttPublishState() {
       String effVer = (st.fwVersion[0] && strcmp(st.fwVersion, "unknown") != 0)
         ? String(st.fwVersion)
         : (liveDev && liveDev->fwVersion[0] ? String(liveDev->fwVersion) : String(st.fwVersion));
+      uint8_t ownerNodeId = 0;
+      String ownerNodeName;
+      getHubSlotOwnerInfo((uint8_t)i, ownerNodeId, ownerNodeName);
       o["name"] = effName;
       o["bmsName"] = String(st.bmsName);
+      o["ownerNodeId"] = ownerNodeId;
+      o["ownerNodeName"] = ownerNodeName;
       o["online"] = online;
       o["boardOnline"] = boardOnline;
       o["bmsConnected"] = online && st.bmsConnected;
@@ -525,14 +549,42 @@ inline void mqttPublishState() {
       for (uint8_t c = 0; c < st.cellCount && c < 24; c++) {
         cArr.add(st.cellVoltages[c]);
       }
+      batArr.add(batDoc.as<JsonObjectConst>());
+      legacyNodesArr.add(batDoc.as<JsonObjectConst>());
+
+      if (online || isLocalHubSlot) {
+        o["hubId"] = getHardwareHubId();
+        o["batteryId"] = i + 1;
+        o["uptimeSec"] = (unsigned long)(now / 1000UL);
+        if (nowSec > 1700000000) {
+          o["ts"] = (uint32_t)nowSec;
+        }
+        char batTopic[32];
+        snprintf(batTopic, sizeof(batTopic), "battery/%d/state", i + 1);
+        String batOut;
+        serializeJson(batDoc, batOut);
+        if (!mqttClient.publish(mqttTopic(batTopic).c_str(), batOut.c_str(), true)) {
+          Serial.printf("[MQTT] Battery #%d state publish failed: len=%u, buf=%u\n",
+                        i + 1, (unsigned)batOut.length(), (unsigned)mqttClient.getBufferSize());
+        }
+      }
     }
   }
 
+  doc["avgVoltage"] = (voltCnt > 0) ? (sumVoltage / (float)voltCnt) : 0.0f;
+  doc["minVoltage"] = (voltCnt > 0) ? minVoltage : 0.0f;
+  doc["maxVoltage"] = (voltCnt > 0) ? maxVoltage : 0.0f;
+  doc["totalCurrent"] = totalCurrent;
+  doc["avgSoc"] = (onlineBmsCnt > 0) ? ((float)sumSoc / (float)onlineBmsCnt) : 0.0f;
   doc["totalPower"] = totalPower;
   doc["totalCapacityAh"] = totalCap;
   doc["remainingCapacityAh"] = remCap;
   doc["onlineCount"] = onlineCnt;
-  doc["knownCount"] = (hubNodes != nullptr) ? knownCnt : getHubKnownCount();
+  doc["onlineBmsCount"] = onlineBmsCnt;
+  doc["maxBatteries"] = MESH_MAX_NODES;
+  int effKnownCnt = (hubNodes != nullptr) ? knownCnt : (int)getHubKnownCount();
+  doc["knownCount"] = effKnownCnt;
+  doc["totalCount"] = effKnownCnt;
   doc["breakerTotalA"] = hubBreakerTotalA;
   doc["totalLoadState"] = hubTotalLoadState;
   doc["reservedMask"] = getHubReservedSlotsMask();
@@ -2437,7 +2489,7 @@ inline void mqttReconnectNonBlocking() {
     mqttTlsClient.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
     mqttClient.setServer(mqttHost.c_str(), targetPort);
     mqttClient.setCallback(onMqttMessage);
-    mqttClient.setBufferSize(12288);
+    mqttClient.setBufferSize(24576);
     mqttClient.setSocketTimeout(5);
     mqttClientConfigured = true;
   }

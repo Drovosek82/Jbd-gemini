@@ -408,7 +408,7 @@ inline void handleApiNodes() {
   markWebActivity();
   sendCorsHeaders();
 
-  PSRAM_JSON_DOC(doc, 5120);
+  PSRAM_JSON_DOC(doc, 6144);
   doc["role"] = deviceRole;
   doc["lang"] = STR_LANG_CODE;
   doc["channel"] = hubChannel;
@@ -479,6 +479,11 @@ inline void handleApiNodes() {
         : (liveDev && liveDev->fwVersion[0] ? String(liveDev->fwVersion) : (st.fwVersion[0] ? String(st.fwVersion) : ""));
       o["name"] = sanitizeJsonString(effName);
       o["bmsName"] = sanitizeJsonString(String(st.bmsName));
+      uint8_t ownerNodeId = 0;
+      String ownerNodeName;
+      getHubSlotOwnerInfo((uint8_t)i, ownerNodeId, ownerNodeName);
+      o["ownerNodeId"] = ownerNodeId;
+      o["ownerNodeName"] = sanitizeJsonString(ownerNodeName);
       o["online"] = online;
       o["boardOnline"] = boardOnline;
       o["bmsConnected"] = online && st.bmsConnected;
@@ -629,6 +634,10 @@ inline void handleApiNodes() {
 #if defined(FW_ROLE_NODE)
   doc["hubReservedMask"] = hubReservedSlotsMask;
   doc["hubReservedKnown"] = isHubReservedMaskFresh();
+  JsonArray ownersArr = doc.createNestedArray("hubSlotOwners");
+  for (int i = 0; i < MESH_MAX_NODES; i++) {
+    ownersArr.add(hubSlotOwners[i]);
+  }
   doc["localUsedMask"] = getNodeLocalUsedSlotsMask(-1);
   doc["nodeConflictMask"] = getNodeConflictingSlotsMask();
   doc["unverifiedSlotsMask"] = nodeOfflineSelectedMask;
@@ -686,10 +695,14 @@ inline void handleApiDevices() {
     const char* roleCode = (d.role == ROLE_WIFI_HUB) ? "hub" : (d.role == ROLE_REPEATER ? "repeater" : "node");
 
     JsonObject o = arr.createNestedObject();
+    uint8_t devOwnerId = (d.role == ROLE_WIFI_HUB) ? 1 : ((d.role == ROLE_BMS_NODE) ? d.nodeId : 0);
     o["mac"] = macStr;
     o["role"] = d.role;
     o["roleCode"] = roleCode;
-    o["name"] = String(d.name);
+    o["nodeId"] = devOwnerId;
+    o["ownerNodeId"] = devOwnerId;
+    o["ownerNodeName"] = sanitizeJsonString(String(d.name));
+    o["name"] = sanitizeJsonString(String(d.name));
     o["fwVersion"] = String(d.fwVersion);
     o["imageKey"] = String(d.imageKey);
     o["bmsCount"] = d.bmsCount;

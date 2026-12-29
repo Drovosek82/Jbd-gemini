@@ -2893,9 +2893,17 @@ function fmtHubNodeOwnerLabel(n) {
   if (!n) return '';
   const isLoc = !!n.local || Number(n.id) === 1;
   if (isLoc) return '{{Хаб (локальна)||Hub (local)}}';
+  const oid = Number(n.ownerNodeId || 0);
+  const oname = n.ownerNodeName && !isDefaultBatName(n.ownerNodeName) ? String(n.ownerNodeName).trim() : '';
   const macFull = String(n.boundMac || n.mac || '').trim();
-  const dev = findHubDevByMac(macFull);
   const macShort = shortMacStr(macFull);
+  if (oid >= 2) {
+    return '{{Нод||Node}} #' + oid + (oname ? ' · ' + oname : (macShort ? ' · ' + macShort : ''));
+  }
+  if (oname) {
+    return '{{Нод||Node}}: ' + oname + (macShort ? ' · ' + macShort : '');
+  }
+  const dev = findHubDevByMac(macFull);
   const devName = dev && dev.name && !isDefaultBatName(dev.name) ? String(dev.name).trim() : '';
   if (devName) return '{{Нод||Node}}: ' + devName + (macShort ? ' · ' + macShort : '');
   if (macShort) return '{{Нод||Node}}: ' + macShort;
@@ -2971,9 +2979,14 @@ function loadHubDevices() {
             }
             if (!defSlot) defSlot = 2;
             const selId = 'devBind_' + macNorm.replace(/[^A-F0-9]/g, '');
-            const opts = [2,3,4,5,6,7,8,9,10].map(sid =>
-              `<option value="${sid}"${sid === defSlot ? ' selected' : ''}>#${sid}${boundSet.has(sid) ? ' ({{зайнято||bound}})' : ''}</option>`
-            ).join('');
+            const opts = [2,3,4,5,6,7,8,9,10].map(sid => {
+              const bNode = nodesSnap.find(n => n && Number(n.id) === sid);
+              const bOwnerId = bNode ? Number(bNode.ownerNodeId || 0) : 0;
+              const takenTxt = boundSet.has(sid)
+                ? (bOwnerId >= 2 ? (' ({{зайнято нодом #||taken by Node #}}' + bOwnerId + ')') : ' ({{зайнято||bound}})')
+                : '';
+              return `<option value="${sid}"${sid === defSlot ? ' selected' : ''}>#${sid}${takenTxt}</option>`;
+            }).join('');
             bindHtml = `<select id="${selId}" style="padding:3px 6px;border-radius:6px;background:var(--sur);color:var(--txt);border:1px solid var(--brd);font-size:10px;font-weight:700">${opts}</select>` +
               `<button type="button" class="bat-bind" style="padding:4px 8px;font-size:10px" onclick="bindHubNode(document.getElementById('${selId}').value,'${escHtml(macNorm)}')">{{Прив’язати||Bind}}</button>`;
           }
@@ -3676,6 +3689,7 @@ let nodeSlotsState = [
   { slot: 2, mac: '', name: '', virtualNodeId: 0, connected: false, soc: 0, voltage: 0 }
 ];
 let hubReservedMask = 0;
+let hubSlotOwners = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 let hubReservedKnown = false;
 let localUsedMask = 0;
 let nodeConflictMask = 0;
@@ -3685,6 +3699,7 @@ let primaryNodeIdState = 2;
 function applyNodeReservationState(d) {
   if (!d) return;
   if (d.hubReservedMask !== undefined) hubReservedMask = Number(d.hubReservedMask) || 0;
+  if (Array.isArray(d.hubSlotOwners)) hubSlotOwners = d.hubSlotOwners.map(x => Number(x) || 0);
   if (d.hubReservedKnown !== undefined) hubReservedKnown = !!d.hubReservedKnown;
   if (d.localUsedMask !== undefined) localUsedMask = Number(d.localUsedMask) || 0;
   if (d.nodeConflictMask !== undefined) nodeConflictMask = Number(d.nodeConflictMask) || 0;
@@ -3766,7 +3781,10 @@ function renderNodeSlotIdGrid() {
       sub = '{{конфлікт||conflict}}';
     } else if (isTakenByOther) {
       cls += ' taken';
-      sub = '{{зайнято (хаб)||taken (Hub)}}';
+      const ownerId = Number(hubSlotOwners[id - 1] || 0);
+      sub = (ownerId >= 2 && ownerId <= 10)
+        ? ('{{зайнято нодом #||taken by Node #}}' + ownerId)
+        : '{{зайнято (хаб)||taken (Hub)}}';
       dis = true;
     } else if (isSel) {
       cls += ' on';
@@ -3844,6 +3862,10 @@ function validateNodeSlotId(slotIdx, nid) {
       return '{{Дублікат номера батареї: уже використовується у слоті ||Duplicate battery number: already used by slot }}' + (Number(dup.slot) + 1);
     }
     if (isSlotIdReservedOnHubForSlot(slotIdx, nid)) {
+      const ownerId = Number(hubSlotOwners[nid - 1] || 0);
+      if (ownerId >= 2 && ownerId <= 10) {
+        return '{{Батарея #||Battery #}}' + nid + ' {{вже зайнята нодом #||is already taken by Node #}}' + ownerId;
+      }
       return '{{Батарея #||Battery #}}' + nid + ' {{вже зайнята на хабі||is already taken on the Hub}}';
     }
   }

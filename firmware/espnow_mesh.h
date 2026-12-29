@@ -370,7 +370,8 @@ struct MeshHeartbeatPayload {
   uint8_t  wifiChannel;
   uint32_t hubTimestamp;
   uint8_t  hubIp[4];
-  uint16_t reservedSlotsMask;   // Optional tail: bit (id-1) = reserved on Hub (1..10)
+  uint16_t reservedSlotsMask;           // Optional tail v1: bit (id-1) = reserved on Hub (1..10)
+  uint8_t  slotOwners[MESH_MAX_NODES];  // Optional tail v2: 0=free, 1=Hub, 2..10=owner Node ID
 };
 
 struct MeshCmdMosfetPayload {
@@ -723,6 +724,16 @@ inline void fillHubHeartbeatPayload(MeshHeartbeatPayload& hb, unsigned long nowM
     hb.hubIp[3] = localIP[3];
   }
   hb.reservedSlotsMask = getHubReservedSlotsMask();
+  for (uint8_t i = 0; i < MESH_MAX_NODES; i++) {
+    if ((hb.reservedSlotsMask & (uint16_t)(1u << i)) == 0) {
+      hb.slotOwners[i] = 0;
+      continue;
+    }
+    uint8_t oid = 0;
+    String oname;
+    getHubSlotOwnerInfo(i, oid, oname);
+    hb.slotOwners[i] = oid;
+  }
 }
 
 inline bool forgetHubNode(uint8_t nodeId) {
@@ -777,6 +788,7 @@ struct HubDeviceEntry {
   unsigned long lastSeenMs;
   uint16_t      usedSlotsMask; // BMS battery slots (1..10) currently enabled on this Node
   bool          bound;         // True if this Node board MAC is bound to this Hub
+  uint8_t       nodeId;        // Board primary ID (1=Hub, 2..10=Node, 0=unknown/Repeater)
 };
 
 #pragma pack(push, 1)
@@ -979,6 +991,29 @@ inline void _saveHubBoundMacsNvs() {
   p.end();
 }
 
+struct HubDeviceNodeIdPersist {
+  uint8_t mac[6];
+  uint8_t nodeId;
+};
+
+inline void _saveHubDeviceNodeIdsNvs() {
+  HubDeviceNodeIdPersist buf[HUB_DEVICES_MAX];
+  memset(buf, 0, sizeof(buf));
+  int w = 0;
+  for (int i = 0; i < HUB_DEVICES_MAX && w < HUB_DEVICES_MAX; i++) {
+    if (!hubDevices[i].used || hubDevices[i].role != ROLE_BMS_NODE) continue;
+    if (hubDevices[i].nodeId < 2 || hubDevices[i].nodeId > MESH_MAX_NODES) continue;
+    if (!isMacNonZero(hubDevices[i].mac)) continue;
+    memcpy(buf[w].mac, hubDevices[i].mac, 6);
+    buf[w].nodeId = hubDevices[i].nodeId;
+    w++;
+  }
+  Preferences p;
+  p.begin("hub_devs", false);
+  p.putBytes("node_ids", buf, sizeof(buf));
+  p.end();
+}
+
 inline bool isHubDeviceMacBound(const uint8_t mac[6]) {
   if (!mac || !isMacNonZero(mac)) return false;
   for (int i = 0; i < HUB_DEVICES_MAX; i++) {
@@ -1116,6 +1151,7 @@ inline void refreshHubSelfDevice() {
   }
   HubDeviceEntry& d = hubDevices[idx];
   d.role = ROLE_WIFI_HUB;
+  d.nodeId = 1;
   String selfName = nodeName.length() > 0 ? nodeName : String("Wi-Fi Hub");
   strncpy(d.name, selfName.c_str(), sizeof(d.name) - 1);
   d.name[sizeof(d.name) - 1] = '\0';
@@ -1135,6 +1171,54 @@ inline void refreshHubSelfDevice() {
   d.uptimeSec = (uint32_t)(millis() / 1000UL);
   d.lastSeenMs = millis();
   if (d.lastSeenMs == 0) d.lastSeenMs = 1;
+}
+
+inline void getHubSlotOwnerInfo(uint8_t idx0to9, uint8_t& outOwnerNodeId, String& outOwnerNodeName) {
+  outOwnerNodeId = 0;
+  outOwnerNodeName = "";
+  if (idx0to9 >= MESH_MAX_NODES) return;
+  if (idx0to9 == 0 && hubLocalBatEnabled) {
+    outOwnerNodeId = 1;
+    outOwnerNodeName = nodeName.length() > 0 ? nodeName : String("Wi-Fi Hub");
+    return;
+  }
+  const uint8_t* ownerMacPtr = nullptr;
+  if (hubNodes != nullptr) {
+    const HubNodeState& st = hubNodes[idx0to9];
+    ownerMacPtr = st.hasOwnerMac ? st.ownerMac : ((idx0to9 >= 1 && st.hasBoundMac) ? st.boundMac : nullptr);
+  }
+  if (ownerMacPtr != nullptr && isMacNonZero(ownerMacPtr)) {
+    int dIdx = _findHubDeviceByMac(ownerMacPtr);
+    if (dIdx >= 0) {
+      outOwnerNodeId = hubDevices[dIdx].nodeId;
+      if (hubDevices[dIdx].name[0] != '\0') {
+        outOwnerNodeName = String(hubDevices[dIdx].name);
+      }
+    }
+    if (outOwnerNodeId == 0) {
+      for (int p = 0; p < MESH_DISCOVERY_MAX; p++) {
+        if (discoveredPeers[p].used &&
+            discoveredPeers[p].roleGuess == ROLE_BMS_NODE &&
+            discoveredPeers[p].nodeId >= 2 && discoveredPeers[p].nodeId <= MESH_MAX_NODES &&
+            memcmp(discoveredPeers[p].mac, ownerMacPtr, 6) == 0) {
+          outOwnerNodeId = discoveredPeers[p].nodeId;
+          break;
+        }
+      }
+    }
+    return;
+  }
+  uint16_t slotBit = (uint16_t)(1u << idx0to9);
+  for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+    const HubDeviceEntry& d = hubDevices[i];
+    if (!d.used || d.role != ROLE_BMS_NODE) continue;
+    if (!isHubDeviceOnline(d.lastSeenMs)) continue;
+    if ((d.usedSlotsMask & slotBit) != 0) {
+      outOwnerNodeId = d.nodeId;
+      if (d.name[0] != '\0') outOwnerNodeName = String(d.name);
+      return;
+    }
+  }
 }
 
 inline void loadHubDevices() {
@@ -1227,6 +1311,18 @@ inline void loadHubDevices() {
       }
     }
   }
+  size_t nidLen = p.getBytesLength("node_ids");
+  if (nidLen == sizeof(HubDeviceNodeIdPersist) * HUB_DEVICES_MAX) {
+    HubDeviceNodeIdPersist ids[HUB_DEVICES_MAX];
+    p.getBytes("node_ids", ids, sizeof(ids));
+    for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+      if (!isMacNonZero(ids[i].mac) || ids[i].nodeId < 2 || ids[i].nodeId > MESH_MAX_NODES) continue;
+      int slot = _findHubDeviceByMac(ids[i].mac);
+      if (slot >= 0 && hubDevices[slot].role == ROLE_BMS_NODE) {
+        hubDevices[slot].nodeId = ids[i].nodeId;
+      }
+    }
+  }
   p.end();
   if (migratedLegacy) {
     _saveHubBoundMacsNvs();
@@ -1238,7 +1334,7 @@ inline void loadHubDevices() {
   refreshHubSelfDevice();
 }
 
-inline void upsertHubDeviceFromInfo(const MeshDeviceInfoPayload& info, size_t payloadLen, const uint8_t* srcMac) {
+inline void upsertHubDeviceFromInfo(const MeshDeviceInfoPayload& info, size_t payloadLen, const uint8_t* srcMac, uint8_t hdrNodeId = 0) {
   uint8_t devMac[6];
   bool payloadMacOk = false;
   for (int b = 0; b < 6; b++) if (info.mac[b] != 0) payloadMacOk = true;
@@ -1314,6 +1410,17 @@ inline void upsertHubDeviceFromInfo(const MeshDeviceInfoPayload& info, size_t pa
         Serial.printf("[Hub] Slot #%u explicitly disabled on bound Node — removed cleanly\n", (unsigned)s);
       }
     }
+  }
+
+  if (info.role == ROLE_WIFI_HUB) {
+    d.nodeId = 1;
+  } else if (info.role == ROLE_BMS_NODE) {
+    if (hdrNodeId >= 2 && hdrNodeId <= MESH_MAX_NODES && d.nodeId != hdrNodeId) {
+      d.nodeId = hdrNodeId;
+      _saveHubDeviceNodeIdsNvs();
+    }
+  } else {
+    d.nodeId = 0;
   }
 
   if (persistChanged) {
@@ -2268,9 +2375,14 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       uint32_t hip = (uint32_t)IPAddress(hb.hubIp[0], hb.hubIp[1], hb.hubIp[2], hb.hubIp[3]);
       if (hip != 0) knownHubIp = hip;
     }
-    if (payloadLen >= sizeof(MeshHeartbeatPayload)) {
+    if (payloadLen >= offsetof(MeshHeartbeatPayload, slotOwners)) {
       bool wasFresh = isHubReservedMaskFresh();
       hubReservedSlotsMask = hb.reservedSlotsMask;
+      if (payloadLen >= sizeof(MeshHeartbeatPayload)) {
+        memcpy(hubSlotOwners, hb.slotOwners, MESH_MAX_NODES);
+      } else {
+        memset(hubSlotOwners, 0, sizeof(hubSlotOwners));
+      }
       hubReservedMaskValid = true;
       lastHubReservedMaskMs = millis();
       if (!wasFresh) {
@@ -2402,7 +2514,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       removeForeignPeerAndDevice(fMac);
       return;
     }
-    upsertHubDeviceFromInfo(di, payloadLen, srcMac);
+    upsertHubDeviceFromInfo(di, payloadLen, srcMac, hdr.nodeId);
     checkHubDeviceInfoSlotConflicts(di, payloadLen, hdr.nodeId, srcMac);
     return;
   }
