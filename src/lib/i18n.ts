@@ -922,6 +922,22 @@ export const translations = {
       passwordRequired: 'Введіть пароль керування.',
       forgetUser: 'Забути логін керування',
     },
+
+    pwa: {
+      installBtn: 'Встановити додаток',
+      installIosBtn: 'Як встановити на iPhone',
+      installedBadge: 'Додаток встановлено',
+      sectionTitle: 'Встановлення на телефон або ПК',
+      sectionDesc:
+        'Додайте JBD BMS на головний екран для миттєвого запуску без адресного рядка браузера.',
+      bannerTitle: 'Встановити JBD BMS',
+      bannerDesc: 'Швидкий запуск без адресного рядка та миттєве відкриття інтерфейсу.',
+      iosGuideTitle: 'Встановлення на iPhone або iPad',
+      iosStep1: 'У нижній панелі Safari натисніть кнопку «Поділитися».',
+      iosStep2: 'Прогорніть список і виберіть «На початковий екран».',
+      iosBannerHint: 'У Safari натисніть «Поділитися», а потім «На початковий екран».',
+      close: 'Закрити',
+    },
   },
 
   en: {
@@ -1787,6 +1803,22 @@ export const translations = {
         'Separate account for sending control commands. The password is never stored in the browser and is requested before every switch toggle, settings write, or firmware update.',
       passwordRequired: 'Enter the control password.',
       forgetUser: 'Forget control username',
+    },
+
+    pwa: {
+      installBtn: 'Install app',
+      installIosBtn: 'How to install on iPhone',
+      installedBadge: 'App installed',
+      sectionTitle: 'Install on phone or desktop',
+      sectionDesc:
+        'Add JBD BMS to your home screen for instant launch without the browser address bar.',
+      bannerTitle: 'Install JBD BMS',
+      bannerDesc: 'Fast launch without the address bar and instant interface startup.',
+      iosGuideTitle: 'Install on iPhone or iPad',
+      iosStep1: 'In the Safari toolbar, tap the Share button.',
+      iosStep2: 'Scroll down and choose "Add to Home Screen".',
+      iosBannerHint: 'In Safari, tap Share and then "Add to Home Screen".',
+      close: 'Close',
     },
   },
 };

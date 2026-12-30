@@ -14,6 +14,7 @@ import { DataStoragePage } from './components/DataStoragePage';
 import { BleConnectModal } from './components/BleConnectModal';
 import { ControlLoginModal } from './components/ControlLoginModal';
 import { AlertToast } from './components/AlertToast';
+import { InstallPrompt } from './components/InstallPrompt';
 import { bleManager } from './lib/bleManager';
 import { esp32WifiService } from './lib/esp32WifiService';
 import { mqttCloudService } from './lib/mqttCloudService';
@@ -356,6 +357,9 @@ export default function App() {
 
       {/* Global Alert Toast Popups */}
       <AlertToast />
+
+      {/* Unobtrusive PWA Install Banner */}
+      <InstallPrompt />
     </div>
   );
 }

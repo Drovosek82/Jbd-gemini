@@ -21,6 +21,7 @@ import { mqttCloudService } from '../lib/mqttCloudService';
 import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { InfoTip } from './InfoTip';
+import { InstallButton } from './InstallButton';
 
 interface MorePageProps {
   onNavigate: (tabId: string) => void;
@@ -285,6 +286,9 @@ export const MorePage: React.FC<MorePageProps> = ({ onNavigate }) => {
           </div>
         </div>
       </section>
+
+      {/* Install PWA App Section */}
+      <InstallButton variant="card" />
 
       {/* Advanced / Expert Mode Section */}
       <section className="jbd-card rounded-2xl p-5 space-y-3 shadow-sm">
