@@ -117,8 +117,9 @@ export function parseBasicInfoResponse(data: Uint8Array, currentBmsData?: Partia
 
   let softwareVersion = 'v2.5';
   let soc = 0;
-  let chargeMosEnabled = true;
-  let dischargeMosEnabled = true;
+  let chargeMosEnabled = false;
+  let dischargeMosEnabled = false;
+  let fetStatusKnown = false;
   let cellCountFromBasicInfo = 16;
   let ntcCount = 2;
   let tempOffset = 23;
@@ -130,6 +131,7 @@ export function parseBasicInfoResponse(data: Uint8Array, currentBmsData?: Partia
     const fetStatus = payload[20];
     chargeMosEnabled = (fetStatus & 0x01) !== 0;
     dischargeMosEnabled = (fetStatus & 0x02) !== 0;
+    fetStatusKnown = true;
     cellCountFromBasicInfo = payload[21] || 14;
     ntcCount = payload[22] || 2;
     soc = payload[23];
@@ -139,9 +141,12 @@ export function parseBasicInfoResponse(data: Uint8Array, currentBmsData?: Partia
     const softwareVersionByte = payload[18];
     softwareVersion = `v${(softwareVersionByte >> 4)}.${softwareVersionByte & 0x0F}`;
     soc = payload[19];
-    const fetStatus = payload[20];
-    chargeMosEnabled = (fetStatus & 0x01) !== 0;
-    dischargeMosEnabled = (fetStatus & 0x02) !== 0;
+    if (payload.length > 20) {
+      const fetStatus = payload[20];
+      chargeMosEnabled = (fetStatus & 0x01) !== 0;
+      dischargeMosEnabled = (fetStatus & 0x02) !== 0;
+      fetStatusKnown = true;
+    }
     cellCountFromBasicInfo = payload[21] || 16;
     ntcCount = payload[22] || 2;
     tempOffset = 23;
@@ -188,6 +193,8 @@ export function parseBasicInfoResponse(data: Uint8Array, currentBmsData?: Partia
     soc,
     chargeMosEnabled,
     dischargeMosEnabled,
+    fetStatusKnown,
+    fetUpdatedAtMs: fetStatusKnown ? Date.now() : 0,
     temperatures,
     cells,
     ...(cellCountFromBasicInfo > 0 && !currentBmsData?.cellCount ? { cellCount: cellCountFromBasicInfo } : {}),

@@ -22,7 +22,7 @@ import {
 } from '../lib/esp32WifiService';
 import { appSettings } from '../lib/appSettings';
 import { currentLimits } from '../lib/currentLimits';
-import { langManager } from '../lib/i18n';
+import { langManager, translations } from '../lib/i18n';
 import { InfoTip } from './InfoTip';
 
 interface MqttCloudControlPanelProps {
@@ -222,9 +222,20 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   const knownNodes = esp32WifiService.nodesList.filter((n) => isNodeVisibleInFleet(n, true));
   const nodeInfo = knownNodes.find((n) => n.id === selectedNode) || knownNodes[0];
   const nodeOnline = Boolean(nodeInfo?.online && nodeInfo?.bmsConnected);
-  const curFet = nodeInfo?.fetStatus ?? 0;
+  const tCtrl = translations[langManager.lang].fleetHome.controls;
+  const nodeFetKnown = Boolean(nodeOnline && nodeInfo?.fetStatus !== undefined && Number.isFinite(nodeInfo.fetStatus));
+  const curFet = nodeFetKnown ? nodeInfo!.fetStatus! : 0;
   const curChgOn = (curFet & 1) === 1;
   const curDsgOn = (curFet & 2) === 2;
+  const nodeAgeSec = Math.max(
+    typeof nodeInfo?.lastSeenSec === 'number' && nodeInfo.lastSeenSec < 9999 ? nodeInfo.lastSeenSec : 0,
+    mqttCloudService.lastUpdateMs > 0
+      ? Math.max(0, Math.floor((Date.now() - mqttCloudService.lastUpdateMs) / 1000))
+      : 9999
+  );
+  const nodeFetStale = !nodeFetKnown || nodeAgeSec > 10;
+  const fmtNodeFet = (on: boolean) =>
+    !nodeFetKnown ? tCtrl.statusUnknown : nodeFetStale ? tCtrl.statusStale : on ? tCtrl.onWord : tCtrl.offWord;
 
   useEffect(() => {
     if (knownNodes.length > 0 && !knownNodes.some((n) => n.id === selectedNode)) {
@@ -269,19 +280,20 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
 
   const handleMosfetToggle = (nextChg: boolean, nextDsg: boolean) => {
     if (isCmdBlocked || !allowMosfet || !nodeOnline) return;
+    const curLine = `${tCtrl.currentStateLabel}: ${tCtrl.chargeShort} — ${fmtNodeFet(curChgOn)}, ${tCtrl.dischargeShort} — ${fmtNodeFet(curDsgOn)}.`;
+    const msg = uk
+      ? `Вузол ${selectedNode}\n${curLine}\n\nПеремкнути ключі: Заряд — ${nextChg ? tCtrl.onWord : tCtrl.offWord}, Розряд — ${nextDsg ? tCtrl.onWord : tCtrl.offWord}?`
+      : `Node ${selectedNode}\n${curLine}\n\nChange switches: Charge — ${nextChg ? tCtrl.onWord : tCtrl.offWord}, Discharge — ${nextDsg ? tCtrl.onWord : tCtrl.offWord}?`;
+    if (!window.confirm(msg)) return;
     if (!isCtrlConn) {
       mqttCloudService.runWithControlAuth(
         () => runMosfetCommand(nextChg, nextDsg),
         uk
-          ? `Вузол ${selectedNode}: ${nextChg ? 'CHG увімк' : 'CHG вимк'}, ${nextDsg ? 'DSG увімк' : 'DSG вимк'}`
-          : `Node ${selectedNode}: ${nextChg ? 'CHG ON' : 'CHG OFF'}, ${nextDsg ? 'DSG ON' : 'DSG OFF'}`
+          ? `Вузол ${selectedNode}: ${tCtrl.chargeShort} — ${nextChg ? tCtrl.onWord : tCtrl.offWord}, ${tCtrl.dischargeShort} — ${nextDsg ? tCtrl.onWord : tCtrl.offWord}`
+          : `Node ${selectedNode}: ${tCtrl.chargeShort} — ${nextChg ? tCtrl.onWord : tCtrl.offWord}, ${tCtrl.dischargeShort} — ${nextDsg ? tCtrl.onWord : tCtrl.offWord}`
       );
       return;
     }
-    const msg = uk
-      ? `Вузол ${selectedNode}: перемкнути ключі заряду/розряду — Заряд: ${nextChg ? 'УВІМК' : 'ВИМК'}, Розряд: ${nextDsg ? 'УВІМК' : 'ВИМК'}?`
-      : `Node ${selectedNode}: change charge/discharge switches — Charge: ${nextChg ? 'ON' : 'OFF'}, Discharge: ${nextDsg ? 'ON' : 'OFF'}?`;
-    if (!window.confirm(msg)) return;
     void runMosfetCommand(nextChg, nextDsg);
   };
 
@@ -604,8 +616,8 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             <InfoTip term="mosfet" />
           </h4>
           {nodeOnline && (
-            <span className="text-[11px] font-mono opacity-80">
-              CHG: {curChgOn ? 'ON' : 'OFF'} · DSG: {curDsgOn ? 'ON' : 'OFF'}
+            <span className={`text-[11px] font-semibold ${nodeFetStale ? 'text-amber-400' : 'opacity-80'}`}>
+              {tCtrl.chargeShort}: {fmtNodeFet(curChgOn)} · {tCtrl.dischargeShort}: {fmtNodeFet(curDsgOn)}
             </span>
           )}
         </div>
@@ -633,7 +645,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             onClick={() => handleMosfetToggle(!curChgOn, curDsgOn)}
             className="px-3.5 py-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
           >
-            {uk ? `Заряд (CHG): ${curChgOn ? 'вимкнути' : 'увімкнути'}` : `Charge (CHG): turn ${curChgOn ? 'OFF' : 'ON'}`}
+            {uk ? `${tCtrl.chargeShort}: ${curChgOn ? 'вимкнути' : 'увімкнути'}` : `${tCtrl.chargeShort}: turn ${curChgOn ? 'OFF' : 'ON'}`}
           </button>
           <button
             type="button"
@@ -641,7 +653,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             onClick={() => handleMosfetToggle(curChgOn, !curDsgOn)}
             className="px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
           >
-            {uk ? `Розряд (DSG): ${curDsgOn ? 'вимкнути' : 'увімкнути'}` : `Discharge (DSG): turn ${curDsgOn ? 'OFF' : 'ON'}`}
+            {uk ? `${tCtrl.dischargeShort}: ${curDsgOn ? 'вимкнути' : 'увімкнути'}` : `${tCtrl.dischargeShort}: turn ${curDsgOn ? 'OFF' : 'ON'}`}
           </button>
           <span
             className={`text-[11px] font-semibold ${isCtrlConn ? 'text-emerald-400' : 'opacity-70'}`}

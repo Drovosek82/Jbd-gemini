@@ -1303,8 +1303,13 @@ export class BmsBleManager {
         ? {
             chargeMosEnabled: (rec.fetStatus & 0x01) !== 0,
             dischargeMosEnabled: (rec.fetStatus & 0x02) !== 0,
+            fetStatusKnown: true,
+            fetUpdatedAtMs: tsMs,
           }
-        : {}),
+        : {
+            fetStatusKnown: false,
+            fetUpdatedAtMs: 0,
+          }),
       ...(typeof rec.protectionStatus === 'number'
         ? { protection: parseProtectionStatus(rec.protectionStatus) }
         : {}),
@@ -1597,6 +1602,8 @@ export class BmsBleManager {
               ? {
                   chargeMosEnabled: (respJson.fetStatus & 0x01) !== 0,
                   dischargeMosEnabled: (respJson.fetStatus & 0x02) !== 0,
+                  fetStatusKnown: true,
+                  fetUpdatedAtMs: Date.now(),
                 }
               : {}),
             ...(typeof respJson.protectionStatus === 'number'

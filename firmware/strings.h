@@ -261,6 +261,10 @@
   #define STR_PROT_CAUSE_SCP           "short circuit"
   #define STR_PROT_CAUSE_AFE           "AFE/IC error"
 
+  // Safety & Remote Access Errors
+  #define STR_ERR_MUTEX_INIT           "Critical error: failed to initialize BMS data lock (mutex). Restarting in 10 s..."
+  #define STR_ERR_REMOTE_AUTH_REQUIRED "Password required for remote access"
+
 #else
   #define STR_LANG_CODE                "uk"
 
@@ -515,5 +519,9 @@
   #define STR_PROT_CAUSE_TEMP          "температура"
   #define STR_PROT_CAUSE_SCP           "коротке замикання (КЗ)"
   #define STR_PROT_CAUSE_AFE           "помилка AFE/IC"
+
+  // Safety & Remote Access Errors
+  #define STR_ERR_MUTEX_INIT           "Критична помилка: не вдалося створити блокування даних BMS (mutex). Перезапуск через 10 с..."
+  #define STR_ERR_REMOTE_AUTH_REQUIRED "Для віддаленого доступу потрібен пароль"
 #endif
 

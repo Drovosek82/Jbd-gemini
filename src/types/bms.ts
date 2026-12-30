@@ -31,6 +31,8 @@ export interface BmsData {
   productionDate: string; // YYYY-MM-DD
   chargeMosEnabled: boolean;
   dischargeMosEnabled: boolean;
+  fetStatusKnown?: boolean;
+  fetUpdatedAtMs?: number;
   temperatures: number[]; // Celcius array (NTC1, NTC2...)
   cellCount: number;
   cells: CellInfo[];

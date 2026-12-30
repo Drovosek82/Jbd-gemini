@@ -14,9 +14,59 @@
 #include "espnow_mesh.h"
 #include "html_page.h"
 
-// ─── CORS helper ──────────────────────────────────────────
+// ─── Forward declaration for auth checks ──────────────────
+inline bool isLocalHttpClient();
+
+// ─── CORS helper (allow configured appUrl & local LAN origins only) ─
+inline bool isLocalCorsOrigin(const String& origin) {
+  String lower = origin;
+  lower.toLowerCase();
+  if (lower.startsWith("http://localhost") || lower.startsWith("https://localhost")) return true;
+  if (lower.startsWith("http://127.") || lower.startsWith("https://127.")) return true;
+  if (lower.startsWith("http://10.") || lower.startsWith("https://10.")) return true;
+  if (lower.startsWith("http://192.168.") || lower.startsWith("https://192.168.")) return true;
+  if (lower.startsWith("http://169.254.") || lower.startsWith("https://169.254.")) return true;
+  if (lower.startsWith("http://172.") || lower.startsWith("https://172.")) {
+    int dot1 = lower.indexOf('.');
+    int dot2 = lower.indexOf('.', dot1 + 1);
+    if (dot1 > 0 && dot2 > dot1) {
+      int second = lower.substring(dot1 + 1, dot2).toInt();
+      if (second >= 16 && second <= 31) return true;
+    }
+  }
+  int hostStart = lower.indexOf("://");
+  if (hostStart > 0) {
+    String rest = lower.substring(hostStart + 3);
+    int slashIdx = rest.indexOf('/');
+    if (slashIdx >= 0) rest = rest.substring(0, slashIdx);
+    int colonIdx = rest.indexOf(':');
+    if (colonIdx >= 0) rest = rest.substring(0, colonIdx);
+    if (rest.endsWith(".local")) return true;
+  }
+  return false;
+}
+
+inline bool isAllowedCorsOrigin(const String& origin) {
+  if (origin.length() == 0) return false;
+  if (isLocalCorsOrigin(origin)) return true;
+  if (mqttAppUrl.length() > 0) {
+    String normCfg = mqttAppUrl;
+    normCfg.trim();
+    while (normCfg.endsWith("/")) normCfg.remove(normCfg.length() - 1);
+    String normOri = origin;
+    normOri.trim();
+    while (normOri.endsWith("/")) normOri.remove(normOri.length() - 1);
+    if (normCfg.length() > 0 && normOri.equalsIgnoreCase(normCfg)) return true;
+  }
+  return false;
+}
+
 inline void sendCorsHeaders() {
-  server.sendHeader("Access-Control-Allow-Origin", "*");
+  String origin = server.header("Origin");
+  if (origin.length() > 0 && isAllowedCorsOrigin(origin)) {
+    server.sendHeader("Access-Control-Allow-Origin", origin);
+    server.sendHeader("Vary", "Origin");
+  }
   server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   server.sendHeader("Access-Control-Allow-Headers", "Content-Type, X-Hub-Secret, Authorization");
 }
@@ -793,7 +843,7 @@ inline void handleApiDevicesBind() {
   MeshHeartbeatPayload hb;
   fillHubHeartbeatPayload(hb, millis());
   sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
-  delay(40);
+  safeYieldDelay(40);
 
   bool acked = false;
   uint8_t ackStatus = 255;
@@ -947,7 +997,7 @@ inline void handleApiNodesBind() {
   MeshHeartbeatPayload hb;
   fillHubHeartbeatPayload(hb, millis());
   sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
-  delay(40);
+  safeYieldDelay(40);
 
   bool acked = false;
   uint8_t ackStatus = 255;
@@ -1115,6 +1165,14 @@ inline void handleApiHubBreaker() {
 inline void handleData() {
   markWebActivity();
   sendCorsHeaders();
+  if (!isLocalHttpClient()) {
+    if (mqttPass.length() == 0 ||
+        !server.authenticate(mqttUser.length() > 0 ? mqttUser.c_str() : "admin", mqttPass.c_str())) {
+      server.sendHeader("WWW-Authenticate", "Basic realm=\"JBD BMS\"");
+      server.send(401, "application/json", jsonErr(STR_ERR_REMOTE_AUTH_REQUIRED));
+      return;
+    }
+  }
 
   StaticJsonDocument<4096> doc;
   doc["role"] = deviceRole;
@@ -1442,6 +1500,14 @@ inline void handleApiCloud() {
   markWebActivity();
   sendCorsHeaders();
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+  if (!isLocalHttpClient()) {
+    if (mqttPass.length() == 0 ||
+        !server.authenticate(mqttUser.length() > 0 ? mqttUser.c_str() : "admin", mqttPass.c_str())) {
+      server.sendHeader("WWW-Authenticate", "Basic realm=\"JBD BMS\"");
+      server.send(401, "application/json", jsonErr(STR_ERR_REMOTE_AUTH_REQUIRED));
+      return;
+    }
+  }
 
   if (server.method() == HTTP_GET) {
     StaticJsonDocument<1024> doc;
@@ -1650,6 +1716,17 @@ inline bool isLocalHttpClient() {
   return false;
 }
 
+inline bool requireRemoteAuth() {
+  if (isLocalHttpClient()) return true;
+  if (mqttPass.length() == 0 ||
+      !server.authenticate(mqttUser.length() > 0 ? mqttUser.c_str() : "admin", mqttPass.c_str())) {
+    server.sendHeader("WWW-Authenticate", "Basic realm=\"JBD BMS\"");
+    server.send(401, "application/json", jsonErr(STR_ERR_REMOTE_AUTH_REQUIRED));
+    return false;
+  }
+  return true;
+}
+
 // ─── handleControl — GET /control?cmd=mos&state=0-3 ───────
 inline void handleControl() {
   markWebActivity();
@@ -1660,6 +1737,7 @@ inline void handleControl() {
 #else
   String cmd = server.arg("cmd");
   if (cmd == "mos") {
+    if (!requireRemoteAuth()) return;
     if (!isLocalHttpClient() && !mqttAllowMosfet) {
       server.send(403, "application/json", "{\"status\":\"error\",\"error\":\"disabled\"}");
       return;
@@ -2114,6 +2192,8 @@ inline void handleSystem() {
   doc["psram_size"] = ESP.getPsramSize();
   doc["psram_free"] = ESP.getFreePsram();
   doc["heap_free"] = ESP.getFreeHeap();
+  doc["heap_min_free"] = ESP.getMinFreeHeap();
+  doc["heap_max_alloc"] = ESP.getMaxAllocHeap();
   doc["heap_total"] = ESP.getHeapSize();
   doc["cpu_freq_mhz"] = ESP.getCpuFreqMHz();
   String response;
@@ -2302,7 +2382,7 @@ inline void handleUpdateResponse() {
     otaUploadOk = false;
     otaErrorMsg = "";
     server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"Updated. Rebooting...\"}");
-    delay(500);
+    safeYieldDelay(500);
     ESP.restart();
     return;
   }
@@ -2724,15 +2804,15 @@ inline void handleBMSPostEEPROM() {
       enterFactoryMode(0);
       if (doc.containsKey("manufacturer")) {
         writeBmsStringReg(REG_MANUFACTURER, doc["manufacturer"].as<String>(), 0);
-        delay(40);
+        safeYieldDelay(40);
       }
       if (doc.containsKey("device_name")) {
         writeBmsStringReg(REG_DEVICE_NAME, doc["device_name"].as<String>(), 0);
-        delay(40);
+        safeYieldDelay(40);
       }
       if (doc.containsKey("barcode")) {
         writeBmsStringReg(REG_BARCODE, doc["barcode"].as<String>(), 0);
-        delay(40);
+        safeYieldDelay(40);
       }
       exitFactoryModeSave(0);
     }
@@ -2785,15 +2865,15 @@ inline void handleBMSPostEEPROM() {
     enterFactoryMode(slot);
     if (doc.containsKey("manufacturer")) {
       writeBmsStringReg(REG_MANUFACTURER, doc["manufacturer"].as<String>(), slot);
-      delay(40);
+      safeYieldDelay(40);
     }
     if (doc.containsKey("device_name")) {
       writeBmsStringReg(REG_DEVICE_NAME, doc["device_name"].as<String>(), slot);
-      delay(40);
+      safeYieldDelay(40);
     }
     if (doc.containsKey("barcode")) {
       writeBmsStringReg(REG_BARCODE, doc["barcode"].as<String>(), slot);
-      delay(40);
+      safeYieldDelay(40);
     }
     exitFactoryModeSave(slot);
   }
@@ -2816,6 +2896,7 @@ inline void handleMOSFETPost() {
   server.send(400, "application/json", jsonErr(STR_ERR_REPEATER_NO_BMS));
   return;
 #else
+  if (!requireRemoteAuth()) return;
   if (!isLocalHttpClient() && !mqttAllowMosfet) {
     server.send(403, "application/json", "{\"status\":\"error\",\"error\":\"disabled\"}");
     return;
@@ -3098,7 +3179,7 @@ inline void handleApiDiag() {
   }
   mq["nextRetryMs"] = (uint32_t)retryMs;
   time_t nowEpoch = time(nullptr);
-  bool ntpOk = (nowEpoch > 1700000000L);
+  bool ntpOk = (nowEpoch > NTP_MIN_VALID_EPOCH);
   mq["ntpSynced"] = ntpOk;
   if (ntpOk) {
     struct tm tmUtc;
@@ -3249,7 +3330,7 @@ inline void handleApiBoardReset() {
   server.send(200, "application/json", "{\"status\":\"ok\",\"ok\":true,\"resetting\":true}");
   WiFiClient client = server.client();
   if (client) client.flush();
-  delay(350);
+  safeYieldDelay(350);
   resetBoardToNew();
 }
 
@@ -3289,7 +3370,7 @@ inline void handleApiEnterDownloadMode() {
   server.send(200, "application/json", "{\"status\":\"ok\",\"ok\":true,\"downloadMode\":true}");
   WiFiClient client = server.client();
   if (client) client.flush();
-  delay(200);
+  safeYieldDelay(200);
 
   REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
   esp_restart();
@@ -3485,7 +3566,7 @@ inline void initWebServer() {
                         (unsigned)pct, (unsigned)sent, (unsigned)totalSize);
         }
         if (written < toWrite) {
-          delay(4);
+          safeYieldDelay(4);
         }
         yield();
       } else {
@@ -3494,7 +3575,7 @@ inline void initWebServer() {
                         (unsigned)sent, (unsigned)totalSize);
           break;
         }
-        delay(10);
+        safeYieldDelay(10);
         yield();
       }
     }
@@ -3508,14 +3589,14 @@ inline void initWebServer() {
                   (unsigned)sent, (unsigned)totalSize,
                   (unsigned long)(millis() - startMs), client.connected() ? 1 : 0);
     if (sent >= totalSize) {
-      delay(80);
+      safeYieldDelay(80);
     }
   });
 #endif
   server.onNotFound(handleNotFound);
 
-  const char* headerkeys[] = {"Content-Length", "Range"};
-  server.collectHeaders(headerkeys, 2);
+  const char* headerkeys[] = {"Content-Length", "Range", "Origin", "Authorization"};
+  server.collectHeaders(headerkeys, 4);
 
   server.begin();
   webServerActive = true;

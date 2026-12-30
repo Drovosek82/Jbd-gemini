@@ -388,7 +388,8 @@ export function useEnergySource() {
       ? bleManager.history.map((h) => ({ p: h.power, t: h.timestamp }))
       : [];
 
-  // MOSFET control availability for selected node
+  // MOSFET state strictly from latest battery/node reply (no stale fallback to another node)
+  const MOSFET_STALE_MS = 10_000;
   const selectedNodeId = esp32WifiService.selectedNodeId;
   const selectedNode = nodes.find((n) => n.id === selectedNodeId);
   const selectedNodeOnline =
@@ -396,23 +397,84 @@ export function useEnergySource() {
     sourceKind === 'ble' ||
     Boolean(selectedNode && selectedNode.online);
 
-  const chargeEnabled =
-    selectedNode && selectedNode.fetStatus !== undefined
-      ? (selectedNode.fetStatus & 0x01) !== 0
-      : bms.chargeMosEnabled;
-  const dischargeEnabled =
-    selectedNode && selectedNode.fetStatus !== undefined
-      ? (selectedNode.fetStatus & 0x02) !== 0
-      : bms.dischargeMosEnabled;
+  const hasNodeFet = Boolean(
+    selectedNode && selectedNode.fetStatus !== undefined && Number.isFinite(selectedNode.fetStatus)
+  );
+  const hasBmsFet = bms.fetStatusKnown !== false && (bms.fetUpdatedAtMs ?? 0) > 0;
+  const useNodeFetSource = sourceKind === 'wifi' || sourceKind === 'mqtt_online' || sourceKind === 'mqtt_offline';
+
+  let mosfetKnown = false;
+  let mosfetAgeSec = 9999;
+  let chargeEnabled = false;
+  let dischargeEnabled = false;
+
+  if (sourceKind === 'demo') {
+    mosfetKnown = true;
+    mosfetAgeSec = 0;
+    chargeEnabled = hasNodeFet ? (selectedNode!.fetStatus! & 0x01) !== 0 : bms.chargeMosEnabled;
+    dischargeEnabled = hasNodeFet ? (selectedNode!.fetStatus! & 0x02) !== 0 : bms.dischargeMosEnabled;
+  } else if (useNodeFetSource) {
+    if (hasNodeFet && selectedNode?.online) {
+      mosfetKnown = true;
+      chargeEnabled = (selectedNode.fetStatus! & 0x01) !== 0;
+      dischargeEnabled = (selectedNode.fetStatus! & 0x02) !== 0;
+      const nodeLastSeenMs =
+        typeof selectedNode.lastSeenSec === 'number' && selectedNode.lastSeenSec < 9999
+          ? selectedNode.lastSeenSec * 1000
+          : 0;
+      const sourceAgeMs =
+        sourceKind === 'mqtt_online' || sourceKind === 'mqtt_offline'
+          ? mqttAgeMs
+          : lastWifiUpdateMs > 0
+          ? Math.max(0, nowMs - lastWifiUpdateMs)
+          : 0;
+      const effectiveAgeMs = Math.max(nodeLastSeenMs, Number.isFinite(sourceAgeMs) ? sourceAgeMs : MOSFET_STALE_MS + 1000);
+      mosfetAgeSec = Math.floor(effectiveAgeMs / 1000);
+    }
+  } else if (sourceKind === 'ble') {
+    if (bms.fetStatusKnown !== false) {
+      mosfetKnown = true;
+      chargeEnabled = bms.chargeMosEnabled;
+      dischargeEnabled = bms.dischargeMosEnabled;
+      const bleTs = bms.fetUpdatedAtMs && bms.fetUpdatedAtMs > 0 ? bms.fetUpdatedAtMs : lastBleUpdateMs;
+      mosfetAgeSec = bleTs > 0 ? Math.max(0, Math.floor((nowMs - bleTs) / 1000)) : 9999;
+    }
+  }
+
+  const mosfetStale = !mosfetKnown || mosfetAgeSec * 1000 > MOSFET_STALE_MS;
+
+  // Detect mismatch between app cached BMS object and real battery/node fetStatus (warning only, no auto-fix)
+  const mismatchDetails: string[] = [];
+  if (useNodeFetSource && hasNodeFet && hasBmsFet && selectedNode?.online) {
+    const nodeChg = (selectedNode!.fetStatus! & 0x01) !== 0;
+    const nodeDsg = (selectedNode!.fetStatus! & 0x02) !== 0;
+    const fmt = (on: boolean) => (on ? t.controls.onWord : t.controls.offWord);
+    if (nodeChg !== bms.chargeMosEnabled) {
+      mismatchDetails.push(
+        t.controls.mismatchDetail
+          .replace('{label}', t.controls.chargeShort)
+          .replace('{ui}', fmt(bms.chargeMosEnabled))
+          .replace('{bms}', fmt(nodeChg))
+      );
+    }
+    if (nodeDsg !== bms.dischargeMosEnabled) {
+      mismatchDetails.push(
+        t.controls.mismatchDetail
+          .replace('{label}', t.controls.dischargeShort)
+          .replace('{ui}', fmt(bms.dischargeMosEnabled))
+          .replace('{bms}', fmt(nodeDsg))
+      );
+    }
+  }
 
   const protWord =
     selectedNode && selectedNode.protectionStatus !== undefined
       ? selectedNode.protectionStatus
       : protectionToBitmask(bms.protection);
-  const chargeReason = !chargeEnabled
+  const chargeReason = mosfetKnown && !chargeEnabled
     ? decodeProtectionCausesText(protWord, 'chg', lang === 'uk')
     : '';
-  const dischargeReason = !dischargeEnabled
+  const dischargeReason = mosfetKnown && !dischargeEnabled
     ? decodeProtectionCausesText(protWord, 'dsg', lang === 'uk')
     : '';
 
@@ -533,6 +595,10 @@ export function useEnergySource() {
     mosfet: {
       chargeEnabled,
       dischargeEnabled,
+      isKnown: mosfetKnown,
+      isStale: mosfetStale,
+      ageSec: mosfetAgeSec,
+      mismatchDetails,
       chargeReason,
       dischargeReason,
       canControl: canControlMosfet,

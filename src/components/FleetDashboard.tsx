@@ -310,10 +310,14 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     return batName ? `${prefix} (${batName})` : prefix;
   })();
 
+  const fmtMosfetCur = (on: boolean) =>
+    !mosfet.isKnown ? t.controls.statusUnknown : mosfet.isStale ? t.controls.statusStale : on ? t.controls.onWord : t.controls.offWord;
+
   const handleToggleCharge = async () => {
     if (!mosfet.canControl || mosfet.busy) return;
     const nextChg = !mosfet.chargeEnabled;
-    const msg = `${mosfetTargetLabel}: ${nextChg ? t.controls.confirmChargeOn : t.controls.confirmChargeOff}`;
+    const curLine = `${t.controls.currentStateLabel}: ${t.controls.chargeShort} — ${fmtMosfetCur(mosfet.chargeEnabled)}, ${t.controls.dischargeShort} — ${fmtMosfetCur(mosfet.dischargeEnabled)}.`;
+    const msg = `${mosfetTargetLabel}\n${curLine}\n\n${nextChg ? t.controls.confirmChargeOn : t.controls.confirmChargeOff}`;
     if (!window.confirm(msg)) return;
     await mosfet.applyMosfet(nextChg, mosfet.dischargeEnabled, 'chg');
   };
@@ -321,7 +325,8 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   const handleToggleDischarge = async () => {
     if (!mosfet.canControl || mosfet.busy) return;
     const nextDsg = !mosfet.dischargeEnabled;
-    const msg = `${mosfetTargetLabel}: ${nextDsg ? t.controls.confirmDischargeOn : t.controls.confirmDischargeOff}`;
+    const curLine = `${t.controls.currentStateLabel}: ${t.controls.chargeShort} — ${fmtMosfetCur(mosfet.chargeEnabled)}, ${t.controls.dischargeShort} — ${fmtMosfetCur(mosfet.dischargeEnabled)}.`;
+    const msg = `${mosfetTargetLabel}\n${curLine}\n\n${nextDsg ? t.controls.confirmDischargeOn : t.controls.confirmDischargeOff}`;
     if (!window.confirm(msg)) return;
     await mosfet.applyMosfet(mosfet.chargeEnabled, nextDsg, 'dsg');
   };
@@ -549,162 +554,77 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   const devicesTotal = esp32WifiService.devicesRegistry.total;
   const tempWarnThreshold = bleManager.thresholds?.tempHigh ?? 45;
 
-  // ── EMPTY STATE WHEN COMPLETELY DISCONNECTED (no data yet, not demo) ──
-  if (isTrulyOffline) {
-    return (
-      <div className="space-y-5">
-        <header className="jbd-card rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 shadow-lg flex flex-wrap items-center justify-between gap-3">
+  return (
+    <div className="space-y-4 sm:space-y-5">
+      {/* Compact quick-connect strip when offline (keeps Home dashboard as start page) */}
+      {isTrulyOffline && (
+        <section
+          className="jbd-card rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border"
+          style={{ borderColor: 'rgba(34, 211, 238, 0.35)' }}
+          aria-label={uk ? 'Швидке підключення' : 'Quick connect'}
+        >
           <div className="flex items-center gap-3 min-w-0">
             <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border"
-              style={{
-                backgroundColor: 'rgba(34, 211, 238, 0.12)',
-                borderColor: 'rgba(34, 211, 238, 0.35)',
-                color: 'var(--accent-cyan)',
-              }}
-            >
-              <Zap className="w-5 h-5" aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2
-                  className="text-base sm:text-lg font-extrabold tracking-tight leading-tight truncate"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  {t.title}
-                </h2>
-                {expertMode && (
-                  <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold border border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300">
-                    {uk ? 'Експертний режим' : 'Expert mode'}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                {uk ? 'Підключіть систему, щоб побачити стан батарей' : 'Connect your system to view battery status'}
-              </p>
-            </div>
-          </div>
-          <SourceBadge kind={sourceKind} onClick={() => openConnect()} />
-        </header>
-
-        <section
-          className="jbd-card rounded-3xl p-5 sm:p-8 shadow-xl space-y-6 max-w-2xl mx-auto"
-          aria-labelledby="empty-state-heading"
-        >
-          <div className="text-center space-y-2">
-            <div
-              className="w-14 h-14 rounded-2xl mx-auto flex items-center justify-center border"
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border"
               style={{
                 backgroundColor: 'var(--bg-card-alt)',
                 borderColor: 'var(--border-card)',
                 color: 'var(--text-muted)',
               }}
             >
-              <WifiOff className="w-7 h-7" aria-hidden="true" />
+              <WifiOff className="w-4 h-4" aria-hidden="true" />
             </div>
-            <h3
-              id="empty-state-heading"
-              className="text-xl sm:text-2xl font-extrabold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {uk ? 'Немає з’єднання' : 'No connection'}
-            </h3>
-            <p className="text-sm leading-relaxed max-w-md mx-auto" style={{ color: 'var(--text-muted)' }}>
-              {uk
-                ? 'Виберіть зручний спосіб підключення до батарей або спробуйте режим ознайомлення без пристрою.'
-                : 'Choose how to connect to your batteries, or explore the app with demo data.'}
-            </p>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                {uk ? 'Пристрій ще не підключено' : 'No device connected yet'}
+              </div>
+              <p className="text-[11px] sm:text-xs" style={{ color: 'var(--text-muted)' }}>
+                {uk
+                  ? 'Оберіть спосіб підключення або увімкніть демо.'
+                  : 'Choose a connection method or start demo mode.'}
+              </p>
+            </div>
           </div>
-
-          <div className="grid grid-cols-1 gap-3">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => openConnect('ble')}
-              className="w-full min-h-[68px] p-4 rounded-2xl border text-left flex items-center gap-4 transition-all cursor-pointer hover:border-cyan-500/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
-              style={{
-                backgroundColor: 'var(--bg-card-alt)',
-                borderColor: 'var(--border-card)',
-              }}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:border-cyan-500/60"
+              style={{ backgroundColor: 'var(--bg-card-alt)', borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
             >
-              <div className="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-600 dark:text-cyan-400 shrink-0">
-                <Bluetooth className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-                  Bluetooth
-                </div>
-                <div className="text-xs leading-snug mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  {uk
-                    ? 'Пряме підключення поруч із батареєю (до 3–5 м).'
-                    : 'Direct connection when standing next to the battery (3–5 m).'}
-                </div>
-              </div>
+              <Bluetooth className="w-3.5 h-3.5 text-cyan-500" aria-hidden="true" />
+              <span>Bluetooth</span>
             </button>
-
             <button
               type="button"
               onClick={() => openConnect('wifi')}
-              className="w-full min-h-[68px] p-4 rounded-2xl border text-left flex items-center gap-4 transition-all cursor-pointer hover:border-cyan-500/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500"
-              style={{
-                backgroundColor: 'var(--bg-card-alt)',
-                borderColor: 'var(--border-card)',
-              }}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:border-cyan-500/60"
+              style={{ backgroundColor: 'var(--bg-card-alt)', borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
             >
-              <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/35 flex items-center justify-center text-sky-600 dark:text-sky-400 shrink-0">
-                <Wifi className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-                  Wi-Fi
-                </div>
-                <div className="text-xs leading-snug mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  {uk
-                    ? 'З’єднання з хабом або вузлом у домашній мережі (2,4 ГГц).'
-                    : 'Connect to the Hub or Node on your home Wi-Fi (2.4 GHz).'}
-                </div>
-              </div>
+              <Wifi className="w-3.5 h-3.5 text-sky-500" aria-hidden="true" />
+              <span>Wi-Fi</span>
             </button>
-
             <button
               type="button"
               onClick={() => openConnect('cloud')}
-              className="w-full min-h-[68px] p-4 rounded-2xl border text-left flex items-center gap-4 transition-all cursor-pointer hover:border-emerald-500/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-              style={{
-                backgroundColor: 'var(--bg-card-alt)',
-                borderColor: 'var(--border-card)',
-              }}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:border-emerald-500/60"
+              style={{ backgroundColor: 'var(--bg-card-alt)', borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
             >
-              <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
-                <Cloud className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm sm:text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-                  {uk ? 'Хмара (MQTT)' : 'Cloud (MQTT)'}
-                </div>
-                <div className="text-xs leading-snug mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  {uk
-                    ? 'Перегляд стану батарей через інтернет звідки завгодно.'
-                    : 'Monitor your batteries over the internet from anywhere.'}
-                </div>
-              </div>
+              <Cloud className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
+              <span>{uk ? 'Хмара' : 'Cloud'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleStartDemo}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{uk ? 'Демо' : 'Demo'}</span>
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={handleStartDemo}
-            className="w-full min-h-[52px] px-5 py-3.5 rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm sm:text-base shadow-lg flex items-center justify-center gap-2 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-          >
-            <Sparkles className="w-5 h-5 shrink-0" aria-hidden="true" />
-            <span>{uk ? 'Спробувати демо без пристрою' : 'Try demo without a device'}</span>
-          </button>
         </section>
-      </div>
-    );
-  }
+      )}
 
-  return (
-    <div className="space-y-4 sm:space-y-5">
       {/* 1. HEADER */}
       <header className="jbd-card rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 shadow-lg flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -1491,7 +1411,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   className="text-xs font-semibold mt-0.5"
                   style={{
                     color:
-                      mosfet.pendingWhich === 'chg'
+                      mosfet.pendingWhich === 'chg' || mosfet.isStale
                         ? 'var(--accent-amber)'
                         : mosfet.chargeEnabled
                         ? 'var(--accent-emerald)'
@@ -1499,12 +1419,16 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   }}
                 >
                   {mosfet.pendingWhich === 'chg'
-                    ? `${uk ? 'Виконується…' : 'Executing…'} (${mosfet.chargeEnabled ? t.controls.enabled : t.controls.disabled})`
+                    ? `${uk ? 'Виконується…' : 'Executing…'} (${fmtMosfetCur(mosfet.chargeEnabled)})`
+                    : !mosfet.isKnown
+                    ? t.controls.statusUnknown
+                    : mosfet.isStale
+                    ? t.controls.statusStale
                     : mosfet.chargeEnabled
                     ? t.controls.enabled
                     : t.controls.disabled}
                 </div>
-                {!mosfet.chargeEnabled && mosfet.chargeReason && (
+                {!mosfet.isStale && !mosfet.chargeEnabled && mosfet.chargeReason && (
                   <div className="text-[11px] mt-1 leading-snug" style={{ color: 'var(--accent-amber)' }}>
                     {uk ? 'Захист' : 'Protection'}: {mosfet.chargeReason}
                   </div>
@@ -1516,15 +1440,15 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 type="button"
                 role="switch"
                 aria-checked={mosfet.dischargeEnabled}
-                aria-label={`${t.controls.dischargeTitle}: ${mosfet.dischargeEnabled ? t.controls.enabled : t.controls.disabled}`}
+                aria-label={`${t.controls.dischargeTitle}: ${fmtMosfetCur(mosfet.dischargeEnabled)}`}
                 disabled={!mosfet.canControl || mosfet.busy}
                 onClick={handleToggleDischarge}
                 className="min-h-[108px] p-3.5 sm:p-4 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                 style={{
-                  backgroundColor: mosfet.dischargeEnabled
+                  backgroundColor: mosfet.dischargeEnabled && !mosfet.isStale
                     ? 'rgba(34, 211, 238, 0.10)'
                     : 'var(--bg-card-alt)',
-                  borderColor: mosfet.dischargeEnabled
+                  borderColor: mosfet.dischargeEnabled && !mosfet.isStale
                     ? 'rgba(34, 211, 238, 0.50)'
                     : 'var(--border-card)',
                 }}
@@ -1533,10 +1457,10 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   <div
                     className="w-9 h-9 rounded-lg flex items-center justify-center"
                     style={{
-                      backgroundColor: mosfet.dischargeEnabled
+                      backgroundColor: mosfet.dischargeEnabled && !mosfet.isStale
                         ? 'rgba(34, 211, 238, 0.18)'
                         : 'rgba(141, 162, 189, 0.12)',
-                      color: mosfet.dischargeEnabled ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                      color: mosfet.dischargeEnabled && !mosfet.isStale ? 'var(--accent-cyan)' : 'var(--text-muted)',
                     }}
                   >
                     <Power className="w-5 h-5" aria-hidden="true" />
@@ -1544,8 +1468,8 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   <span
                     className="w-11 h-6 rounded-full p-0.5 transition-colors flex items-center shrink-0"
                     style={{
-                      backgroundColor: mosfet.dischargeEnabled ? '#0891b2' : '#64748b',
-                      justifyContent: mosfet.dischargeEnabled ? 'flex-end' : 'flex-start',
+                      backgroundColor: mosfet.isStale ? '#d97706' : mosfet.dischargeEnabled ? '#0891b2' : '#64748b',
+                      justifyContent: mosfet.dischargeEnabled && !mosfet.isStale ? 'flex-end' : 'flex-start',
                     }}
                   >
                     <span className="w-5 h-5 rounded-full bg-white shadow-sm" />
@@ -1558,7 +1482,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   className="text-xs font-semibold mt-0.5"
                   style={{
                     color:
-                      mosfet.pendingWhich === 'dsg'
+                      mosfet.pendingWhich === 'dsg' || mosfet.isStale
                         ? 'var(--accent-amber)'
                         : mosfet.dischargeEnabled
                         ? 'var(--accent-cyan)'
@@ -1566,18 +1490,42 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   }}
                 >
                   {mosfet.pendingWhich === 'dsg'
-                    ? `${uk ? 'Виконується…' : 'Executing…'} (${mosfet.dischargeEnabled ? t.controls.enabled : t.controls.disabled})`
+                    ? `${uk ? 'Виконується…' : 'Executing…'} (${fmtMosfetCur(mosfet.dischargeEnabled)})`
+                    : !mosfet.isKnown
+                    ? t.controls.statusUnknown
+                    : mosfet.isStale
+                    ? t.controls.statusStale
                     : mosfet.dischargeEnabled
                     ? t.controls.enabled
                     : t.controls.disabled}
                 </div>
-                {!mosfet.dischargeEnabled && mosfet.dischargeReason && (
+                {!mosfet.isStale && !mosfet.dischargeEnabled && mosfet.dischargeReason && (
                   <div className="text-[11px] mt-1 leading-snug" style={{ color: 'var(--accent-amber)' }}>
                     {uk ? 'Захист' : 'Protection'}: {mosfet.dischargeReason}
                   </div>
                 )}
               </button>
             </div>
+
+            {mosfet.mismatchDetails.length > 0 && (
+              <div
+                role="alert"
+                className="mt-3 rounded-xl p-2.5 text-xs space-y-1 border"
+                style={{
+                  backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                  borderColor: 'rgba(245, 158, 11, 0.45)',
+                  color: 'var(--accent-amber)',
+                }}
+              >
+                <div className="font-bold flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{t.controls.mismatchTitle}</span>
+                </div>
+                {mosfet.mismatchDetails.map((line, idx) => (
+                  <div key={idx}>{line}</div>
+                ))}
+              </div>
+            )}
 
             {mosfet.error && (
               <div

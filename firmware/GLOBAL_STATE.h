@@ -18,6 +18,20 @@
 #if !defined(FW_ROLE_REPEATER)
 #include <NimBLEDevice.h>
 #endif
+#ifndef NTP_MIN_VALID_EPOCH
+static constexpr time_t NTP_MIN_VALID_EPOCH = 1700000000;
+#endif
+inline unsigned long lastHeapLogMs = 0;
+
+// Non-blocking-friendly delay helper that yields to Wi-Fi/FreeRTOS tasks
+inline void safeYieldDelay(uint32_t ms) {
+  unsigned long start = millis();
+  while ((uint32_t)(millis() - start) < ms) {
+    yield();
+    delay(1);
+  }
+}
+
 #include "diagnostics.h"
 
 // ─── PSRAM Allocator for large ArduinoJson docs (v6 & v7) ─
@@ -506,7 +520,7 @@ inline void otaTracePush(const char* fmt, ...) { (void)fmt; }
 
 inline uint32_t otaNowTs() {
   time_t nowSec = time(nullptr);
-  if (nowSec > 1700000000) return (uint32_t)nowSec;
+  if (nowSec > NTP_MIN_VALID_EPOCH) return (uint32_t)nowSec;
   return (uint32_t)(millis() / 1000UL);
 }
 

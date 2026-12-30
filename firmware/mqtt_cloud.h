@@ -352,7 +352,7 @@ inline void mqttPublishUnifiedOtaStatus(bool force) {
   doc["error"] = otaStatusError;
   {
     time_t nowSec = time(nullptr);
-    if (nowSec > 1700000000) {
+    if (nowSec > NTP_MIN_VALID_EPOCH) {
       doc["ts"] = (uint32_t)nowSec;
     } else {
       doc["uptime"] = (uint32_t)(millis() / 1000UL);
@@ -436,7 +436,7 @@ inline void mqttPublishState() {
   doc["wifiInfo"] = wifiConnected ? localIP.toString() : "";
   doc["uptimeSec"] = (unsigned long)(millis() / 1000UL);
   time_t nowSec = time(nullptr);
-  if (nowSec > 1700000000) {
+  if (nowSec > NTP_MIN_VALID_EPOCH) {
     doc["ts"] = (uint32_t)nowSec;
   }
 
@@ -573,7 +573,7 @@ inline void mqttPublishState() {
         o["hubId"] = getHardwareHubId();
         o["batteryId"] = i + 1;
         o["uptimeSec"] = (unsigned long)(now / 1000UL);
-        if (nowSec > 1700000000) {
+        if (nowSec > NTP_MIN_VALID_EPOCH) {
           o["ts"] = (uint32_t)nowSec;
         }
         char batTopic[32];
@@ -730,7 +730,7 @@ inline void mqttPublishState() {
 inline String otaAppendCacheBuster(const String& url) {
   time_t nowSec = time(nullptr);
   char tsBuf[28];
-  if (nowSec > 1700000000) {
+  if (nowSec > NTP_MIN_VALID_EPOCH) {
     snprintf(tsBuf, sizeof(tsBuf), "%lu%03lu", (unsigned long)nowSec, (unsigned long)(millis() % 1000UL));
   } else {
     snprintf(tsBuf, sizeof(tsBuf), "%lu", (unsigned long)millis());
@@ -1036,7 +1036,7 @@ inline void rememberMqttCmdId(const String& id) {
 
 inline void mqttPublishAudit(const String& id, const char* cmd, int node, bool ok, bool verified, const String& err) {
   time_t nowSec = time(nullptr);
-  uint32_t ts = (nowSec > 1700000000) ? (uint32_t)nowSec : (uint32_t)(millis() / 1000UL);
+  uint32_t ts = (nowSec > NTP_MIN_VALID_EPOCH) ? (uint32_t)nowSec : (uint32_t)(millis() / 1000UL);
 
   MqttAuditEntry& e = mqttAuditBuf[mqttAuditHead];
   e.ts = ts;
@@ -1173,7 +1173,7 @@ inline void mqttPublishNodeOtaStatus(
   doc["elapsedSec"] = hubNodeOtaStartMs > 0 ? (unsigned long)((millis() - hubNodeOtaStartMs) / 1000UL) : 0UL;
   {
     time_t nowSec = time(nullptr);
-    if (nowSec > 1700000000) {
+    if (nowSec > NTP_MIN_VALID_EPOCH) {
       doc["ts"] = (uint32_t)nowSec;
     } else {
       doc["uptime"] = (uint32_t)(millis() / 1000UL);
@@ -2005,7 +2005,7 @@ inline void processPendingMqttCommand() {
       return false;
     }
     time_t nowSec = time(nullptr);
-    if (nowSec < 1700000000) {
+    if (nowSec < NTP_MIN_VALID_EPOCH) {
       mqttPublishCmdResult(cmdId, cmdName, nodeNum, false, false, "clock_not_synced");
       return false;
     }
@@ -2638,7 +2638,7 @@ inline void handleMqttCloud() {
   }
 
   time_t nowSec = time(nullptr);
-  if (nowSec < 1700000000) {
+  if (nowSec < NTP_MIN_VALID_EPOCH) {
     mqttLastError = "Waiting for NTP time sync (TLS)";
     return;
   }

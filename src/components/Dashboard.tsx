@@ -233,6 +233,74 @@ export const Dashboard: React.FC = () => {
     mosfetDisabledReason = translations[lang].fleetHome.controls.disabledOffline;
   }
 
+  const tCtrl = translations[lang].fleetHome.controls;
+  const hasNodeFet = Boolean(
+    rawSelectedNode && rawSelectedNode.fetStatus !== undefined && Number.isFinite(rawSelectedNode.fetStatus)
+  );
+  const useNodeFet = !bleManager.isSimulationMode && (isMqttMosfetRoute || esp32WifiService.isConnected());
+  const actualChargeOn = useNodeFet
+    ? (hasNodeFet ? (rawSelectedNode!.fetStatus! & 0x01) !== 0 : false)
+    : bms.chargeMosEnabled;
+  const actualDischargeOn = useNodeFet
+    ? (hasNodeFet ? (rawSelectedNode!.fetStatus! & 0x02) !== 0 : false)
+    : bms.dischargeMosEnabled;
+
+  const fetKnown = bleManager.isSimulationMode
+    ? true
+    : useNodeFet
+    ? Boolean(hasNodeFet && rawSelectedNode?.online)
+    : bms.fetStatusKnown !== false;
+
+  const fetAgeSec = (() => {
+    if (bleManager.isSimulationMode) return 0;
+    if (useNodeFet) {
+      const nodeAge =
+        typeof rawSelectedNode?.lastSeenSec === 'number' && rawSelectedNode.lastSeenSec < 9999
+          ? rawSelectedNode.lastSeenSec
+          : 0;
+      const srcAge = isMqttMosfetRoute && mqttCloudService.lastUpdateMs > 0
+        ? Math.max(0, Math.floor((Date.now() - mqttCloudService.lastUpdateMs) / 1000))
+        : 0;
+      return Math.max(nodeAge, srcAge);
+    }
+    const ts = bms.fetUpdatedAtMs && bms.fetUpdatedAtMs > 0
+      ? bms.fetUpdatedAtMs
+      : bms.lastUpdated instanceof Date
+      ? bms.lastUpdated.getTime()
+      : 0;
+    return ts > 0 ? Math.max(0, Math.floor((Date.now() - ts) / 1000)) : 9999;
+  })();
+  const fetIsStale = !fetKnown || fetAgeSec > 10;
+
+  const fetMismatchDetails: string[] = [];
+  if (useNodeFet && hasNodeFet && rawSelectedNode?.online && bms.fetStatusKnown !== false && (bms.fetUpdatedAtMs ?? 0) > 0) {
+    const nodeChg = (rawSelectedNode!.fetStatus! & 0x01) !== 0;
+    const nodeDsg = (rawSelectedNode!.fetStatus! & 0x02) !== 0;
+    const fmt = (on: boolean) => (on ? tCtrl.onWord : tCtrl.offWord);
+    if (nodeChg !== bms.chargeMosEnabled) {
+      fetMismatchDetails.push(
+        tCtrl.mismatchDetail
+          .replace('{label}', tCtrl.chargeShort)
+          .replace('{ui}', fmt(bms.chargeMosEnabled))
+          .replace('{bms}', fmt(nodeChg))
+      );
+    }
+    if (nodeDsg !== bms.dischargeMosEnabled) {
+      fetMismatchDetails.push(
+        tCtrl.mismatchDetail
+          .replace('{label}', tCtrl.dischargeShort)
+          .replace('{ui}', fmt(bms.dischargeMosEnabled))
+          .replace('{bms}', fmt(nodeDsg))
+      );
+    }
+  }
+
+  const fmtFetState = (on: boolean) => {
+    if (!fetKnown) return tCtrl.statusUnknown;
+    if (fetIsStale) return tCtrl.statusStale;
+    return on ? tCtrl.onWord : tCtrl.offWord;
+  };
+
   const handleMosfetSwitch = async (nextChg: boolean, nextDsg: boolean, which: 'chg' | 'dsg') => {
     if (mosfetControlDisabled) {
       if (mosfetDisabledReason) setMosError(mosfetDisabledReason);
@@ -241,14 +309,15 @@ export const Dashboard: React.FC = () => {
     const targetPrefix = uk
       ? `Батарея #${activeMosfetNodeId} (${activeMosfetName})`
       : `Battery #${activeMosfetNodeId} (${activeMosfetName})`;
+    const currentLine = `${tCtrl.currentStateLabel}: ${tCtrl.chargeShort} — ${fmtFetState(actualChargeOn)}, ${tCtrl.dischargeShort} — ${fmtFetState(actualDischargeOn)}.`;
     const confirmMsg =
       which === 'chg'
         ? nextChg
-          ? `${targetPrefix}: ${translations[lang].fleetHome.controls.confirmChargeOn}`
-          : `${targetPrefix}: ${translations[lang].fleetHome.controls.confirmChargeOff}`
+          ? `${targetPrefix}\n${currentLine}\n\n${tCtrl.confirmChargeOn}`
+          : `${targetPrefix}\n${currentLine}\n\n${tCtrl.confirmChargeOff}`
         : nextDsg
-          ? `${targetPrefix}: ${translations[lang].fleetHome.controls.confirmDischargeOn}`
-          : `${targetPrefix}: ${translations[lang].fleetHome.controls.confirmDischargeOff}`;
+          ? `${targetPrefix}\n${currentLine}\n\n${tCtrl.confirmDischargeOn}`
+          : `${targetPrefix}\n${currentLine}\n\n${tCtrl.confirmDischargeOff}`;
     if (!window.confirm(confirmMsg)) return;
 
     setToggleLoading(true);
@@ -256,7 +325,7 @@ export const Dashboard: React.FC = () => {
     try {
       if (isMqttMosfetRoute) {
         if (!mqttCloudService.allowMosfet || mqttCloudService.ctrlState !== 'connected') {
-          setMosError(translations[lang].fleetHome.controls.disabledMqtt);
+          setMosError(tCtrl.disabledMqtt);
           return;
         }
         const mask = (!nextChg ? 0x01 : 0x00) | (!nextDsg ? 0x02 : 0x00);
@@ -279,18 +348,18 @@ export const Dashboard: React.FC = () => {
   };
 
   const handleToggleChargeMos = async () => {
-    await handleMosfetSwitch(!bms.chargeMosEnabled, bms.dischargeMosEnabled, 'chg');
+    await handleMosfetSwitch(!actualChargeOn, actualDischargeOn, 'chg');
   };
 
   const handleToggleDischargeMos = async () => {
-    await handleMosfetSwitch(bms.chargeMosEnabled, !bms.dischargeMosEnabled, 'dsg');
+    await handleMosfetSwitch(actualChargeOn, !actualDischargeOn, 'dsg');
   };
 
   const protMask =
     rawSelectedNode && rawSelectedNode.protectionStatus !== undefined
       ? rawSelectedNode.protectionStatus
       : protectionToBitmask(bms.protection);
-  const chargeMosReason = !bms.chargeMosEnabled
+  const chargeMosReason = fetKnown && !actualChargeOn
     ? decodeProtectionCausesText(protMask, 'chg', lang === 'uk')
     : '';
   const dischargeMosReason = !bms.dischargeMosEnabled
@@ -890,7 +959,11 @@ export const Dashboard: React.FC = () => {
                   <span className="text-sm font-semibold text-slate-200">{t.chargeMosTitle}</span>
                   <span
                     className={`w-3 h-3 rounded-full ${
-                      bms.chargeMosEnabled ? 'bg-emerald-500 shadow-lg shadow-emerald-500/50' : 'bg-rose-500'
+                      fetIsStale
+                        ? 'bg-amber-500'
+                        : actualChargeOn
+                        ? 'bg-emerald-500 shadow-lg shadow-emerald-500/50'
+                        : 'bg-rose-500'
                     }`}
                   ></span>
                 </div>
@@ -898,20 +971,24 @@ export const Dashboard: React.FC = () => {
                   {t.chargeMosDesc}
                 </p>
                 <div className={`text-xs font-semibold mb-3 ${
-                  pendingMosWhich === 'chg'
+                  pendingMosWhich === 'chg' || fetIsStale
                     ? 'text-amber-400'
-                    : bms.chargeMosEnabled
+                    : actualChargeOn
                     ? 'text-emerald-400'
                     : 'text-slate-400'
                 }`}>
                   {pendingMosWhich === 'chg'
-                    ? `${lang === 'uk' ? 'Виконується…' : 'Executing…'} (${bms.chargeMosEnabled ? translations[lang].fleetHome.controls.enabled : translations[lang].fleetHome.controls.disabled})`
-                    : bms.chargeMosEnabled
-                    ? translations[lang].fleetHome.controls.enabled
-                    : translations[lang].fleetHome.controls.disabled}
-                  {!bms.chargeMosEnabled && chargeMosReason && (
+                    ? `${uk ? 'Виконується…' : 'Executing…'} (${fmtFetState(actualChargeOn)})`
+                    : !fetKnown
+                    ? tCtrl.statusUnknown
+                    : fetIsStale
+                    ? tCtrl.statusStale
+                    : actualChargeOn
+                    ? tCtrl.enabled
+                    : tCtrl.disabled}
+                  {!fetIsStale && !actualChargeOn && chargeMosReason && (
                     <div className="text-[11px] font-normal text-amber-400 mt-0.5">
-                      {lang === 'uk' ? 'Захист' : 'Protection'}: {chargeMosReason}
+                      {uk ? 'Захист' : 'Protection'}: {chargeMosReason}
                     </div>
                   )}
                 </div>
@@ -922,7 +999,7 @@ export const Dashboard: React.FC = () => {
                 disabled={toggleLoading || mosfetControlDisabled}
                 onClick={handleToggleChargeMos}
                 className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                  bms.chargeMosEnabled
+                  actualChargeOn && !fetIsStale
                     ? 'bg-rose-600/20 text-rose-300 hover:bg-rose-600/30 border border-rose-500/30'
                     : 'bg-emerald-600 text-white hover:bg-emerald-500 shadow-lg shadow-emerald-900/30'
                 }`}
@@ -931,7 +1008,7 @@ export const Dashboard: React.FC = () => {
                 <span>
                   {pendingMosWhich === 'chg'
                     ? (uk ? 'Виконується…' : 'Executing…')
-                    : bms.chargeMosEnabled
+                    : actualChargeOn
                     ? `${t.turnOffCharge} (#${activeMosfetNodeId})`
                     : `${t.turnOnCharge} (#${activeMosfetNodeId})`}
                 </span>
@@ -945,7 +1022,11 @@ export const Dashboard: React.FC = () => {
                   <span className="text-sm font-semibold text-slate-200">{t.dischargeMosTitle}</span>
                   <span
                     className={`w-3 h-3 rounded-full ${
-                      bms.dischargeMosEnabled ? 'bg-emerald-500 shadow-lg shadow-emerald-500/50' : 'bg-rose-500'
+                      fetIsStale
+                        ? 'bg-amber-500'
+                        : actualDischargeOn
+                        ? 'bg-emerald-500 shadow-lg shadow-emerald-500/50'
+                        : 'bg-rose-500'
                     }`}
                   ></span>
                 </div>
@@ -953,20 +1034,24 @@ export const Dashboard: React.FC = () => {
                   {t.dischargeMosDesc}
                 </p>
                 <div className={`text-xs font-semibold mb-3 ${
-                  pendingMosWhich === 'dsg'
+                  pendingMosWhich === 'dsg' || fetIsStale
                     ? 'text-amber-400'
-                    : bms.dischargeMosEnabled
+                    : actualDischargeOn
                     ? 'text-emerald-400'
                     : 'text-slate-400'
                 }`}>
                   {pendingMosWhich === 'dsg'
-                    ? `${lang === 'uk' ? 'Виконується…' : 'Executing…'} (${bms.dischargeMosEnabled ? translations[lang].fleetHome.controls.enabled : translations[lang].fleetHome.controls.disabled})`
-                    : bms.dischargeMosEnabled
-                    ? translations[lang].fleetHome.controls.enabled
-                    : translations[lang].fleetHome.controls.disabled}
-                  {!bms.dischargeMosEnabled && dischargeMosReason && (
+                    ? `${uk ? 'Виконується…' : 'Executing…'} (${fmtFetState(actualDischargeOn)})`
+                    : !fetKnown
+                    ? tCtrl.statusUnknown
+                    : fetIsStale
+                    ? tCtrl.statusStale
+                    : actualDischargeOn
+                    ? tCtrl.enabled
+                    : tCtrl.disabled}
+                  {!fetIsStale && !actualDischargeOn && dischargeMosReason && (
                     <div className="text-[11px] font-normal text-amber-400 mt-0.5">
-                      {lang === 'uk' ? 'Захист' : 'Protection'}: {dischargeMosReason}
+                      {uk ? 'Захист' : 'Protection'}: {dischargeMosReason}
                     </div>
                   )}
                 </div>
@@ -977,7 +1062,7 @@ export const Dashboard: React.FC = () => {
                 disabled={toggleLoading || mosfetControlDisabled}
                 onClick={handleToggleDischargeMos}
                 className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg font-medium text-xs flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                  bms.dischargeMosEnabled
+                  actualDischargeOn && !fetIsStale
                     ? 'bg-rose-600/20 text-rose-300 hover:bg-rose-600/30 border border-rose-500/30'
                     : 'bg-emerald-600 text-white hover:bg-emerald-500 shadow-lg shadow-emerald-900/30'
                 }`}
@@ -986,13 +1071,28 @@ export const Dashboard: React.FC = () => {
                 <span>
                   {pendingMosWhich === 'dsg'
                     ? (uk ? 'Виконується…' : 'Executing…')
-                    : bms.dischargeMosEnabled
+                    : actualDischargeOn
                     ? `${t.turnOffDischarge} (#${activeMosfetNodeId})`
                     : `${t.turnOnDischarge} (#${activeMosfetNodeId})`}
                 </span>
               </button>
             </div>
           </div>
+
+          {fetMismatchDetails.length > 0 && (
+            <div
+              role="alert"
+              className="mt-3 rounded-xl border border-amber-500/45 bg-amber-500/12 p-3 text-xs text-amber-200 space-y-1"
+            >
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+                <span>{tCtrl.mismatchTitle}</span>
+              </div>
+              {fetMismatchDetails.map((line, idx) => (
+                <div key={idx}>{line}</div>
+              ))}
+            </div>
+          )}
 
           {mosError && (
             <div

@@ -156,7 +156,7 @@ inline uint32_t diagRtcExpectedCrc() {
 // ─── Clock Helper (Epoch if NTP synced, else monotonic RTC)
 inline uint32_t diagCurrentClockSec() {
   time_t nowEpoch = time(nullptr);
-  if (nowEpoch > 1700000000L) {
+  if (nowEpoch > NTP_MIN_VALID_EPOCH) {
     return (uint32_t)nowEpoch;
   }
   return diagRtc.currentBootStartClock + (uint32_t)(esp_timer_get_time() / 1000000ULL);
@@ -229,7 +229,7 @@ inline const char* diagWifiReasonText(uint8_t r) {
 inline void diagLogEvent(uint8_t type, uint8_t level, const char* msg) {
   if (!msg) return;
   time_t nowSec = time(nullptr);
-  uint32_t epoch = (nowSec > 1700000000L) ? (uint32_t)nowSec : 0UL;
+  uint32_t epoch = (nowSec > NTP_MIN_VALID_EPOCH) ? (uint32_t)nowSec : 0UL;
   uint32_t upMs = (uint32_t)(esp_timer_get_time() / 1000ULL);
 
   portENTER_CRITICAL(&diagMux);
@@ -503,7 +503,7 @@ inline void diagInitEarly() {
     diagRtc.bootCount++;
     uint32_t prevClk = diagRtc.lastSeenClock;
     time_t nowEpoch = time(nullptr);
-    if (nowEpoch > 1700000000L) {
+    if (nowEpoch > NTP_MIN_VALID_EPOCH) {
       diagRtc.currentBootStartClock = (uint32_t)nowEpoch;
     } else {
       diagRtc.currentBootStartClock = (prevClk > 0) ? (prevClk + 1UL) : 1UL;

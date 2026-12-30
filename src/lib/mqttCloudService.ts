@@ -1197,6 +1197,17 @@ class MqttCloudService {
       return;
     }
 
+    if (!rawCfg.password || !rawCfg.password.trim()) {
+      this.clearReconnectTimers();
+      this.teardownClient();
+      this.connectionState = 'error';
+      this.lastError = uk
+        ? 'Для перегляду даних через інтернет (порт 8084) потрібен пароль MQTT.'
+        : 'A password is required for remote internet access (MQTT port 8084).';
+      this.notify();
+      return;
+    }
+
     if (overrideCfg) {
       this.saveConfig(overrideCfg);
     }

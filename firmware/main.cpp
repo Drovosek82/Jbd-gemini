@@ -40,7 +40,10 @@ void setup() {
   // Initialize Mutex for BMS / Hub node data protection
   bmsDataMutex = xSemaphoreCreateMutex();
   if (bmsDataMutex == nullptr) {
-    Serial.println("[Main] Failed to create bmsDataMutex!");
+    Serial.println(STR_ERR_MUTEX_INIT);
+    safeYieldDelay(10000);
+    ESP.restart();
+    return;
   }
 
   // Step 1: BLE BMS client (Node & Hub only; stripped from Repeater)
@@ -302,6 +305,15 @@ void loop() {
     Serial.println("[Main] Restarting by request...");
     delay(800);
     ESP.restart();
+  }
+
+  // Log internal free heap once per minute for leak monitoring
+  if ((unsigned long)(nowMs - lastHeapLogMs) >= 60000UL) {
+    lastHeapLogMs = nowMs;
+    Serial.printf("[Heap] free=%u B min=%u B maxAlloc=%u B\n",
+                  (unsigned)ESP.getFreeHeap(),
+                  (unsigned)ESP.getMinFreeHeap(),
+                  (unsigned)ESP.getMaxAllocHeap());
   }
 
   diagLoopEnd();
