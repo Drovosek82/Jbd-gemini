@@ -5,12 +5,13 @@
 
 ## Змінені файли
 - `package.json` — додано залежність розробки `vite-plugin-pwa`.
-- `vite.config.ts` — підключено `VitePWA` (`strategies: 'generateSW'`, `registerType: 'autoUpdate'`, `manifest: false`, `devOptions.enabled: true`); `globPatterns` обмежує precache лише статичним app shell; `maximumFileSizeToCacheInBytes` збільшено до `6 MiB` для коректної збірки без мініфікації; `runtimeCaching` задає `NetworkOnly` для `/api/`, `*.emqxsl.com`, `*.local` і локальних IP (`127.0.0.1`, `localhost`, `10.*`, `192.168.*`, `172.16–31.*`), `CacheFirst` для Google Fonts і `StaleWhileRevalidate` для локальної статики.
+- `vite.config.ts` — `VitePWA` запускається лише під час production-збірки (`command === 'build'`), щоб повністю виключити виклик `import.meta.hot.send` у прев’ю AI Studio з вимкненим HMR; у режимі `serve` додано `pwaDevStubPlugin`, який без кешування (`Cache-Control: no-store`) віддає порожній модуль для `/@vite-plugin-pwa/pwa-entry-point-loaded` та самовидаляючий воркер для застарілого `/dev-sw.js`; `globPatterns` обмежує precache лише статичним app shell; `maximumFileSizeToCacheInBytes` = `6 MiB`; `runtimeCaching` задає `NetworkOnly` для `/api/`, `*.emqxsl.com`, `*.local` і локальних IP (`127.0.0.1`, `localhost`, `10.*`, `192.168.*`, `172.16–31.*`), `CacheFirst` для Google Fonts і `StaleWhileRevalidate` для локальної статики.
 - `src/vite-env.d.ts` — додано посилання на типи `vite/client` і `vite-plugin-pwa/client` (без перевизначення `compilerOptions.types` у `tsconfig.json`, щоб зберегти `@types/web-bluetooth` і `@types/w3c-web-serial`).
 - `public/manifest.json` — створено маніфест (`id: "/"`, `name: "JBD BMS Bluetooth Monitor"`, `short_name: "JBD BMS"`, `display: "standalone"`, `background_color`/`theme_color: "#0f172a"`, окремі іконки `192x192`, `512x512` `any` та `512x512` `maskable`).
 - `public/icon.svg`, `public/pwa-192x192.png`, `public/pwa-512x512.png`, `public/pwa-maskable-512x512.png`, `public/apple-touch-icon.png` — створено векторну та растрові PNG-іконки додатку (із безпечною зоною для `maskable` та суцільним фоном `#0f172a` для iOS).
 - `public/sw.js` — видалено старий ручний Service Worker, щоб уникнути конфлікту з `vite-plugin-pwa`.
-- `src/main.tsx` — замінено ручний `navigator.serviceWorker.register('/sw.js')` на `registerSW({ immediate: true })` із `virtual:pwa-register`.
+- `src/main.tsx` — у режимі розробки (`import.meta.env.DEV`) автоматично знімає старі зареєстровані Service Worker і очищає старі dev-кеші; у production-збірці реєструє згенерований `/sw.js` (`updateViaCache: 'none'`).
+- Видалено застарілу папку `dev-dist/`, створену попереднім запуском у dev-режимі.
 - `index.html` — додано `<link rel="manifest" href="/manifest.json" />`, `theme-color`, `mobile-web-app-capable`, `apple-mobile-web-app-*`, `apple-touch-icon` (`180x180` PNG) та `icon.svg`/`favicon.ico`.
 - `src/lib/i18n.ts` — додано двомовну секцію `pwa` (`uk` і `en`) для усіх написів встановлення та інструкції iOS.
 - `src/hooks/usePWAInstall.ts` — створено хук для відстеження `beforeinstallprompt`, режиму `standalone`, `appinstalled` та пристроїв iOS.
