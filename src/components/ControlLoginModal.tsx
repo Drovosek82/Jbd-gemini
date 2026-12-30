@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Lock, Eye, EyeOff, X, AlertTriangle, RefreshCw, ShieldCheck } from 'lucide-react';
 import { DEFAULT_MQTT_ADMIN_USER, mqttCloudService } from '../lib/mqttCloudService';
-import { langManager } from '../lib/i18n';
+import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 
 export const ControlLoginModal: React.FC = () => {
@@ -30,7 +30,7 @@ export const ControlLoginModal: React.FC = () => {
     if (!isOpen) return;
     const prefill = mqttCloudService.getPrefilledControlCredentials();
     setUsername(prefill.username);
-    setPassword(prefill.password);
+    setPassword('');
     setRemember(prefill.remember);
     setShowPass(false);
     setSubmitting(false);
@@ -51,6 +51,7 @@ export const ControlLoginModal: React.FC = () => {
   if (!isOpen) return null;
 
   const uk = langManager.lang === 'uk';
+  const tAuth = translations[langManager.lang].controlAuth;
   const isDark = themeManager.theme === 'dark';
   const hasPending = mqttCloudService.ctrlAuthHasPendingAction;
   const pendingLabel = mqttCloudService.ctrlAuthPendingLabel;
@@ -72,10 +73,16 @@ export const ControlLoginModal: React.FC = () => {
       setLocalError(uk ? 'Введіть логін керування.' : 'Enter the control username.');
       return;
     }
+    if (!password) {
+      setLocalError(tAuth.passwordRequired);
+      return;
+    }
 
     setSubmitting(true);
     setLocalError(null);
-    const res = await mqttCloudService.connectControl(trimmedUser, password, {
+    const enteredPass = password;
+    setPassword('');
+    const res = await mqttCloudService.connectControl(trimmedUser, enteredPass, {
       remember,
       ensureReader: true,
     });
@@ -222,12 +229,10 @@ export const ControlLoginModal: React.FC = () => {
             />
             <span className="space-y-1 text-xs leading-snug">
               <span className="block font-semibold">
-                {uk ? 'Запам’ятати на цьому пристрої' : 'Remember on this device'}
+                {tAuth.rememberUserTitle}
               </span>
               <span className="block text-[11px] opacity-75">
-                {uk
-                  ? 'Пароль зберігатиметься в браузері цього пристрою. Вмикайте лише на власному телефоні'
-                  : "The password will be stored in this device's browser. Enable only on your own phone"}
+                {tAuth.rememberUserDesc}
               </span>
             </span>
           </label>
@@ -251,7 +256,7 @@ export const ControlLoginModal: React.FC = () => {
           </button>
           <button
             type="submit"
-            disabled={submitting || !username.trim() || !isReaderComplete}
+            disabled={submitting || !username.trim() || !password || !isReaderComplete}
             className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             {submitting && <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}

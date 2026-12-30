@@ -912,6 +912,16 @@ export const translations = {
       toggleTheme: 'Змінити тему (Світла/Темна)',
       language: 'Мова',
     },
+
+    controlAuth: {
+      rememberUserTitle: 'Запам’ятати логін на цьому пристрої',
+      rememberUserDesc:
+        'Зберігається лише логін. Пароль керування ніколи не зберігається в браузері й запитується щоразу перед критичною дією.',
+      panelNote:
+        'Окремий обліковий запис для надсилання команд керування. Пароль не зберігається в браузері й запитується щоразу перед перемиканням ключів, записом параметрів або оновленням прошивки.',
+      passwordRequired: 'Введіть пароль керування.',
+      forgetUser: 'Забути логін керування',
+    },
   },
 
   en: {
@@ -1767,6 +1777,16 @@ export const translations = {
       dark: 'Dark Theme',
       toggleTheme: 'Toggle Theme (Light/Dark)',
       language: 'Language',
+    },
+
+    controlAuth: {
+      rememberUserTitle: 'Remember username on this device',
+      rememberUserDesc:
+        'Only the username is stored. The control password is never saved in the browser and is requested before every critical action.',
+      panelNote:
+        'Separate account for sending control commands. The password is never stored in the browser and is requested before every switch toggle, settings write, or firmware update.',
+      passwordRequired: 'Enter the control password.',
+      forgetUser: 'Forget control username',
     },
   },
 };

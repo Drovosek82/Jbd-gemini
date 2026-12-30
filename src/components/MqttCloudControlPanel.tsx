@@ -71,7 +71,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   const prefill = mqttCloudService.getPrefilledControlCredentials();
   // Control credentials — in memory by default; persisted ONLY when user checks "Remember on this device"
   const [ctrlUser, setCtrlUser] = useState(prefill.username || DEFAULT_MQTT_ADMIN_USER);
-  const [ctrlPass, setCtrlPass] = useState(prefill.password);
+  const [ctrlPass, setCtrlPass] = useState('');
   const [ctrlRemember, setCtrlRemember] = useState(prefill.remember);
   const [showCtrlPass, setShowCtrlPass] = useState(false);
 
@@ -100,6 +100,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   }, []);
 
   const uk = langManager.lang === 'uk';
+  const tAuth = translations[langManager.lang].controlAuth;
   const cardClass = isDark
     ? 'bg-slate-900/80 border-slate-800 text-slate-100'
     : 'bg-white border-slate-200 text-slate-900 shadow-sm';
@@ -246,7 +247,9 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   const isReaderComplete = mqttCloudService.isConfigComplete();
 
   const handleConnectCtrl = () => {
-    void mqttCloudService.connectControl(ctrlUser, ctrlPass, {
+    const enteredPass = ctrlPass;
+    setCtrlPass('');
+    void mqttCloudService.connectControl(ctrlUser, enteredPass, {
       remember: ctrlRemember,
       ensureReader: true,
     });
@@ -254,9 +257,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
 
   const handleDisconnectCtrl = () => {
     mqttCloudService.disconnectControl({ manual: true });
-    if (!mqttCloudService.hasSavedControlCredentials) {
-      setCtrlPass('');
-    }
+    setCtrlPass('');
   };
 
   const handleForgetCtrl = () => {
@@ -285,16 +286,12 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
       ? `Вузол ${selectedNode}\n${curLine}\n\nПеремкнути ключі: Заряд — ${nextChg ? tCtrl.onWord : tCtrl.offWord}, Розряд — ${nextDsg ? tCtrl.onWord : tCtrl.offWord}?`
       : `Node ${selectedNode}\n${curLine}\n\nChange switches: Charge — ${nextChg ? tCtrl.onWord : tCtrl.offWord}, Discharge — ${nextDsg ? tCtrl.onWord : tCtrl.offWord}?`;
     if (!window.confirm(msg)) return;
-    if (!isCtrlConn) {
-      mqttCloudService.runWithControlAuth(
-        () => runMosfetCommand(nextChg, nextDsg),
-        uk
-          ? `Вузол ${selectedNode}: ${tCtrl.chargeShort} — ${nextChg ? tCtrl.onWord : tCtrl.offWord}, ${tCtrl.dischargeShort} — ${nextDsg ? tCtrl.onWord : tCtrl.offWord}`
-          : `Node ${selectedNode}: ${tCtrl.chargeShort} — ${nextChg ? tCtrl.onWord : tCtrl.offWord}, ${tCtrl.dischargeShort} — ${nextDsg ? tCtrl.onWord : tCtrl.offWord}`
-      );
-      return;
-    }
-    void runMosfetCommand(nextChg, nextDsg);
+    mqttCloudService.runWithControlAuth(
+      () => runMosfetCommand(nextChg, nextDsg),
+      uk
+        ? `Вузол ${selectedNode}: ${tCtrl.chargeShort} — ${nextChg ? tCtrl.onWord : tCtrl.offWord}, ${tCtrl.dischargeShort} — ${nextDsg ? tCtrl.onWord : tCtrl.offWord}`
+        : `Node ${selectedNode}: ${tCtrl.chargeShort} — ${nextChg ? tCtrl.onWord : tCtrl.offWord}, ${tCtrl.dischargeShort} — ${nextDsg ? tCtrl.onWord : tCtrl.offWord}`
+    );
   };
 
   const runReadEeprom = async () => {
@@ -465,15 +462,11 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           : 'Expert mode unlocks dangerous features; remote commands also require signing in with the control account'}
       </p>
 
-      {/* Control Credentials (in-memory by default, opt-in localStorage) */}
+      {/* Control Credentials (password is NEVER persisted; username optional) */}
       <div className={`rounded-xl border p-4 space-y-3 ${subtleClass}`}>
         <div className="flex items-start gap-2 text-xs opacity-85">
           {isCtrlConn ? <Unlock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" /> : <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />}
-          <span>
-            {uk
-              ? 'Окремий акаунт брокера з правом публікації в <префікс>/cmd. За замовчуванням дані зберігаються лише в пам’яті вкладки; якщо увімкнути «Запам’ятати на цьому пристрої», акаунт керування підключатиметься автоматично разом із читальним.'
-              : 'Separate broker account with publish-only access to <prefix>/cmd. Credentials stay in page memory by default; when "Remember on this device" is enabled, it auto-connects alongside the read-only account.'}
-          </span>
+          <span>{tAuth.panelNote}</span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -514,12 +507,10 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           />
           <span className="space-y-0.5 leading-snug">
             <span className="block font-semibold">
-              {uk ? 'Запам’ятати на цьому пристрої' : 'Remember on this device'}
+              {tAuth.rememberUserTitle}
             </span>
             <span className="block text-[11px] opacity-75">
-              {uk
-                ? 'Пароль зберігатиметься в браузері цього пристрою. Вмикайте лише на власному телефоні'
-                : "The password will be stored in this device's browser. Enable only on your own phone"}
+              {tAuth.rememberUserDesc}
             </span>
           </span>
         </label>
@@ -529,7 +520,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
             <button
               type="button"
               onClick={handleConnectCtrl}
-              disabled={!isReaderComplete || !ctrlUser.trim() || mqttCloudService.ctrlState === 'connecting'}
+              disabled={!isReaderComplete || !ctrlUser.trim() || !ctrlPass || mqttCloudService.ctrlState === 'connecting'}
               className="px-4 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
             >
               {mqttCloudService.ctrlState === 'connecting'
@@ -552,7 +543,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs font-bold cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{uk ? 'Забути пароль керування' : 'Forget control password'}</span>
+              <span>{tAuth.forgetUser}</span>
             </button>
           )}
           {!isReaderConn && (

@@ -12,7 +12,7 @@ import {
   normalizeUnifiedOtaPhase,
 } from './esp32WifiService';
 import { bleManager } from './bleManager';
-import { langManager } from './i18n';
+import { langManager, translations } from './i18n';
 import {
   LS_KEYS,
   onStorageCategoryReset,
@@ -367,7 +367,7 @@ class MqttCloudService {
   public reconnectAttempt: number = 0;
   public nextRetryInSec: number = 0;
 
-  // Separate Control account state (in-memory by default; persisted ONLY with explicit opt-in)
+  // Separate Control account state (password is NEVER persisted; username optional)
   public ctrlState: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
   public ctrlError: string | null = null;
   public ctrlUsername: string = '';
@@ -377,9 +377,7 @@ class MqttCloudService {
   public ctrlAuthHasPendingAction: boolean = false;
 
   private ctrlSavedUser: string = '';
-  private ctrlSavedPass: string = '';
   private ctrlAuthPendingAction: (() => void | Promise<void>) | null = null;
-  private ctrlAutoConnectInFlight: boolean = false;
   private ctrlManualDisconnect: boolean = false;
 
   private client: MqttClient | null = null;
@@ -442,16 +440,13 @@ class MqttCloudService {
       this.manuallyDisconnected = false;
     }
 
-    // Load saved control credentials ONLY if the user explicitly opted in
-    const savedCtrlRemember = safeGetItem(LS_CTRL_REMEMBER) === 'true';
-    if (savedCtrlRemember) {
-      const cu = (safeGetItem(LS_CTRL_USER) || '').trim();
-      const cp = safeGetItem(LS_CTRL_PASS) || '';
-      if (cu) {
-        this.ctrlRemember = true;
-        this.ctrlSavedUser = cu;
-        this.ctrlSavedPass = cp;
-      }
+    // Never persist the control password — purge any legacy saved password immediately
+    safeRemoveItem(LS_CTRL_PASS);
+    safeRemoveItem(LS_CTRL_REMEMBER);
+    const savedCtrlUser = (safeGetItem(LS_CTRL_USER) || '').trim();
+    if (savedCtrlUser) {
+      this.ctrlRemember = true;
+      this.ctrlSavedUser = savedCtrlUser;
     }
 
     onStorageCategoryReset('cloud', () => {
@@ -2781,7 +2776,7 @@ class MqttCloudService {
     }
   }
 
-  // ─── Control Client (publish-only to <prefix>/cmd; opt-in persistence) ──
+  // ─── Control Client (publish-only to <prefix>/cmd; password NEVER persisted) ──
   public get hasSavedControlCredentials(): boolean {
     return this.ctrlRemember && Boolean(this.ctrlSavedUser);
   }
@@ -2790,7 +2785,7 @@ class MqttCloudService {
     if (this.ctrlRemember && this.ctrlSavedUser) {
       return {
         username: this.ctrlSavedUser,
-        password: this.ctrlSavedPass,
+        password: '',
         remember: true,
       };
     }
@@ -2846,41 +2841,12 @@ class MqttCloudService {
   }
 
   public runWithControlAuth(action: () => void | Promise<void>, pendingLabel?: string) {
-    if (this.ctrlState === 'connected' && this.ctrlClient?.connected) {
-      try {
-        const res = action();
-        if (res && typeof (res as Promise<void>).catch === 'function') {
-          (res as Promise<void>).catch(() => {
-            // handled inside action
-          });
-        }
-      } catch {
-        // handled inside action
-      }
-      return;
-    }
+    // Always ask for the control password before a critical remote action
     this.openControlAuthModal(action, pendingLabel);
   }
 
   private tryAutoConnectControl() {
-    if (
-      !this.ctrlRemember ||
-      !this.ctrlSavedUser ||
-      this.ctrlManualDisconnect ||
-      this.ctrlAutoConnectInFlight ||
-      this.ctrlState === 'connected' ||
-      this.ctrlClient?.connected ||
-      !this.isConfigComplete()
-    ) {
-      return;
-    }
-    this.ctrlAutoConnectInFlight = true;
-    this.connectControl(this.ctrlSavedUser, this.ctrlSavedPass, {
-      remember: true,
-      ensureReader: false,
-    }).finally(() => {
-      this.ctrlAutoConnectInFlight = false;
-    });
+    // Disabled intentionally: control password is never persisted or auto-connected
   }
 
   public ensureReaderConnected(timeoutMs = 10000): Promise<{ ok: boolean; error?: string }> {
@@ -2943,20 +2909,17 @@ class MqttCloudService {
     const cleanUser = username.trim();
     this.ctrlManualDisconnect = false;
 
+    // Never store the control password or remember flag in localStorage
+    safeRemoveItem(LS_CTRL_PASS);
+    safeRemoveItem(LS_CTRL_REMEMBER);
     if (opts?.remember === true && cleanUser) {
       this.ctrlRemember = true;
       this.ctrlSavedUser = cleanUser;
-      this.ctrlSavedPass = password;
-      safeSetItem(LS_CTRL_REMEMBER, 'true');
       safeSetItem(LS_CTRL_USER, cleanUser);
-      safeSetItem(LS_CTRL_PASS, password);
     } else if (opts?.remember === false) {
       this.ctrlRemember = false;
       this.ctrlSavedUser = '';
-      this.ctrlSavedPass = '';
-      safeRemoveItem(LS_CTRL_REMEMBER);
       safeRemoveItem(LS_CTRL_USER);
-      safeRemoveItem(LS_CTRL_PASS);
     }
 
     const host = sanitizeMqttHost(this.config.host);
@@ -2965,6 +2928,13 @@ class MqttCloudService {
       const msg = uk
         ? 'Потрібно вказати host, префікс і логін керування.'
         : 'Host, prefix, and control username are required';
+      this.ctrlState = 'error';
+      this.ctrlError = msg;
+      this.notify();
+      return { ok: false, error: msg };
+    }
+    if (!password) {
+      const msg = translations[langManager.lang].controlAuth.passwordRequired;
       this.ctrlState = 'error';
       this.ctrlError = msg;
       this.notify();
@@ -3113,7 +3083,6 @@ class MqttCloudService {
   public forgetControlCredentials() {
     this.ctrlRemember = false;
     this.ctrlSavedUser = '';
-    this.ctrlSavedPass = '';
     safeRemoveItem(LS_CTRL_REMEMBER);
     safeRemoveItem(LS_CTRL_USER);
     safeRemoveItem(LS_CTRL_PASS);
@@ -3228,7 +3197,9 @@ class MqttCloudService {
       id: this.nextCmdId('mos'),
       node,
       mosfet: { mask },
-    }, 12000);
+    }, 12000).finally(() => {
+      this.disconnectControl({ manual: false });
+    });
   }
 
   public sendEepromReadCommand(node: number): Promise<MqttCommandResult> {
@@ -3245,7 +3216,9 @@ class MqttCloudService {
       node,
       eeprom: 'write',
       regs,
-    }, 25000);
+    }, 25000).finally(() => {
+      this.disconnectControl({ manual: false });
+    });
   }
 
   public sendNodeOtaCommand(node: number, cmdId?: string): Promise<MqttCommandResult> {
@@ -3262,7 +3235,9 @@ class MqttCloudService {
       id,
       node,
       ota: 'node',
-    }, 60000);
+    }, 60000).finally(() => {
+      this.disconnectControl({ manual: false });
+    });
   }
 
   public sendGetOtaTraceCommand(node = 0): Promise<MqttCommandResult> {
