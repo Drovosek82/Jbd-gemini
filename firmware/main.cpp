@@ -308,8 +308,9 @@ void loop() {
   }
 
   // Log internal free heap once per minute for leak monitoring
-  if ((unsigned long)(nowMs - lastHeapLogMs) >= 60000UL) {
-    lastHeapLogMs = nowMs;
+  unsigned long heapNowMs = millis();
+  if ((unsigned long)(heapNowMs - lastHeapLogMs) >= 60000UL) {
+    lastHeapLogMs = heapNowMs;
     Serial.printf("[Heap] free=%u B min=%u B maxAlloc=%u B\n",
                   (unsigned)ESP.getFreeHeap(),
                   (unsigned)ESP.getMinFreeHeap(),
