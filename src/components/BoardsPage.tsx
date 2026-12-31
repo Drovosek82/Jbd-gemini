@@ -1280,7 +1280,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
         }
       }
 
-      await espWebFlasher.flashBinary({
+      const flashOk = await espWebFlasher.flashBinary({
         data: binaryData,
         address: targetAddress,
         baudrate,
@@ -1295,12 +1295,21 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
       });
       port = null;
 
-      if (!customFile) {
+      if (flashOk && !customFile) {
         firmwareUpdates.recordLocalDevice({
           imageKey: target.key,
           version: availableVersion || '',
           chip: target.chipLabel,
         });
+      }
+
+      if (
+        flashOk &&
+        effectiveRole !== 'repeater' &&
+        (connectionMode === 'wifi' || connectionMode === 'wifi_mqtt') &&
+        wifiSsid.trim()
+      ) {
+        await handleProvisionUsb(true);
       }
     } catch (err: any) {
       if (port && port.readable) {
@@ -1330,7 +1339,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
       : {}),
   });
 
-  const handleProvisionUsb = async () => {
+  const handleProvisionUsb = async (autoMode: boolean = false) => {
     if (!wifiSsid.trim()) {
       setProvError(uk ? 'Спочатку введіть назву домашнього Wi-Fi.' : 'Enter your home Wi-Fi SSID first.');
       setProvStage('error');
@@ -1343,6 +1352,15 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
 
     let port = espWebFlasher.lastFlashedPort;
     if (!port) {
+      if (autoMode) {
+        setProvStage('error');
+        setProvError(
+          uk
+            ? 'Прошивка завершена, але відкритий USB-порт недоступний. Натисніть «Надіслати по USB» або «Надіслати по Bluetooth».'
+            : 'Flashing finished, but no open USB port is available. Click "Send via USB" or "Send via BLE".'
+        );
+        return;
+      }
       try {
         port = await espWebFlasher.requestSerialPort();
       } catch (e: any) {
@@ -1358,6 +1376,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
 
     try {
       const res = await provisionBoardOverSerial(port, buildProvisionPayload(), (s) => setProvStage(s), {
+        rebootDelayMs: autoMode ? 500 : 0,
         pingTimeoutMs: 25000,
         timeoutMs: 60000,
         onPong: (info) => setProvPong(info),
@@ -2776,8 +2795,8 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={!webSerialSupported || !wifiSsid.trim()}
-                          onClick={handleProvisionUsb}
+                          disabled={!webSerialSupported || !wifiSsid.trim() || isFlashing}
+                          onClick={() => handleProvisionUsb(false)}
                           className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
                         >
                           <Usb className="w-4 h-4" aria-hidden="true" />
@@ -2785,7 +2804,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                         </button>
                         <button
                           type="button"
-                          disabled={!isWebBluetoothSupported() || !wifiSsid.trim()}
+                          disabled={!isWebBluetoothSupported() || !wifiSsid.trim() || isFlashing}
                           onClick={handleProvisionBle}
                           className="min-h-[44px] px-4 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-45"
                           style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
@@ -2795,12 +2814,51 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                         </button>
                       </div>
                       {provStage !== 'idle' && (
-                        <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                          {provStage === 'done' && provResult?.ip
-                            ? uk
-                              ? `Записано (${provTransport.toUpperCase()}). IP плати: ${provResult.ip}${provPong?.version ? ` · v${provPong.version}` : ''}`
-                              : `Saved (${provTransport.toUpperCase()}). Board IP: ${provResult.ip}`
-                            : provError || `${uk ? 'Стан:' : 'Status:'} ${provStage}`}
+                        <div
+                          className={`text-xs font-medium ${
+                            provStage === 'done'
+                              ? 'text-emerald-500'
+                              : provStage === 'error'
+                              ? 'text-rose-400'
+                              : ''
+                          }`}
+                          style={
+                            provStage !== 'done' && provStage !== 'error'
+                              ? { color: 'var(--text-muted)' }
+                              : undefined
+                          }
+                        >
+                          {provStage === 'done' && provResult?.ip ? (
+                            <>
+                              {uk
+                                ? `Wi-Fi збережено (${provTransport.toUpperCase()}). IP плати: ${provResult.ip}${provPong?.version ? ` · v${provPong.version}` : ''}`
+                                : `Wi-Fi saved (${provTransport.toUpperCase()}). Board IP: ${provResult.ip}${provPong?.version ? ` · v${provPong.version}` : ''}`}
+                              {effectiveRole === 'hub' &&
+                                connectionMode === 'wifi_mqtt' &&
+                                !provResult.mqtt && (
+                                  <span className="block text-amber-400 mt-1">
+                                    {provResult.errorText ||
+                                      provResult.error ||
+                                      (uk
+                                        ? 'Wi-Fi підключено, але MQTT ще не з’єднався — перевірте логін/пароль/префікс.'
+                                        : 'Wi-Fi connected, but MQTT did not connect yet — check login/password/prefix.')}
+                                  </span>
+                                )}
+                            </>
+                          ) : provStage === 'error' ? (
+                            provError || (uk ? 'Помилка передачі налаштувань.' : 'Failed to send settings.')
+                          ) : (
+                            ({
+                              waiting_reboot: uk ? 'Очікування перезавантаження плати…' : 'Waiting for board reboot…',
+                              opening: uk ? 'Відкриття USB-порту…' : 'Opening USB port…',
+                              waiting_boot: uk ? 'Очікування відповіді плати по USB…' : 'Waiting for board reply over USB…',
+                              board_replied: uk ? 'Плата відповіла, підготовка налаштувань…' : 'Board replied, preparing settings…',
+                              sending: uk ? 'Надсилання Wi-Fi/MQTT налаштувань…' : 'Sending Wi-Fi/MQTT settings…',
+                              waiting: uk ? 'Плата підключається до Wi-Fi та зберігає налаштування…' : 'Board is connecting to Wi-Fi and saving settings…',
+                              connecting: uk ? 'Підключення по Bluetooth…' : 'Connecting via Bluetooth…',
+                            } as Record<string, string>)[provStage] ||
+                            `${uk ? 'Стан:' : 'Status:'} ${provStage}`
+                          )}
                         </div>
                       )}
                     </div>
