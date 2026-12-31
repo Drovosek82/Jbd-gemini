@@ -740,20 +740,33 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                     : `Data is stale (${staleAgeLabel}). Showing last known values.`}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const missing = getMissingMqttFieldsMessage(mqttCloudService.config, uk);
-                  if (missing) {
-                    openConnect('cloud', { notice: missing.message, highlightMissing: true });
-                  } else {
-                    openConnect('cloud');
-                  }
-                }}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer shrink-0"
-              >
-                {uk ? 'Перевірити з’єднання' : 'Check connection'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {diagDeleted > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => mqttCloudService.restoreAllDeletedHubs()}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    {uk
+                      ? `Відновити приховані хаби (${diagDeleted})`
+                      : `Restore hidden hubs (${diagDeleted})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const missing = getMissingMqttFieldsMessage(mqttCloudService.config, uk);
+                    if (missing) {
+                      openConnect('cloud', { notice: missing.message, highlightMissing: true });
+                    } else {
+                      openConnect('cloud');
+                    }
+                  }}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer shrink-0"
+                >
+                  {uk ? 'Перевірити з’єднання' : 'Check connection'}
+                </button>
+              </div>
             </div>
             <div className="text-[11px] font-mono leading-relaxed break-all opacity-90 border-t border-amber-500/25 pt-2 space-y-0.5">
               <div>
