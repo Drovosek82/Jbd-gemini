@@ -10,7 +10,7 @@ import {
   formatShortMac,
 } from '../lib/esp32WifiService';
 import { bleManager } from '../lib/bleManager';
-import { getMissingMqttFieldsMessage, mqttCloudService } from '../lib/mqttCloudService';
+import { getMissingMqttFieldsMessage, mqttCloudService, sanitizeMqttPrefix } from '../lib/mqttCloudService';
 import { firmwareUpdates } from '../lib/firmwareUpdates';
 import { appSettings } from '../lib/appSettings';
 import { currentLimits } from '../lib/currentLimits';
@@ -718,35 +718,69 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       </header>
 
       {/* STALE DATA BANNER (preserves dimmed last-known readings) */}
-      {isStale && (
-        <div
-          role="alert"
-          className="rounded-2xl border p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 bg-amber-500/10 border-amber-500/45 text-amber-900 dark:text-amber-100"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Clock className="w-5 h-5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-            <div className="text-xs sm:text-sm font-bold leading-snug">
-              {uk
-                ? `Дані застаріли (${staleAgeLabel}). Показано останні відомі значення.`
-                : `Data is stale (${staleAgeLabel}). Showing last known values.`}
+      {isStale && (() => {
+        const diagPrefix = sanitizeMqttPrefix(mqttCloudService.config.prefix || '') || '—';
+        const diagRx = mqttCloudService.rxCount;
+        const diagTopic = mqttCloudService.lastRxTopic;
+        const diagErr = mqttCloudService.lastError;
+        const diagParseErr = mqttCloudService.lastParseError;
+        const diagHubs = mqttCloudService.getHubList().length;
+        const diagDeleted = mqttCloudService.getDeletedHubIds().length;
+        return (
+          <div
+            role="alert"
+            className="rounded-2xl border p-3.5 sm:p-4 flex flex-col gap-2.5 bg-amber-500/10 border-amber-500/45 text-amber-900 dark:text-amber-100"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Clock className="w-5 h-5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <div className="text-xs sm:text-sm font-bold leading-snug">
+                  {uk
+                    ? `Дані застаріли (${staleAgeLabel}). Показано останні відомі значення.`
+                    : `Data is stale (${staleAgeLabel}). Showing last known values.`}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const missing = getMissingMqttFieldsMessage(mqttCloudService.config, uk);
+                  if (missing) {
+                    openConnect('cloud', { notice: missing.message, highlightMissing: true });
+                  } else {
+                    openConnect('cloud');
+                  }
+                }}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer shrink-0"
+              >
+                {uk ? 'Перевірити з’єднання' : 'Check connection'}
+              </button>
+            </div>
+            <div className="text-[11px] font-mono leading-relaxed break-all opacity-90 border-t border-amber-500/25 pt-2 space-y-0.5">
+              <div>
+                {uk ? 'Префікс' : 'Prefix'}: {diagPrefix}
+                {' · '}
+                {uk ? 'Повідомлень' : 'Msgs'}: {diagRx}
+                {' · '}
+                {uk ? 'Хабів' : 'Hubs'}: {diagHubs}
+                {diagDeleted > 0
+                  ? ` · ${uk ? 'Приховано' : 'Hidden'}: ${diagDeleted}`
+                  : ''}
+                {diagTopic ? ` · ${uk ? 'Остання тема' : 'Last topic'}: ${diagTopic}` : ''}
+              </div>
+              {diagErr && (
+                <div className="text-rose-700 dark:text-rose-300 font-semibold">
+                  {uk ? 'Помилка MQTT' : 'MQTT error'}: {diagErr}
+                </div>
+              )}
+              {diagParseErr && (
+                <div className="text-amber-800 dark:text-amber-300 font-semibold">
+                  {uk ? 'Помилка JSON /state' : 'JSON /state error'}: {diagParseErr}
+                </div>
+              )}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              const missing = getMissingMqttFieldsMessage(mqttCloudService.config, uk);
-              if (missing) {
-                openConnect('cloud', { notice: missing.message, highlightMissing: true });
-              } else {
-                openConnect('cloud');
-              }
-            }}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer shrink-0"
-          >
-            {uk ? 'Перевірити з’єднання' : 'Check connection'}
-          </button>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ONE-LINE TOP VERDICT (Green / Yellow / Red with icon + text) */}
       {!isStale && (

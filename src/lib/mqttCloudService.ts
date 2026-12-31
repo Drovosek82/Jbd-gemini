@@ -343,6 +343,8 @@ class MqttCloudService {
   public lastStateRxMs: number = 0;
   public lastParseError: string = '';
   public subscribedFilter: string = '';
+  private warnedDropTopics: Set<string> = new Set();
+  private warnedDeletedHubs: Set<string> = new Set();
 
   // Multi-Hub discovery registry & active selection
   public hubs: Map<string, HubEntry> = new Map();
@@ -1285,6 +1287,8 @@ class MqttCloudService {
         `${prefix}/state`,
       ];
       this.subscribedFilter = `${prefix}/hubs/+/{presence,state,ota/status,ota/node,ota,audit,result} + ${prefix}/{status,state}`;
+      this.warnedDropTopics.clear();
+      this.warnedDeletedHubs.clear();
       this.clearLegacyDetectTimer();
       this.legacyTopicRxCount = 0;
       this.modernTopicRxCount = 0;
@@ -1304,6 +1308,7 @@ class MqttCloudService {
         if (this.client !== client) return;
         if (err) {
           this.lastError = err.message;
+          console.warn('[MQTT] Subscribe error:', err.message, filters);
         } else if (Array.isArray(granted)) {
           const denied = granted.filter((g) => g.qos === 128).map((g) => g.topic);
           if (denied.length > 0) {
@@ -1312,6 +1317,7 @@ class MqttCloudService {
               langManager.lang === 'uk'
                 ? `Брокер заборонив підписку на ${deniedList} (перевірте ACL у EMQX).`
                 : `Broker denied subscribe permission for ${deniedList} (check EMQX ACL).`;
+            console.warn('[MQTT] Subscribe denied by broker ACL:', deniedList);
           }
         }
         this.notify();
@@ -2062,13 +2068,25 @@ class MqttCloudService {
     }
 
     const hubsBase = `${prefix}/hubs/`;
-    if (!topic.startsWith(hubsBase)) return;
+    if (!topic.startsWith(hubsBase)) {
+      if (!this.warnedDropTopics.has(topic)) {
+        this.warnedDropTopics.add(topic);
+        console.warn('[MQTT] Dropped message with unexpected prefix:', { topic, expected: hubsBase });
+      }
+      return;
+    }
     const rest = topic.slice(hubsBase.length);
     const slashIdx = rest.indexOf('/');
     if (slashIdx <= 0) return;
     const hubId = rest.slice(0, slashIdx);
     const subTopic = rest.slice(slashIdx + 1);
-    if (this.deletedHubIds.has(hubId)) return;
+    if (this.deletedHubIds.has(hubId)) {
+      if (!this.warnedDeletedHubs.has(hubId)) {
+        this.warnedDeletedHubs.add(hubId);
+        console.warn('[MQTT] Ignored message for deleted hub:', hubId);
+      }
+      return;
+    }
 
     this.modernTopicRxCount += 1;
     if (this.legacyOnlyDetected) {
@@ -2771,6 +2789,7 @@ class MqttCloudService {
         this.syncSelectedToCache(hubId);
       } catch (err: any) {
         this.lastParseError = err?.message || 'Invalid JSON in /state';
+        console.warn('[MQTT] Invalid JSON in /state:', this.lastParseError);
       }
       this.notify();
     }
