@@ -8,6 +8,7 @@
 #include "bms.h"
 #endif
 #include "espnow_mesh.h"
+#include "ota_direct.h"
 #include "mqtt_cloud.h"
 #include "ble_provision.h"
 #include "display.h"
@@ -29,6 +30,7 @@ void setup() {
 
   // Load persisted config (role is fixed at compile time)
   loadMeshConfig();
+  loadOtaDirectConfig();
   loadMqttConfig();
 #if !defined(FW_ROLE_REPEATER)
   loadBMSConfig();
@@ -208,6 +210,9 @@ void loop() {
 
   // ESP-NOW mesh loop (Discovery scan / Repeater relay / Node remote cmds / Hub heartbeat)
   handleMesh();
+
+  // Direct Wi-Fi GitHub OTA check (FW_ROLE_NODE only)
+  handleOtaDirect();
 
   // MQTT Cloud & remote HTTPS OTA (ROLE_WIFI_HUB on ESP32-S3 only)
   handleMqttCloud();

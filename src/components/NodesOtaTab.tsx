@@ -15,6 +15,7 @@ import {
   Lock,
   Unlock,
   RotateCcw,
+  Wifi,
 } from 'lucide-react';
 import {
   mqttCloudService,
@@ -100,6 +101,30 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   const [confirmRebootNodeId, setConfirmRebootNodeId] = useState<number | null>(null);
   const [rebootingNodeId, setRebootingNodeId] = useState<number | null>(null);
   const [rebootNodeMsg, setRebootNodeMsg] = useState<Record<number, { ok: boolean; text: string }>>({});
+  const [forcingDirectNodeId, setForcingDirectNodeId] = useState<number | null>(null);
+
+  const handleForceDirectWifiOta = (nodeItem: NodeDisplayItem) => {
+    setLocalError(null);
+    const targetBlock = mqttCloudService.getCommandTargetBlockError(lang === 'uk');
+    if (targetBlock) {
+      mqttCloudService.setUnifiedOtaError('node', nodeItem.id, targetBlock.code, nodeItem.name);
+      return;
+    }
+    mqttCloudService.runWithControlAuth(async () => {
+      setForcingDirectNodeId(nodeItem.id);
+      mqttCloudService.startOptimisticOta('node', nodeItem.id, nodeItem.latestVer, nodeItem.name);
+      try {
+        const res = await mqttCloudService.sendNodeDirectOtaCommand(nodeItem.id);
+        if (!res.ok) {
+          mqttCloudService.setUnifiedOtaError('node', nodeItem.id, res.error || 'direct_ota_failed', nodeItem.name);
+        }
+      } catch (err: any) {
+        mqttCloudService.setUnifiedOtaError('node', nodeItem.id, err?.message || String(err), nodeItem.name);
+      } finally {
+        setForcingDirectNodeId(null);
+      }
+    }, lang === 'uk' ? `Пряме Wi-Fi OTA вузла #${nodeItem.id}` : `Direct Wi-Fi OTA for node #${nodeItem.id}`);
+  };
 
   const handleRebootNode = async (nodeId: number) => {
     setRebootingNodeId(nodeId);
@@ -911,6 +936,36 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                               <div className="text-[10px] opacity-65 truncate">{node.bmsSub}</div>
                             )}
                             {(() => {
+                              const otaSource = mqttCloudService.getNodeOtaSource(node.id);
+                              if (otaSource === 'direct') {
+                                return (
+                                  <div className="mt-1">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                                      <Wifi className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                      <span>{lang === 'uk' ? 'Оновлено через Wi-Fi (прямо)' : 'Updated via Wi-Fi (direct)'}</span>
+                                    </span>
+                                  </div>
+                                );
+                              }
+                              if (otaSource === 'mesh') {
+                                return (
+                                  <div className="mt-1">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/15 text-blue-400 border border-blue-500/30">
+                                      <Radio className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                      <span>{lang === 'uk' ? 'Оновлено через Хаб (ESP-NOW)' : 'Updated via Hub (ESP-NOW)'}</span>
+                                    </span>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div className="mt-1">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-500/15 text-slate-400 border border-slate-500/25">
+                                    <span>{lang === 'uk' ? 'Не оновлювався' : 'Not updated yet'}</span>
+                                  </span>
+                                </div>
+                              );
+                            })()}
+                            {(() => {
                               const lastAttemptText = formatLastAttempt(
                                 otaAttemptHistory.getAttempt(`node_${node.id}`),
                                 lang
@@ -1065,6 +1120,28 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                                 <span>{t.nodeUpdateBtn}</span>
                               </>
                             )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              isCmdBlocked ||
+                              !node.online ||
+                              !node.imageKey ||
+                              isOtaInProgress ||
+                              isSubmitting ||
+                              forcingDirectNodeId === node.id ||
+                              !mqttCloudService.isConfigComplete() ||
+                              (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
+                            }
+                            onClick={() => handleForceDirectWifiOta(node)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-[11px] font-semibold text-emerald-400 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            {forcingDirectNodeId === node.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Wifi className="w-3 h-3" />
+                            )}
+                            <span>{lang === 'uk' ? 'Примусово оновити через Wi-Fi' : 'Force update via Wi-Fi'}</span>
                           </button>
                           {isCmdBlocked ? (
                             <span className={`text-[11px] max-w-[260px] text-right leading-snug ${isCmdSubBlocked ? 'text-rose-400' : 'text-amber-400'}`}>

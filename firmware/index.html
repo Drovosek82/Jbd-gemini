@@ -372,6 +372,7 @@ function gNav(id, el) {
   /*ROLE:hub,repeater*/
   if (id === 'net' && typeof loadCloudConfig === 'function') loadCloudConfig();
   /*/ROLE:hub,repeater*/
+  if (id === 'ota' && typeof loadNodeOtaMode === 'function') loadNodeOtaMode();
   /*ROLE:repeater*/
   if (id === 'espnow' && typeof loadEspnowDiscovery === 'function') loadEspnowDiscovery();
   /*/ROLE:repeater*/
@@ -1218,6 +1219,9 @@ function gNav(id, el) {
     <div style="margin-top:6px">
       <label style="font-size:11px;display:flex;align-items:center;gap:6px;color:var(--warn)"><input type="checkbox" id="mAllowEeprom"> {{Дозволити віддалений запис в EEPROM BMS||Allow remote BMS EEPROM write}}</label>
     </div>
+    <div style="margin-top:6px">
+      <label style="font-size:11px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mAllowNodeDirectOta" checked> {{Дозволити вузлам пряме OTA через Wi-Fi||Allow direct Wi-Fi OTA for Nodes}}</label>
+    </div>
     <div class="hint" style="margin-top:6px">{{TLS-перевірка сертифіката (ISRG Root X1 + DigiCert Global Root G2) увімкнена завжди. Усі дозволи віддаленого керування за замовчуванням вимкнені.||TLS certificate verification (ISRG Root X1 + DigiCert Global Root G2) is always enforced. All remote control permissions are off by default.}}</div>
     <div class="hint" style="margin-top:4px">{{Посилання нижче передає у додаток лише host, wsPort (8084) і префікс — БЕЗ логіна й пароля.||The link below passes only host, wsPort (8084), and prefix to the app — NO login or password.}}</div>
     <hr class="hr">
@@ -1316,6 +1320,25 @@ function gNav(id, el) {
     </div>
     <div class="hint" id="otaStat" style="margin-top:6px">{{Оберіть скомпільований *.app.bin файл прошивки (до 1.9 МБ)||Select a compiled *.app.bin firmware file (up to 1.9 MB)}}</div>
   </div>
+
+<!--ROLE:node-->
+  <div class="sg" id="nodeOtaModeCard">
+    <h3>📡 {{Режим OTA||OTA Mode}}</h3>
+    <p class="hint" style="margin-top:0">{{Оберіть, як вузол отримуватиме оновлення прошивки з GitHub. За замовчуванням «auto»: напряму через Wi-Fi, а якщо інтернету немає — через Хаб (ESP-NOW).||Choose how this Node receives firmware updates from GitHub. Default is "auto": direct over Wi-Fi, falling back to Hub (ESP-NOW) when offline.}}</p>
+    <div class="field" style="margin-top:8px">
+      <label for="nodeOtaMode">{{Режим OTA||OTA Mode}}</label>
+      <select id="nodeOtaMode">
+        <option value="0">auto — {{Авто (Wi-Fi напряму, інакше Хаб ESP-NOW)||Auto (Wi-Fi direct, else Hub ESP-NOW)}}</option>
+        <option value="1">direct-only — {{Тільки напряму через Wi-Fi||Wi-Fi direct only}}</option>
+        <option value="2">mesh-only — {{Тільки через Хаб (ESP-NOW)||Hub (ESP-NOW) only}}</option>
+      </select>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+      <button type="button" class="bac2" id="nodeOtaModeBtn" onclick="saveNodeOtaMode()">💾 {{Зберегти режим OTA||Save OTA Mode}}</button>
+      <span class="hint" id="nodeOtaModeStat" style="margin:0"></span>
+    </div>
+  </div>
+<!--/ROLE:node-->
 
   <div class="sg" style="border-color:rgba(248,113,113,.38)">
     <h3>↺ {{Скинути плату до стану нової||Reset board to new state}}</h3>
@@ -2407,6 +2430,7 @@ function loadCloudConfig() {
       if (document.getElementById('mAllowMosfet')) document.getElementById('mAllowMosfet').checked = !!d.allowMosfet;
       if (document.getElementById('mAllowOta')) document.getElementById('mAllowOta').checked = !!d.allowOta;
       if (document.getElementById('mAllowEeprom')) document.getElementById('mAllowEeprom').checked = !!d.allowEeprom;
+      if (document.getElementById('mAllowNodeDirectOta')) document.getElementById('mAllowNodeDirectOta').checked = (d.allowNodeDirectOta !== false);
       if (document.getElementById('hubLocalBatToggle')) document.getElementById('hubLocalBatToggle').checked = !!d.hubLocalBatEnabled;
       const sc = document.getElementById('mStatusChip');
       if (sc) {
@@ -2608,6 +2632,7 @@ function saveCloudConfig() {
   if (document.getElementById('mAllowMosfet')) payload.allowMosfet = document.getElementById('mAllowMosfet').checked;
   if (document.getElementById('mAllowOta')) payload.allowOta = document.getElementById('mAllowOta').checked;
   if (document.getElementById('mAllowEeprom')) payload.allowEeprom = document.getElementById('mAllowEeprom').checked;
+  if (document.getElementById('mAllowNodeDirectOta')) payload.allowNodeDirectOta = document.getElementById('mAllowNodeDirectOta').checked;
   if (document.getElementById('hubLocalBatToggle')) payload.hubLocalBatEnabled = document.getElementById('hubLocalBatToggle').checked;
   const passEl = document.getElementById('mPass');
   if (passEl && passEl.value && passEl.value.length > 0) payload.mqttPass = passEl.value;
@@ -2629,6 +2654,47 @@ function saveCloudConfig() {
       }
     })
     .catch(() => toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er'));
+}
+
+function loadNodeOtaMode() {
+  const sel = document.getElementById('nodeOtaMode');
+  if (!sel) return;
+  fetch('/api/ota/config')
+    .then(r => r.json())
+    .then(d => {
+      if (d && typeof d.otaMode === 'number' && d.otaMode >= 0 && d.otaMode <= 2) {
+        sel.value = String(d.otaMode);
+      }
+    })
+    .catch(() => {});
+}
+
+function saveNodeOtaMode() {
+  const sel = document.getElementById('nodeOtaMode');
+  const st = document.getElementById('nodeOtaModeStat');
+  if (!sel) return;
+  const mode = parseInt(sel.value, 10);
+  if (isNaN(mode) || mode < 0 || mode > 2) return;
+  if (st) { st.style.color = 'var(--mut)'; st.textContent = '{{Збереження...||Saving...}}'; }
+  fetch('/api/ota/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ otaMode: mode })
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (d && d.status === 'ok') {
+        if (st) { st.style.color = 'var(--ac2)'; st.textContent = '✓ {{Збережено||Saved}}'; }
+        toast('✓ {{Режим OTA збережено||OTA mode saved}}', 'ok');
+      } else {
+        if (st) { st.style.color = 'var(--err)'; st.textContent = '{{Помилка||Error}}'; }
+        toast('{{Помилка збереження режиму OTA||Failed to save OTA mode}}', 'er');
+      }
+    })
+    .catch(() => {
+      if (st) { st.style.color = 'var(--err)'; st.textContent = '{{ESP32 не відповідає||ESP32 not responding}}'; }
+      toast('{{ESP32 не відповідає||ESP32 not responding}}', 'er');
+    });
 }
 
 function otaUpload() {

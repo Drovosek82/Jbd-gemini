@@ -26,6 +26,7 @@ inline String mqttAppUrl = DEFAULT_APP_URL;
 inline bool mqttAllowMosfet = false;
 inline bool mqttAllowOta = false;
 inline bool mqttAllowEeprom = false;
+inline bool mqttAllowNodeDirectOta = true;
 
 inline bool mqttConnected = false;
 inline String mqttLastError = "";
@@ -42,6 +43,18 @@ inline unsigned long hubNodeOtaErrorAtMs = 0;
 inline bool hubNodeOtaUsedSta = false;
 inline bool hubNodeOtaFallbackDone = false;
 inline unsigned long hubNodeOtaFallbackSendAtMs = 0;
+
+// Direct Wi-Fi Node OTA negotiation state (Hub)
+inline bool hubNodeOtaModeDirectWait = false;
+inline bool hubNodeOtaForceDirect = false;
+inline bool hubNodeOtaDirectAccepted = false;
+inline uint8_t hubNodeOtaDirectAttempts = 0;
+inline unsigned long hubNodeOtaLastDirectTxMs = 0;
+inline String hubNodeOtaLastSource = "mesh";
+inline String hubNodeOtaDirectTargetKey = "";
+inline MeshOtaDirectCmdPayload hubNodeOtaLastDirectCmd;
+inline unsigned long lastHubOtaAvailCheckMs = 0;
+static const unsigned long HUB_OTA_AVAIL_INTERVAL_MS = 6UL * 3600UL * 1000UL;
 
 // ─── Command Subscription Self-Check Probe (QoS 0, non-retained) ───
 static const unsigned long MQTT_CMD_PROBE_TIMEOUT_MS  = 4000UL;
@@ -91,6 +104,7 @@ inline void loadMqttConfig() {
   mqttAllowMosfet = p.getBool("allow_mos", false);
   mqttAllowOta    = p.getBool("allow_ota", false);
   mqttAllowEeprom = p.getBool("allow_eep", false);
+  mqttAllowNodeDirectOta = p.getBool("allow_ndir", true);
   p.end();
 
   mqttHost.trim();
@@ -119,7 +133,9 @@ inline bool saveMqttConfig(
   bool allowOta,
   bool allowEeprom = false,
   bool updateAppUrl = false,
-  const String& appUrl = ""
+  const String& appUrl = "",
+  bool updateAllowNodeDirect = false,
+  bool allowNodeDirect = true
 ) {
   String cleanHost = host;
   cleanHost.trim();
@@ -145,6 +161,9 @@ inline bool saveMqttConfig(
   p.putBool("allow_mos", allowMosfet);
   p.putBool("allow_ota", allowOta);
   p.putBool("allow_eep", allowEeprom);
+  if (updateAllowNodeDirect) {
+    p.putBool("allow_ndir", allowNodeDirect);
+  }
   if (updateAppUrl) {
     p.putString("app_url", cleanAppUrl);
   }
@@ -159,6 +178,7 @@ inline bool saveMqttConfig(
   mqttAllowMosfet = allowMosfet;
   mqttAllowOta    = allowOta;
   mqttAllowEeprom = allowEeprom;
+  if (updateAllowNodeDirect) mqttAllowNodeDirectOta = allowNodeDirect;
   if (updateAppUrl) mqttAppUrl = cleanAppUrl;
   saveBackupSettingsToNvs();
   return true;
@@ -175,6 +195,8 @@ inline bool saveMqttConfig(
 #include <MD5Builder.h>
 #pragma pop_macro("Serial")
 
+#ifndef JBD_ROOT_CAS_DEFINED
+#define JBD_ROOT_CAS_DEFINED
 // ─── Embedded Root CA Certificates (NO setInsecure!) ──────
 // ISRG Root X1 (Let's Encrypt) + DigiCert Global Root G2 + DigiCert Global Root CA G1
 static const char MQTT_AND_GITHUB_ROOT_CAS[] PROGMEM = R"EOF(
@@ -254,6 +276,7 @@ YSEY1QSteDwsOoBrp+uvFRTp2InBuThs4pFsiv9kuXclVzDAGySj4dzp30d8tbQk
 CAUw7C29C79Fv1C5qfPrmAESrciIxpg0X40KPMbp1ZWVbd4=
 -----END CERTIFICATE-----
 )EOF";
+#endif
 
 inline WiFiClientSecure mqttTlsClient;
 inline PubSubClient mqttClient(mqttTlsClient);
@@ -416,6 +439,7 @@ inline void mqttPublishState() {
   doc["allowMosfet"] = mqttAllowMosfet;
   doc["allowOta"] = mqttAllowOta;
   doc["allowEeprom"] = mqttAllowEeprom;
+  doc["allowNodeDirectOta"] = mqttAllowNodeDirectOta;
   if (mqttCmdSubProbeDone) {
     doc["cmdSubscribed"] = mqttCmdSubscribed;
   }
@@ -1007,6 +1031,7 @@ struct MqttAuditEntry {
   bool ok;
   bool verified;
   char error[64];
+  char params[96];
 };
 
 inline String mqttSeenIds[MQTT_DEDUP_SIZE];
@@ -1034,7 +1059,7 @@ inline void rememberMqttCmdId(const String& id) {
   mqttSeenHead = (mqttSeenHead + 1) % MQTT_DEDUP_SIZE;
 }
 
-inline void mqttPublishAudit(const String& id, const char* cmd, int node, bool ok, bool verified, const String& err) {
+inline void mqttPublishAudit(const String& id, const char* cmd, int node, bool ok, bool verified, const String& err, const String& paramsSummary = "") {
   time_t nowSec = time(nullptr);
   uint32_t ts = (nowSec > NTP_MIN_VALID_EPOCH) ? (uint32_t)nowSec : (uint32_t)(millis() / 1000UL);
 
@@ -1049,15 +1074,17 @@ inline void mqttPublishAudit(const String& id, const char* cmd, int node, bool o
   e.verified = verified;
   strncpy(e.error, err.c_str(), sizeof(e.error) - 1);
   e.error[sizeof(e.error) - 1] = '\0';
+  strncpy(e.params, paramsSummary.c_str(), sizeof(e.params) - 1);
+  e.params[sizeof(e.params) - 1] = '\0';
 
   mqttAuditHead = (mqttAuditHead + 1) % MQTT_AUDIT_SIZE;
   if (mqttAuditCount < MQTT_AUDIT_SIZE) mqttAuditCount++;
 
-  Serial.printf("[AUDIT] id=%s cmd=%s node=%d ok=%d verified=%d err=%s\n",
-                e.id, e.cmd, e.node, e.ok, e.verified, e.error);
+  Serial.printf("[AUDIT] id=%s cmd=%s node=%d ok=%d verified=%d err=%s params=%s\n",
+                e.id, e.cmd, e.node, e.ok, e.verified, e.error, e.params);
 
   if (!mqttClient.connected()) return;
-  PSRAM_JSON_DOC(doc, 3072);
+  PSRAM_JSON_DOC(doc, 4096);
   JsonArray arr = doc.to<JsonArray>();
   uint8_t start = (mqttAuditHead + MQTT_AUDIT_SIZE - mqttAuditCount) % MQTT_AUDIT_SIZE;
   for (uint8_t i = 0; i < mqttAuditCount; i++) {
@@ -1071,15 +1098,28 @@ inline void mqttPublishAudit(const String& id, const char* cmd, int node, bool o
     o["ok"] = item.ok;
     o["verified"] = item.verified;
     if (item.error[0] != '\0') o["error"] = item.error;
+    if (item.params[0] != '\0') o["params"] = item.params;
   }
   String out;
   serializeJson(doc, out);
   mqttClient.publish(mqttTopic("audit").c_str(), out.c_str(), true);
 }
 
-inline void mqttPublishCmdResult(const String& id, const char* cmd, int node, bool ok, bool verified, const String& err, JsonDocument* extraRegs = nullptr) {
+inline void mqttPublishCmdResult(
+  const String& id,
+  const char* cmd,
+  int node,
+  bool ok,
+  bool verified,
+  const String& err,
+  JsonDocument* extraRegs = nullptr,
+  JsonDocument* oldValues = nullptr,
+  JsonDocument* newValues = nullptr,
+  const String& auditParams = ""
+) {
   if (mqttClient.connected()) {
-    PSRAM_JSON_DOC(doc, extraRegs ? 3584 : 512);
+    bool hasExtra = (extraRegs != nullptr || oldValues != nullptr || newValues != nullptr);
+    PSRAM_JSON_DOC(doc, hasExtra ? 4096 : 512);
     doc["id"] = id;
     doc["cmd"] = cmd;
     doc["node"] = node;
@@ -1089,11 +1129,17 @@ inline void mqttPublishCmdResult(const String& id, const char* cmd, int node, bo
     if (extraRegs != nullptr) {
       doc["regs"] = extraRegs->as<JsonObjectConst>();
     }
+    if (oldValues != nullptr) {
+      doc["oldValues"] = oldValues->as<JsonObjectConst>();
+    }
+    if (newValues != nullptr) {
+      doc["newValues"] = newValues->as<JsonObjectConst>();
+    }
     String out;
     serializeJson(doc, out);
     mqttClient.publish(mqttTopic("result").c_str(), out.c_str(), false);
   }
-  mqttPublishAudit(id, cmd, node, ok, verified, err);
+  mqttPublishAudit(id, cmd, node, ok, verified, err, auditParams);
 }
 
 // ─── Hub Node Remote OTA Manager ──────────────────────────
@@ -1179,11 +1225,145 @@ inline void mqttPublishNodeOtaStatus(
       doc["uptime"] = (uint32_t)(millis() / 1000UL);
     }
   }
+  doc["source"] = hubNodeOtaLastSource.length() > 0 ? hubNodeOtaLastSource : String("mesh");
   otaTraceAttachJson(doc, 1536);
 
   String out;
   serializeJson(doc, out);
   mqttClient.publish(mqttTopic("ota/node").c_str(), out.c_str(), true);
+
+  // Also publish compact per-node status topic: <prefix>/nodes/<nodeId>/ota/status
+  if (node >= 2 && node <= MESH_MAX_NODES) {
+    StaticJsonDocument<256> nd;
+    nd["state"] = hubNodeOtaStateStr;
+    nd["progress"] = percent;
+    nd["source"] = hubNodeOtaLastSource.length() > 0 ? hubNodeOtaLastSource : String("mesh");
+    if (hubNodeOtaStateStr == "ok") nd["result"] = "ok";
+    else if (hubNodeOtaStateStr == "error") nd["result"] = "error";
+    if (hubNodeOtaVersion.length() > 0) nd["version"] = hubNodeOtaVersion;
+    if (hubNodeOtaError.length() > 0) nd["error"] = hubNodeOtaError;
+    String ndOut;
+    serializeJson(nd, ndOut);
+    String ndTopic = mqttPrefix + "/nodes/" + String(node) + "/ota/status";
+    mqttClient.publish(ndTopic.c_str(), ndOut.c_str(), true);
+  }
+}
+
+inline void mqttPublishDirectNodeOtaTopic(uint8_t node, const char* state, uint8_t progress,
+                                          const char* source, const char* result,
+                                          const char* version, const char* error) {
+  if (!mqttClient.connected() || node < 2 || node > MESH_MAX_NODES) return;
+  StaticJsonDocument<256> nd;
+  nd["state"] = state ? state : "idle";
+  nd["progress"] = progress;
+  nd["source"] = source ? source : "direct";
+  if (result && result[0]) nd["result"] = result;
+  if (version && version[0]) nd["version"] = version;
+  if (error && error[0]) nd["error"] = error;
+  String ndOut;
+  serializeJson(nd, ndOut);
+  String ndTopic = mqttPrefix + "/nodes/" + String(node) + "/ota/status";
+  mqttClient.publish(ndTopic.c_str(), ndOut.c_str(), true);
+}
+
+inline int hubCompareSemver(const String& a, const String& b) {
+  int pa[3] = {0, 0, 0};
+  int pb[3] = {0, 0, 0};
+  auto parse = [](const String& v, int out[3]) {
+    int start = (v.length() > 0 && (v.charAt(0) == 'v' || v.charAt(0) == 'V')) ? 1 : 0;
+    int part = 0, val = 0;
+    for (int i = start; i < (int)v.length() && part < 3; i++) {
+      char c = v.charAt(i);
+      if (c >= '0' && c <= '9') val = val * 10 + (c - '0');
+      else if (c == '.') { out[part++] = val; val = 0; }
+      else break;
+    }
+    if (part < 3) out[part] = val;
+  };
+  parse(a, pa);
+  parse(b, pb);
+  for (int i = 0; i < 3; i++) {
+    if (pa[i] != pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+inline void hubCheckAndPublishOtaAvailable() {
+  if (!wifiConnected || !mqttConnected || hubNodeOtaActive || mqttOtaRequested) return;
+  if (ESP.getFreeHeap() < 45000) return;
+
+  String manifestUrl = otaAppendCacheBuster(String(FIRMWARE_MANIFEST_URL));
+  if (!otaIsValidHttpsUrl(manifestUrl)) return;
+
+  String body = "";
+  {
+    WiFiClientSecure client;
+    client.setCACert(MQTT_AND_GITHUB_ROOT_CAS);
+    HTTPClient http;
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    http.setTimeout(8000);
+    if (!http.begin(client, manifestUrl)) {
+      http.end();
+      client.stop();
+      return;
+    }
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+      http.end();
+      client.stop();
+      return;
+    }
+    body = http.getString();
+    http.end();
+    client.stop();
+  }
+
+  DynamicJsonDocument doc(4096);
+  if (deserializeJson(doc, body)) return;
+
+  String hubLatest = doc[FW_IMAGE_KEY]["latest"]["version"] | "";
+  bool hubAvail = (hubLatest.length() > 0 && hubCompareSemver(hubLatest, String(FW_VERSION)) > 0);
+  bool anyNodeAvail = false;
+
+  DynamicJsonDocument outDoc(1536);
+  outDoc["hubId"] = getHardwareHubId();
+  time_t nowSec = time(nullptr);
+  if (nowSec > NTP_MIN_VALID_EPOCH) outDoc["ts"] = (uint32_t)nowSec;
+  JsonObject hubObj = outDoc.createNestedObject("hub");
+  hubObj["imageKey"] = FW_IMAGE_KEY;
+  hubObj["current"] = FW_VERSION;
+  hubObj["latest"] = hubLatest;
+  hubObj["updateAvailable"] = hubAvail;
+
+  JsonArray nodesArr = outDoc.createNestedArray("nodes");
+  if (hubNodes != nullptr) {
+    for (int id = 2; id <= MESH_MAX_NODES; id++) {
+      if (!isHubNodeBoardOnline(id - 1)) continue;
+      String curVer, imgKey;
+      getHubNodeEffectiveFwInfo(id - 1, curVer, imgKey);
+      imgKey.trim();
+      if (imgKey.length() == 0 || imgKey == "unknown") continue;
+      String latestVer = doc[imgKey]["latest"]["version"] | "";
+      bool upd = (latestVer.length() > 0 && curVer.length() > 0 && curVer != "unknown" &&
+                  hubCompareSemver(latestVer, curVer) > 0);
+      if (upd) {
+        anyNodeAvail = true;
+        JsonObject no = nodesArr.createNestedObject();
+        no["node"] = id;
+        no["imageKey"] = imgKey;
+        no["current"] = curVer;
+        no["latest"] = latestVer;
+        no["updateAvailable"] = true;
+      }
+    }
+  }
+
+  outDoc["anyUpdate"] = (hubAvail || anyNodeAvail);
+  String out;
+  serializeJson(outDoc, out);
+  mqttClient.publish(mqttTopic("ota/available").c_str(), out.c_str(), true);
+  Serial.printf("[Hub-OTA] Published ota/available (hubUpd=%d, nodesUpd=%d)\n",
+                hubAvail ? 1 : 0, anyNodeAvail ? 1 : 0);
 }
 
 inline void endHubNodeOta(bool success, const char* finalErr = "", const char* detailMsg = nullptr) {
@@ -1206,6 +1386,11 @@ inline void endHubNodeOta(bool success, const char* finalErr = "", const char* d
   hubNodeOtaUsedSta = false;
   hubNodeOtaFallbackDone = false;
   hubNodeOtaFallbackSendAtMs = 0;
+  hubNodeOtaModeDirectWait = false;
+  hubNodeOtaForceDirect = false;
+  hubNodeOtaDirectAccepted = false;
+  hubNodeOtaDirectAttempts = 0;
+  hubNodeOtaLastDirectTxMs = 0;
   hubNodeOtaActive = false;
   if (!success && finalErr && strlen(finalErr) > 0) {
     diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_ERR, "N%u OTA err:%s", (unsigned)hubNodeOtaTargetNode, finalErr);
@@ -1244,7 +1429,118 @@ inline bool clearHubOtaErrorState() {
   return true;
 }
 
-inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId, const uint8_t* explicitMac = nullptr) {
+inline bool startHubNodeOtaMesh(uint8_t targetNode, const String& cmdId, const uint8_t* explicitMac = nullptr);
+
+inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId, const uint8_t* explicitMac = nullptr,
+                            bool forceDirect = false, bool forceMesh = false) {
+  auto failPrecheck = [&](const char* errCode) {
+    hubNodeOtaTargetNode = targetNode;
+    hubNodeOtaStateStr = "error";
+    hubNodeOtaError = String(errCode ? errCode : "");
+    hubNodeOtaErrorAtMs = millis();
+    mqttHubOtaErrorAtMs = 0;
+    otaSetUnifiedState("node", targetNode, "error", 0, 0, 0, errCode);
+    mqttOtaState = "error";
+    mqttOtaMessage = String(errCode);
+    mqttPublishUnifiedOtaStatus(true);
+    mqttPublishCmdResult(cmdId, "ota_node", targetNode, false, false, errCode);
+  };
+
+  if (hubNodeOtaActive) {
+    mqttPublishCmdResult(cmdId, "ota_node", targetNode, false, false, "ota_in_progress");
+    return false;
+  }
+  if (!mqttAllowOta) {
+    failPrecheck("disabled");
+    return false;
+  }
+  if (!wifiConnected || !mqttConnected) {
+    failPrecheck("hub_offline");
+    return false;
+  }
+  bool hasExplicitMac = (explicitMac != nullptr && isMacNonZero(explicitMac));
+  if (!hasExplicitMac && targetNode == 1 && hubLocalBatEnabled) {
+    failPrecheck(STR_ERR_OTA_HUB_BATTERY);
+    return false;
+  }
+  if (!hasExplicitMac && (targetNode < 1 || targetNode > MESH_MAX_NODES)) {
+    failPrecheck("invalid_node");
+    return false;
+  }
+
+  // Prefer direct Wi-Fi OTA on Nodes when policy allows (default ON) or user explicitly forced direct
+  bool tryDirect = ((mqttAllowNodeDirectOta && !forceMesh) || forceDirect);
+  if (tryDirect) {
+    uint8_t resolvedMac[6] = {0};
+    bool hasTargetMac = false;
+    String effVer = "";
+    String imgKey = "";
+    if (hasExplicitMac) {
+      memcpy(resolvedMac, explicitMac, 6);
+      hasTargetMac = true;
+      const HubDeviceEntry* liveDev = findOnlineHubDeviceByMac(resolvedMac);
+      if (liveDev == nullptr) { failPrecheck("node_offline"); return false; }
+      if (liveDev->fwVersion[0] != '\0') effVer = String(liveDev->fwVersion);
+      if (liveDev->imageKey[0] != '\0') imgKey = String(liveDev->imageKey);
+    } else {
+      if (hubNodes == nullptr || !isHubNodeBoardOnline(targetNode - 1)) { failPrecheck("node_offline"); return false; }
+      HubNodeState& nodeSt = hubNodes[targetNode - 1];
+      getHubNodeEffectiveFwInfo(targetNode - 1, effVer, imgKey);
+      if (nodeSt.hasOwnerMac) { memcpy(resolvedMac, nodeSt.ownerMac, 6); hasTargetMac = true; }
+      else if (nodeSt.hasBoundMac) { memcpy(resolvedMac, nodeSt.boundMac, 6); hasTargetMac = true; }
+    }
+    imgKey.trim();
+    if (imgKey.length() == 0 || imgKey == "unknown") { failPrecheck("unknown_image_key"); return false; }
+
+    hubNodeOtaActive = true;
+    hubNodeOtaErrorAtMs = 0;
+    mqttHubOtaErrorAtMs = 0;
+    hubNodeOtaTargetNode = targetNode;
+    hubNodeOtaHasTargetMac = hasTargetMac;
+    if (hasTargetMac) memcpy(hubNodeOtaTargetMac, resolvedMac, 6);
+    else memset(hubNodeOtaTargetMac, 0, 6);
+    hubNodeOtaId = (uint32_t)random(100000, 999999);
+    hubNodeOtaCmdId = cmdId;
+    hubNodeOtaStartMs = millis();
+    hubNodeOtaLastProgressMs = millis();
+    hubNodeOtaRebootWaitStartMs = 0;
+    hubNodeOtaPercent = 0;
+    hubNodeOtaError = "";
+    hubNodeOtaVersion = "";
+    hubNodeOtaBytesSent = 0;
+    hubNodeOtaStatusPending = false;
+    hubNodeOtaLastReportedSource = OTA_SRC_DIRECT;
+    hubNodeOtaLastSource = "direct";
+    hubNodeOtaModeDirectWait = true;
+    hubNodeOtaForceDirect = forceDirect;
+    hubNodeOtaDirectAccepted = false;
+    hubNodeOtaDirectTargetKey = imgKey;
+
+    MeshOtaDirectCmdPayload cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.otaId = hubNodeOtaId;
+    strncpy(cmd.imageKey, imgKey.c_str(), sizeof(cmd.imageKey) - 1);
+    cmd.force = forceDirect ? 1 : 0;
+    hubNodeOtaLastDirectCmd = cmd;
+
+    bool txOk = sendMeshOtaDirectCmd(targetNode, cmd, hasTargetMac ? resolvedMac : nullptr);
+    hubNodeOtaDirectAttempts = 1;
+    hubNodeOtaLastDirectTxMs = millis();
+    otaTraceClear();
+    otaTracePush("tx direct 1/3 ok=%d id=%lu force=%d n=%u", txOk ? 1 : 0,
+                 (unsigned long)hubNodeOtaId, forceDirect ? 1 : 0, (unsigned)targetNode);
+    Serial.printf("[Hub-Node-OTA] Sending direct Wi-Fi OTA trigger to node=%u (force=%d, tx=%d)\n",
+                  (unsigned)targetNode, forceDirect ? 1 : 0, txOk ? 1 : 0);
+    mqttPublishNodeOtaStatus(targetNode, "connecting", 0, "", "", "downloading", 0, 0, true, "direct_check");
+    mqttPublishCmdResult(cmdId, "ota_node", targetNode, true, false, "direct_started");
+    return true;
+  }
+
+  hubNodeOtaLastSource = "mesh";
+  return startHubNodeOtaMesh(targetNode, cmdId, explicitMac);
+}
+
+inline bool startHubNodeOtaMesh(uint8_t targetNode, const String& cmdId, const uint8_t* explicitMac) {
   auto failPrecheck = [&](const char* errCode) {
     hubNodeOtaTargetNode = targetNode;
     hubNodeOtaStateStr = "error";
@@ -1338,6 +1634,10 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId, const uint8
   hubNodeOtaUsedSta = false;
   hubNodeOtaFallbackDone = false;
   hubNodeOtaFallbackSendAtMs = 0;
+  hubNodeOtaModeDirectWait = false;
+  hubNodeOtaForceDirect = false;
+  hubNodeOtaDirectAccepted = false;
+  hubNodeOtaLastSource = "mesh";
   otaTraceClear();
 
   mqttPublishNodeOtaStatus(targetNode, "downloading_hub", 0, "", "", "manifest", 0, 0, true);
@@ -1698,7 +1998,13 @@ inline void handleHubNodeOtaLoop() {
     uint8_t st = hubNodeOtaLastReportedState;
     uint8_t pct = hubNodeOtaLastReportedPercent;
     uint8_t errCode = hubNodeOtaLastReportedError;
+    uint8_t srcCode = hubNodeOtaLastReportedSource;
     const char* errMsg = hubNodeOtaLastReportedMsg;
+    if (srcCode == OTA_SRC_DIRECT) hubNodeOtaLastSource = "direct";
+    else hubNodeOtaLastSource = "mesh";
+    if (hubNodeOtaLastReportedVer[0] != '\0') {
+      hubNodeOtaVersion = String(hubNodeOtaLastReportedVer);
+    }
 
     unsigned long evNow = millis();
     bool firstConfirm = !hubNodeOtaConfirmed;
@@ -1710,7 +2016,34 @@ inline void handleHubNodeOtaLoop() {
       sentNow = (uint32_t)(((uint64_t)totBytes * pct) / 100ULL);
     }
 
-    if (st == OTA_NODE_ST_ACCEPTED) {
+    if (st == OTA_NODE_ST_DIRECT_TRY) {
+      hubNodeOtaDirectAccepted = true;
+      hubNodeOtaModeDirectWait = true;
+      hubNodeOtaLastSource = "direct";
+      if (firstConfirm) hubNodeOtaStartMs = evNow;
+      mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "downloading", 0, hubNodeOtaVersion.c_str(), "", "downloading", 0, 0, true, "direct_checking");
+      return;
+    } else if (st == OTA_NODE_ST_DIRECT_FAIL) {
+      String reason = (errMsg && strlen(errMsg) > 0) ? String(errMsg) : String("direct_fail");
+      if (!hubNodeOtaForceDirect) {
+        uint8_t fbNode = hubNodeOtaTargetNode;
+        String fbCmdId = hubNodeOtaCmdId;
+        bool fbHasMac = hubNodeOtaHasTargetMac;
+        uint8_t fbMac[6];
+        if (fbHasMac) memcpy(fbMac, hubNodeOtaTargetMac, 6);
+        Serial.printf("[Hub-Node-OTA] Direct OTA failed (%s); falling back to ESP-NOW mesh for node=%u\n",
+                      reason.c_str(), (unsigned)fbNode);
+        hubNodeOtaActive = false;
+        hubNodeOtaModeDirectWait = false;
+        hubNodeOtaForceDirect = false;
+        hubNodeOtaDirectAccepted = false;
+        startHubNodeOtaMesh(fbNode, fbCmdId, fbHasMac ? fbMac : nullptr);
+        return;
+      }
+      mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "error", pct, hubNodeOtaVersion.c_str(), reason.c_str(), "error", 0, 0, true);
+      endHubNodeOta(false, reason.c_str());
+      return;
+    } else if (st == OTA_NODE_ST_ACCEPTED) {
       if (firstConfirm) hubNodeOtaStartMs = evNow;
       hubNodeOtaLastProgressMs = evNow;
       mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "accepted", 0, hubNodeOtaVersion.c_str(), "", "ap_transfer", 0, totBytes, true);
@@ -1726,7 +2059,7 @@ inline void handleHubNodeOtaLoop() {
         pct,
         hubNodeOtaVersion.c_str(),
         "",
-        transferDone ? "node_flashing" : "ap_transfer",
+        hubNodeOtaLastSource == "direct" ? "downloading" : (transferDone ? "node_flashing" : "ap_transfer"),
         sentNow > 0 ? sentNow : (uint32_t)(((uint64_t)totBytes * pct) / 100ULL),
         totBytes,
         false
@@ -1833,6 +2166,44 @@ inline void handleHubNodeOtaLoop() {
     Serial.printf("[Hub-Node-OTA] Fallback OTA_REQUEST attempt %u/6 tx=%d (SoftAP ch=%u, node=%u)\n",
                   (unsigned)hubNodeOtaReqAttempts, txOk ? 1 : 0,
                   (unsigned)hubNodeOtaLastReq.channel, (unsigned)hubNodeOtaTargetNode);
+  }
+
+  // Direct Wi-Fi Node OTA wait/retry handler (does not download app.bin on Hub unless fallback is needed)
+  if (hubNodeOtaModeDirectWait) {
+    if (!hubNodeOtaDirectAccepted && hubNodeOtaDirectAttempts < 3 &&
+        (now >= hubNodeOtaLastDirectTxMs) && (now - hubNodeOtaLastDirectTxMs >= 700UL)) {
+      bool txOk = sendMeshOtaDirectCmd(hubNodeOtaTargetNode, hubNodeOtaLastDirectCmd,
+                                       hubNodeOtaHasTargetMac ? hubNodeOtaTargetMac : nullptr);
+      hubNodeOtaDirectAttempts++;
+      hubNodeOtaLastDirectTxMs = millis();
+      otaTracePush("tx direct %u/3 ok=%d id=%lu", (unsigned)hubNodeOtaDirectAttempts,
+                   txOk ? 1 : 0, (unsigned long)hubNodeOtaId);
+    }
+    unsigned long dNow = millis();
+    if (!hubNodeOtaDirectAccepted && (dNow >= hubNodeOtaStartMs) && (dNow - hubNodeOtaStartMs >= 10000UL)) {
+      if (!hubNodeOtaForceDirect) {
+        uint8_t fbNode = hubNodeOtaTargetNode;
+        String fbCmdId = hubNodeOtaCmdId;
+        bool fbHasMac = hubNodeOtaHasTargetMac;
+        uint8_t fbMac[6];
+        if (fbHasMac) memcpy(fbMac, hubNodeOtaTargetMac, 6);
+        Serial.printf("[Hub-Node-OTA] Node=%u did not answer direct trigger (legacy?); falling back to ESP-NOW mesh\n",
+                      (unsigned)fbNode);
+        hubNodeOtaActive = false;
+        hubNodeOtaModeDirectWait = false;
+        hubNodeOtaDirectAccepted = false;
+        startHubNodeOtaMesh(fbNode, fbCmdId, fbHasMac ? fbMac : nullptr);
+        return;
+      }
+      mqttPublishNodeOtaStatus(hubNodeOtaTargetNode, "error", 0, "", "direct_ota_no_response", "error", 0, 0, true);
+      endHubNodeOta(false, "direct_ota_no_response");
+      return;
+    }
+    if ((dNow >= hubNodeOtaLastProgressMs) && (dNow - hubNodeOtaLastProgressMs > 180000UL)) {
+      endHubNodeOta(false, "direct_ota_timeout");
+      return;
+    }
+    return;
   }
 
   // Retry broadcast OTA_REQUEST every 500 ms (up to 6 attempts) until Node confirms receipt
@@ -2035,7 +2406,7 @@ inline void processPendingMqttCommand() {
 
   int n = doc["node"] | 0;
 
-  if (doc.containsKey("ota") && String(doc["ota"].as<const char*>()) == "node") {
+  if (doc.containsKey("ota") && (String(doc["ota"].as<const char*>()) == "node" || String(doc["ota"].as<const char*>()) == "node_direct")) {
     if (!checkControlEnvelope("ota_node", n)) return;
     rememberMqttCmdId(cmdId);
     if (!mqttAllowOta) {
@@ -2049,7 +2420,27 @@ inline void processPendingMqttCommand() {
       macRaw.trim();
       hasMac = parseMacAddress(macRaw.c_str(), targetMac);
     }
-    startHubNodeOta((uint8_t)n, cmdId, hasMac ? targetMac : nullptr);
+    bool forceDirect = (String(doc["ota"].as<const char*>()) == "node_direct") ||
+                       (doc["forceDirect"] | false) ||
+                       (doc["force_direct"] | false);
+    bool forceMesh = (doc.containsKey("source") && String(doc["source"].as<const char*>()) == "mesh");
+    startHubNodeOta((uint8_t)n, cmdId, hasMac ? targetMac : nullptr, forceDirect, forceMesh);
+    return;
+  }
+
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "set_node_direct_ota") {
+    if (!checkControlEnvelope("set_node_direct_ota", 0)) return;
+    rememberMqttCmdId(cmdId);
+    if (!doc.containsKey("enabled")) {
+      mqttPublishCmdResult(cmdId, "set_node_direct_ota", 0, false, false, "missing_enabled");
+      return;
+    }
+    bool en = doc["enabled"].as<bool>();
+    saveMqttConfig(mqttEnabled, mqttHost, mqttPort, mqttUser, mqttPass, false,
+                   mqttPrefix, mqttAllowMosfet, mqttAllowOta, mqttAllowEeprom,
+                   false, "", true, en);
+    mqttPublishState();
+    mqttPublishCmdResult(cmdId, "set_node_direct_ota", 0, true, true, "");
     return;
   }
 
@@ -2058,6 +2449,29 @@ inline void processPendingMqttCommand() {
     rememberMqttCmdId(cmdId);
     bool cleared = clearHubOtaErrorState();
     mqttPublishCmdResult(cmdId, "clear_ota", n, cleared, cleared, cleared ? "" : "ota_in_progress");
+    return;
+  }
+
+  if (doc.containsKey("cmd") && String(doc["cmd"].as<const char*>()) == "clear_audit") {
+    if (!checkControlEnvelope("clear_audit", 0)) return;
+    rememberMqttCmdId(cmdId);
+    mqttAuditHead = 0;
+    mqttAuditCount = 0;
+    memset(mqttAuditBuf, 0, sizeof(mqttAuditBuf));
+    Serial.println("[AUDIT] Cleared via MQTT command");
+    if (mqttClient.connected()) {
+      mqttClient.publish(mqttTopic("audit").c_str(), "[]", true);
+      PSRAM_JSON_DOC(resDoc, 256);
+      resDoc["id"] = cmdId;
+      resDoc["cmd"] = "clear_audit";
+      resDoc["node"] = 0;
+      resDoc["ok"] = true;
+      resDoc["verified"] = true;
+      resDoc["error"] = "";
+      String out;
+      serializeJson(resDoc, out);
+      mqttClient.publish(mqttTopic("result").c_str(), out.c_str(), false);
+    }
     return;
   }
 
@@ -2386,6 +2800,7 @@ inline void processPendingMqttCommand() {
     };
 
     if (action == "read") {
+      Serial.printf("[EEPROM] Read request from MQTT, node %d\n", n);
       uint16_t regs[MESH_EEPROM_REGS] = {0};
       uint16_t errs[MESH_ERROR_CNTS] = {0};
       uint8_t status = 0;
@@ -2409,7 +2824,10 @@ inline void processPendingMqttCommand() {
       }
       unsigned long now = millis();
       if (mqttLastEepromWriteMs[n - 1] > 0 && (now - mqttLastEepromWriteMs[n - 1]) < MQTT_EEPROM_RATE_LIMIT_MS) {
-        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, "rate_limited_30s");
+        unsigned long waitSec = (MQTT_EEPROM_RATE_LIMIT_MS - (now - mqttLastEepromWriteMs[n - 1]) + 999UL) / 1000UL;
+        String rlErr = "Rate limit exceeded, try again in " + String(waitSec) + " seconds";
+        Serial.printf("[EEPROM] %s (node %d)\n", rlErr.c_str(), n);
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, rlErr);
         return;
       }
       if (!doc.containsKey("regs") || !doc["regs"].is<JsonObjectConst>()) {
@@ -2419,12 +2837,78 @@ inline void processPendingMqttCommand() {
 
       StaticJsonDocument<2048> regsDoc;
       regsDoc.set(doc["regs"].as<JsonObjectConst>());
+
+      // Normalize optional camelCase aliases to canonical JBD keys
+      if (regsDoc.containsKey("covpMv") && !regsDoc.containsKey("covp")) {
+        regsDoc["covp"] = regsDoc["covpMv"];
+      }
+      if (regsDoc.containsKey("cuvpMv") && !regsDoc.containsKey("cuvp")) {
+        regsDoc["cuvp"] = regsDoc["cuvpMv"];
+      }
+      if (regsDoc.containsKey("chgOtMv") && !regsDoc.containsKey("chgot")) {
+        regsDoc["chgot"] = regsDoc["chgOtMv"];
+      }
+      if (regsDoc.containsKey("chgOt") && !regsDoc.containsKey("chgot")) {
+        regsDoc["chgot"] = regsDoc["chgOt"];
+      }
+      if (regsDoc.containsKey("dsgOtMv") && !regsDoc.containsKey("dsgot")) {
+        regsDoc["dsgot"] = regsDoc["dsgOtMv"];
+      }
+      if (regsDoc.containsKey("dsgOt") && !regsDoc.containsKey("dsgot")) {
+        regsDoc["dsgot"] = regsDoc["dsgOt"];
+      }
+
+      String regsJsonStr;
+      serializeJson(regsDoc, regsJsonStr);
+      Serial.printf("[EEPROM] Write request from MQTT, node %d, regs: %s\n", n, regsJsonStr.c_str());
+
+      // Strict Hub-side safety validation before writing to BMS
+      if (regsDoc.containsKey("covp")) {
+        long v = regsDoc["covp"].as<long>();
+        if (v < 2800 || v > 4350) {
+          String err = "Validation failed: covpMv out of range";
+          Serial.printf("[EEPROM] %s (%ld mV)\n", err.c_str(), v);
+          mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, err);
+          return;
+        }
+      }
+      if (regsDoc.containsKey("cuvp")) {
+        long v = regsDoc["cuvp"].as<long>();
+        if (v < 2000 || v > 3000) {
+          String err = "Validation failed: cuvpMv out of range";
+          Serial.printf("[EEPROM] %s (%ld mV)\n", err.c_str(), v);
+          mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, err);
+          return;
+        }
+      }
+      if (regsDoc.containsKey("chgot")) {
+        float t = regsDoc["chgot"].as<float>();
+        if (t < 0.0f || t > 80.0f) {
+          String err = "Validation failed: chgOt out of range (0-80C)";
+          Serial.printf("[EEPROM] %s (%.1f C)\n", err.c_str(), t);
+          mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, err);
+          return;
+        }
+      }
+      if (regsDoc.containsKey("dsgot")) {
+        float t = regsDoc["dsgot"].as<float>();
+        if (t < -40.0f || t > 80.0f) {
+          String err = "Validation failed: dsgOt out of range (-40..80C)";
+          Serial.printf("[EEPROM] %s (%.1f C)\n", err.c_str(), t);
+          mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, err);
+          return;
+        }
+      }
+
       String valErr;
       if (!validateEepromJson(regsDoc, valErr)) {
-        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, valErr);
+        String err = String("Validation failed: ") + valErr;
+        Serial.printf("[EEPROM] %s\n", err.c_str());
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, err);
         return;
       }
 
+      // Read current values BEFORE writing (for oldValues and effective COVP > CUVP + 200 check)
       uint16_t curRegs[MESH_EEPROM_REGS] = {0};
       uint16_t curErrs[MESH_ERROR_CNTS] = {0};
       uint8_t rSt = 0;
@@ -2436,10 +2920,12 @@ inline void processPendingMqttCommand() {
         return;
       }
 
-      uint16_t effCovp = regsDoc.containsKey("covp") ? regsDoc["covp"].as<uint16_t>() : curRegs[20];
-      uint16_t effCuvp = regsDoc.containsKey("cuvp") ? regsDoc["cuvp"].as<uint16_t>() : curRegs[22];
-      if (effCovp <= effCuvp) {
-        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, "COVP must be greater than CUVP");
+      long effCovp = regsDoc.containsKey("covp") ? regsDoc["covp"].as<long>() : (long)curRegs[20];
+      long effCuvp = regsDoc.containsKey("cuvp") ? regsDoc["cuvp"].as<long>() : (long)curRegs[22];
+      if (effCovp <= effCuvp + 200L) {
+        String err = "Validation failed: covpMv must be greater than cuvpMv + 200 mV";
+        Serial.printf("[EEPROM] %s (covp=%ld cuvp=%ld)\n", err.c_str(), effCovp, effCuvp);
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, err);
         return;
       }
 
@@ -2452,16 +2938,45 @@ inline void processPendingMqttCommand() {
         return;
       }
 
+      StaticJsonDocument<2048> curJson;
+      eepromRegsToJson(curRegs, curErrs, curJson);
+      StaticJsonDocument<1024> oldValuesDoc;
+      StaticJsonDocument<1024> reqValuesDoc;
+      String auditParams = "";
+      for (JsonPairConst kv : regsDoc.as<JsonObjectConst>()) {
+        const char* k = kv.key().c_str();
+        if (strcmp(k, "covpMv") == 0 || strcmp(k, "cuvpMv") == 0 ||
+            strcmp(k, "chgOtMv") == 0 || strcmp(k, "chgOt") == 0 ||
+            strcmp(k, "dsgOtMv") == 0 || strcmp(k, "dsgOt") == 0) {
+          continue;
+        }
+        if (curJson.containsKey(k)) {
+          oldValuesDoc[k] = curJson[k];
+        }
+        reqValuesDoc[k] = kv.value();
+        if (auditParams.length() < 84) {
+          String part = (auditParams.length() > 0 ? "," : "") + String(k) + ":";
+          if (curJson.containsKey(k)) part += curJson[k].as<String>() + "->";
+          part += kv.value().as<String>();
+          if (auditParams.length() + part.length() <= 92) {
+            auditParams += part;
+          }
+        }
+      }
+
+      Serial.println("[EEPROM] Validation passed, writing to BMS");
       mqttLastEepromWriteMs[n - 1] = millis();
       uint8_t wSt = 0;
       bool wOk = (n == 1 && hubLocalBatEnabled)
         ? writeLocalEeprom(0, 1, targetRegs, writeMask, wSt)
         : sendMeshEepromWriteAndWait((uint8_t)n, targetRegs, writeMask, wSt);
       if (!wOk) {
-        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, mapEepromErr(wSt, "espnow_timeout"));
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, mapEepromErr(wSt, "espnow_timeout"),
+                             nullptr, &oldValuesDoc, &reqValuesDoc, auditParams);
         return;
       }
 
+      Serial.println("[EEPROM] Write successful, verifying...");
       delay(120);
       uint16_t verifyRegs[MESH_EEPROM_REGS] = {0};
       uint16_t verifyErrs[MESH_ERROR_CNTS] = {0};
@@ -2470,8 +2985,18 @@ inline void processPendingMqttCommand() {
         ? readLocalEeprom(0, 1, verifyRegs, verifyErrs, vSt)
         : sendMeshEepromReadAndWait((uint8_t)n, verifyRegs, verifyErrs, vSt);
       if (!vOk) {
-        mqttPublishCmdResult(cmdId, "eeprom_write", n, true, false, "verify_read_failed");
+        Serial.println("[EEPROM] Verification failed (re-read error)");
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, "Verification failed",
+                             nullptr, &oldValuesDoc, &reqValuesDoc, auditParams);
         return;
+      }
+
+      StaticJsonDocument<2048> verifyJson;
+      eepromRegsToJson(verifyRegs, verifyErrs, verifyJson);
+      StaticJsonDocument<1024> newValuesDoc;
+      for (JsonPairConst kv : reqValuesDoc.as<JsonObjectConst>()) {
+        const char* k = kv.key().c_str();
+        newValuesDoc[k] = verifyJson.containsKey(k) ? verifyJson[k] : kv.value();
       }
 
       bool allMatch = true;
@@ -2485,7 +3010,15 @@ inline void processPendingMqttCommand() {
           }
         }
       }
-      mqttPublishCmdResult(cmdId, "eeprom_write", n, true, allMatch, allMatch ? "" : "verify_mismatch");
+      if (allMatch) {
+        Serial.println("[EEPROM] Verification passed");
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, true, true, "",
+                             nullptr, &oldValuesDoc, &newValuesDoc, auditParams);
+      } else {
+        Serial.println("[EEPROM] Verification failed");
+        mqttPublishCmdResult(cmdId, "eeprom_write", n, false, false, "Verification failed",
+                             nullptr, &oldValuesDoc, &newValuesDoc, auditParams);
+      }
       return;
     }
 
@@ -2694,7 +3227,30 @@ inline void handleMqttCloud() {
 
   handleHubNodeOtaLoop();
 
+  // Relay autonomous 6-hour Node direct Wi-Fi OTA status updates to MQTT (credentials stay on Hub)
+  if (hubNodeDirectOtaPending) {
+    hubNodeDirectOtaPending = false;
+    uint8_t dn = hubNodeDirectOtaNode;
+    uint8_t ds = hubNodeDirectOtaState;
+    uint8_t dp = hubNodeDirectOtaPercent;
+    const char* dv = hubNodeDirectOtaVer;
+    const char* dm = hubNodeDirectOtaMsg;
+    const char* stStr = "idle";
+    const char* resStr = "";
+    if (ds == OTA_NODE_ST_DIRECT_TRY) stStr = "checking";
+    else if (ds == OTA_NODE_ST_DOWNLOADING) stStr = "downloading";
+    else if (ds == OTA_NODE_ST_VERIFYING) stStr = "verifying";
+    else if (ds == OTA_NODE_ST_OK) { stStr = "ok"; resStr = "ok"; }
+    else if (ds == OTA_NODE_ST_ERROR || ds == OTA_NODE_ST_DIRECT_FAIL) { stStr = "error"; resStr = "error"; }
+    mqttPublishDirectNodeOtaTopic(dn, stStr, dp, "direct", resStr, dv, (ds == OTA_NODE_ST_ERROR || ds == OTA_NODE_ST_DIRECT_FAIL) ? dm : "");
+  }
+
   unsigned long now = millis();
+  if (!hubNodeOtaActive && !mqttOtaRequested &&
+      (lastHubOtaAvailCheckMs == 0 ? (now >= 30000UL) : ((unsigned long)(now - lastHubOtaAvailCheckMs) >= HUB_OTA_AVAIL_INTERVAL_MS))) {
+    lastHubOtaAvailCheckMs = now;
+    hubCheckAndPublishOtaAvailable();
+  }
   if (!mqttCmdSubProbePending && !hubNodeOtaActive && !mqttOtaRequested &&
       (mqttCmdSubLastProbeMs == 0 || (now - mqttCmdSubLastProbeMs >= MQTT_CMD_PROBE_INTERVAL_MS))) {
     mqttStartCmdSubProbe();
@@ -2756,6 +3312,7 @@ inline String mqttAppUrl = "";
 inline bool mqttAllowMosfet = false;
 inline bool mqttAllowOta = false;
 inline bool mqttAllowEeprom = false;
+inline bool mqttAllowNodeDirectOta = true;
 inline String mqttLastError = "";
 inline bool mqttCmdSubProbePending = false;
 inline bool mqttCmdSubProbeDone = false;

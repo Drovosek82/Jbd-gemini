@@ -76,6 +76,8 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   const [formValidationMsg, setFormValidationMsg] = useState<string | null>(null);
   const [confirmHubOta, setConfirmHubOta] = useState(false);
   const [confirmDeleteHubId, setConfirmDeleteHubId] = useState<string | null>(null);
+  const [directOtaSaving, setDirectOtaSaving] = useState(false);
+  const [directOtaNotice, setDirectOtaNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const isInitialMountRef = useRef(true);
   const liveSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -779,6 +781,54 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             </div>
             <div>{uk ? 'Дозвіл MOSFET:' : 'MOSFET allowed:'} <b>{mqttCloudService.allowMosfet ? (uk ? 'так' : 'yes') : (uk ? 'ні (вимкнено на платі)' : 'no (disabled on board)')}</b></div>
             <div>{uk ? 'Дозвіл OTA:' : 'OTA allowed:'} <b>{mqttCloudService.allowOta ? (uk ? 'так' : 'yes') : (uk ? 'ні (вимкнено на платі)' : 'no (disabled on board)')}</b></div>
+            <div className="pt-1.5">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={mqttCloudService.allowNodeDirectOta}
+                  disabled={directOtaSaving || mqttCloudService.legacyOnlyDetected || mqttCloudService.isCmdSubBlocked}
+                  onChange={(e) => {
+                    const nextVal = e.target.checked;
+                    setDirectOtaNotice(null);
+                    mqttCloudService.runWithControlAuth(async () => {
+                      setDirectOtaSaving(true);
+                      try {
+                        const res = await mqttCloudService.sendSetNodeDirectOtaPolicy(nextVal);
+                        if (res.ok) {
+                          setDirectOtaNotice({
+                            ok: true,
+                            text: nextVal
+                              ? (uk ? 'Пряме Wi-Fi OTA для вузлів увімкнено' : 'Direct Wi-Fi OTA for Nodes enabled')
+                              : (uk ? 'Вимкнено: Хаб завантажуватиме й передаватиме прошивки через ESP-NOW' : 'Disabled: Hub will download and push firmware over ESP-NOW'),
+                          });
+                        } else {
+                          setDirectOtaNotice({
+                            ok: false,
+                            text: res.error || (uk ? 'Не вдалося змінити налаштування' : 'Failed to update policy'),
+                          });
+                        }
+                      } finally {
+                        setDirectOtaSaving(false);
+                      }
+                    }, uk ? 'Політика прямого OTA вузлів' : 'Node direct OTA policy');
+                  }}
+                  className="w-4 h-4 rounded accent-cyan-600 cursor-pointer disabled:opacity-50"
+                />
+                <span className="font-semibold">
+                  {uk ? 'Дозволити вузлам пряме OTA через Wi-Fi' : 'Allow direct Wi-Fi OTA for Nodes'}
+                </span>
+              </label>
+              <p className="text-[11px] opacity-70 pl-6 mt-0.5">
+                {uk
+                  ? 'За замовчуванням увімкнено: вузли з Wi-Fi самі завантажують app.bin з GitHub. Коли вимкнено — Хаб працює по-старому через ESP-NOW.'
+                  : 'Enabled by default: Nodes on Wi-Fi download app.bin directly from GitHub. When disabled, the Hub uses legacy ESP-NOW push.'}
+              </p>
+              {directOtaNotice && (
+                <p className={`text-[11px] pl-6 mt-0.5 font-medium ${directOtaNotice.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {directOtaNotice.text}
+                </p>
+              )}
+            </div>
           </div>
           <HubOtaStatusBanner />
           <div className="flex flex-wrap items-center gap-2 text-xs">

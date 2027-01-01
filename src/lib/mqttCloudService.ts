@@ -41,6 +41,8 @@ export interface MqttCommandResult {
   verified: boolean;
   error: string;
   regs?: Record<string, any>;
+  oldValues?: Record<string, any>;
+  newValues?: Record<string, any>;
   trace?: string[];
 }
 
@@ -52,6 +54,8 @@ export interface MqttAuditEntry {
   ok: boolean;
   verified: boolean;
   error?: string;
+  params?: string;
+  changes?: Record<string, any>;
 }
 
 export interface MqttNodeOtaStatus {
@@ -63,6 +67,7 @@ export interface MqttNodeOtaStatus {
   error?: string;
   elapsedSec?: number;
   trace?: string[];
+  source?: 'direct' | 'mesh';
   updatedAt: number;
 }
 
@@ -93,8 +98,10 @@ interface HubCachedData {
   allowMosfet: boolean;
   allowOta: boolean;
   allowEeprom: boolean;
+  allowNodeDirectOta: boolean;
   cmdSubscribed: boolean | null;
   auditLog: MqttAuditEntry[];
+  auditSupported: boolean | null;
   lastResult: MqttCommandResult | null;
   nodeOtaStatus: MqttNodeOtaStatus | null;
   unifiedOtaStatus: UnifiedOtaStatus | null;
@@ -112,6 +119,7 @@ const LS_CTRL_PASS = LS_KEYS.CLOUD_CTRL_PASS;
 const LS_CTRL_REMEMBER = LS_KEYS.CLOUD_CTRL_REMEMBER;
 const LS_SELECTED_HUB = LS_KEYS.CLOUD_SELECTED_HUB;
 const LS_DELETED_HUBS = LS_KEYS.CLOUD_DELETED_HUBS;
+const LS_NODE_OTA_SOURCES = 'jbd_node_ota_sources';
 
 const RECONNECT_DELAYS_SEC = [1, 2, 5, 10, 30] as const;
 
@@ -327,8 +335,12 @@ class MqttCloudService {
   public allowMosfet: boolean = false;
   public allowOta: boolean = false;
   public allowEeprom: boolean = false;
+  public allowNodeDirectOta: boolean = true;
+  public nodeOtaSources: Record<number, 'direct' | 'mesh'> = {};
+  public lastOtaAvailable: any = null;
   public cmdSubscribed: boolean | null = null;
   public auditLog: MqttAuditEntry[] = [];
+  public auditSupported: boolean | null = null;
   public lastResult: MqttCommandResult | null = null;
   public nodeOtaStatus: MqttNodeOtaStatus | null = null;
   public unifiedOtaStatus: UnifiedOtaStatus | null = null;
@@ -1280,13 +1292,15 @@ class MqttCloudService {
         `${prefix}/hubs/+/state`,
         `${prefix}/hubs/+/ota/status`,
         `${prefix}/hubs/+/ota/node`,
+        `${prefix}/hubs/+/ota/available`,
         `${prefix}/hubs/+/ota`,
         `${prefix}/hubs/+/audit`,
         `${prefix}/hubs/+/result`,
+        `${prefix}/nodes/+/ota/status`,
         `${prefix}/status`,
         `${prefix}/state`,
       ];
-      this.subscribedFilter = `${prefix}/hubs/+/{presence,state,ota/status,ota/node,ota,audit,result} + ${prefix}/{status,state}`;
+      this.subscribedFilter = `${prefix}/hubs/+/{presence,state,ota/status,ota/node,ota/available,ota,audit,result} + ${prefix}/nodes/+/ota/status + ${prefix}/{status,state}`;
       this.warnedDropTopics.clear();
       this.warnedDeletedHubs.clear();
       this.clearLegacyDetectTimer();
@@ -1479,9 +1493,11 @@ class MqttCloudService {
       `${prefix}/hubs/+/state`,
       `${prefix}/hubs/+/ota/status`,
       `${prefix}/hubs/+/ota/node`,
+      `${prefix}/hubs/+/ota/available`,
       `${prefix}/hubs/+/ota`,
       `${prefix}/hubs/+/audit`,
       `${prefix}/hubs/+/result`,
+      `${prefix}/nodes/+/ota/status`,
     ];
     try {
       client.unsubscribe(filters, () => {
@@ -1552,8 +1568,10 @@ class MqttCloudService {
         this.allowMosfet = false;
         this.allowOta = false;
         this.allowEeprom = false;
+        this.allowNodeDirectOta = true;
         this.cmdSubscribed = null;
         this.auditLog = [];
+        this.auditSupported = null;
         this.lastResult = null;
         this.nodeOtaStatus = null;
         this.unifiedOtaStatus = null;
@@ -1651,6 +1669,7 @@ class MqttCloudService {
     this.hubCaches.clear();
     this.userSelectedHubInSession = false;
     this.auditLog = [];
+    this.auditSupported = null;
     this.lastResult = null;
     this.nodeOtaStatus = null;
     this.unifiedOtaStatus = null;
@@ -1663,6 +1682,7 @@ class MqttCloudService {
     this.allowMosfet = false;
     this.allowOta = false;
     this.allowEeprom = false;
+    this.allowNodeDirectOta = true;
     this.cmdSubscribed = null;
   }
 
@@ -1685,8 +1705,10 @@ class MqttCloudService {
         allowMosfet: false,
         allowOta: false,
         allowEeprom: false,
+        allowNodeDirectOta: true,
         cmdSubscribed: null,
         auditLog: [],
+        auditSupported: null,
         lastResult: null,
         nodeOtaStatus: null,
         unifiedOtaStatus: null,
@@ -1714,8 +1736,10 @@ class MqttCloudService {
     c.allowMosfet = this.allowMosfet;
     c.allowOta = this.allowOta;
     c.allowEeprom = this.allowEeprom;
+    c.allowNodeDirectOta = this.allowNodeDirectOta;
     c.cmdSubscribed = this.cmdSubscribed;
     c.auditLog = this.auditLog;
+    c.auditSupported = this.auditSupported;
     c.lastResult = this.lastResult;
     c.nodeOtaStatus = this.nodeOtaStatus;
     c.unifiedOtaStatus = this.unifiedOtaStatus;
@@ -1788,8 +1812,10 @@ class MqttCloudService {
     this.allowMosfet = c.allowMosfet;
     this.allowOta = c.allowOta;
     this.allowEeprom = c.allowEeprom;
+    this.allowNodeDirectOta = c.allowNodeDirectOta;
     this.cmdSubscribed = c.cmdSubscribed;
     this.auditLog = c.auditLog;
+    this.auditSupported = c.auditSupported;
     this.lastResult = c.lastResult;
     this.nodeOtaStatus = c.nodeOtaStatus;
     this.unifiedOtaStatus = c.unifiedOtaStatus;
@@ -2064,6 +2090,60 @@ class MqttCloudService {
     if (topic === `${prefix}/status` || topic === `${prefix}/state`) {
       this.legacyTopicRxCount += 1;
       this.notify();
+      return;
+    }
+
+    // Per-node direct/mesh OTA status: <prefix>/nodes/<nodeId>/ota/status
+    const nodesBase = `${prefix}/nodes/`;
+    if (topic.startsWith(nodesBase) && topic.endsWith('/ota/status')) {
+      const nodeIdStr = topic.slice(nodesBase.length, -'/ota/status'.length);
+      const nodeNum = parseInt(nodeIdStr, 10);
+      if (Number.isFinite(nodeNum) && nodeNum >= 2 && nodeNum <= 10) {
+        try {
+          const d = JSON.parse(text);
+          const src = d.source === 'direct' || d.source === 'mesh' ? d.source : undefined;
+          if (src) {
+            this.recordNodeOtaSource(nodeNum, src);
+          }
+          const rawState = String(d.state || 'idle');
+          const pct = Number(d.progress ?? d.percent ?? 0);
+          const verStr = typeof d.version === 'string' ? d.version : undefined;
+          const nextErr = typeof d.error === 'string' && d.error.trim() ? d.error.trim() : undefined;
+          if (d.result === 'ok' || rawState === 'ok') {
+            otaAttemptHistory.recordAttempt({
+              target: 'node',
+              nodeId: nodeNum,
+              status: 'success',
+              version: verStr,
+              timestampMs: Date.now(),
+            });
+          } else if (d.result === 'error' || rawState === 'error') {
+            otaAttemptHistory.recordAttempt({
+              target: 'node',
+              nodeId: nodeNum,
+              status: 'error',
+              error: nextErr,
+              version: verStr,
+              timestampMs: Date.now(),
+            });
+          }
+          if (!isRetained || rawState === 'downloading' || rawState === 'verifying' || rawState === 'checking') {
+            this.nodeOtaStatus = {
+              active: rawState === 'downloading' || rawState === 'verifying' || rawState === 'checking',
+              node: nodeNum,
+              state: rawState,
+              percent: pct,
+              version: verStr,
+              error: nextErr,
+              source: src,
+              updatedAt: Date.now(),
+            };
+          }
+        } catch {
+          // ignore malformed json
+        }
+        this.notify();
+      }
       return;
     }
 
@@ -2378,9 +2458,24 @@ class MqttCloudService {
       return;
     }
 
+    if (subTopic === 'ota/available') {
+      try {
+        this.lastOtaAvailable = JSON.parse(text);
+      } catch {
+        // ignore malformed json
+      }
+      this.notify();
+      return;
+    }
+
     if (subTopic === 'ota/node') {
       try {
         const d = JSON.parse(text);
+        const nodeSrc = d.source === 'direct' || d.source === 'mesh' ? d.source : undefined;
+        const parsedNodeNum = Number(d.node || 0);
+        if (parsedNodeNum >= 2 && parsedNodeNum <= 10 && nodeSrc) {
+          this.recordNodeOtaSource(parsedNodeNum, nodeSrc);
+        }
         if (!isSelected) {
           const nextTrace = Array.isArray(d.trace)
             ? d.trace.filter((x: unknown) => typeof x === 'string' && x.length > 0).map(String)
@@ -2480,6 +2575,7 @@ class MqttCloudService {
           error: nextErr,
           elapsedSec: typeof d.elapsedSec === 'number' ? d.elapsedSec : undefined,
           trace: nextTrace,
+          source: nodeSrc,
           updatedAt: now,
         };
         if (nodeNum > 0) {
@@ -2588,8 +2684,10 @@ class MqttCloudService {
         if (Array.isArray(arr)) {
           const sliced = arr.slice(-20);
           cache.auditLog = sliced;
+          cache.auditSupported = true;
           if (isSelected) {
             this.auditLog = sliced;
+            this.auditSupported = true;
           }
         }
       } catch {
@@ -2647,6 +2745,7 @@ class MqttCloudService {
         if (typeof d.allowMosfet === 'boolean') cache.allowMosfet = d.allowMosfet;
         if (typeof d.allowOta === 'boolean') cache.allowOta = d.allowOta;
         if (typeof d.allowEeprom === 'boolean') cache.allowEeprom = d.allowEeprom;
+        if (typeof d.allowNodeDirectOta === 'boolean') cache.allowNodeDirectOta = d.allowNodeDirectOta;
         if (typeof d.cmdSubscribed === 'boolean') cache.cmdSubscribed = d.cmdSubscribed;
 
         if (!isSelected && this.maybeAutoSwitchToOnlineHub(hubId, isFreshCache)) {
@@ -2691,6 +2790,7 @@ class MqttCloudService {
         if (typeof d.allowMosfet === 'boolean') this.allowMosfet = d.allowMosfet;
         if (typeof d.allowOta === 'boolean') this.allowOta = d.allowOta;
         if (typeof d.allowEeprom === 'boolean') this.allowEeprom = d.allowEeprom;
+        if (typeof d.allowNodeDirectOta === 'boolean') this.allowNodeDirectOta = d.allowNodeDirectOta;
         if (typeof d.cmdSubscribed === 'boolean') this.cmdSubscribed = d.cmdSubscribed;
         if (typeof d.otaState === 'string') {
           const st = String(d.otaState);
@@ -3229,15 +3329,80 @@ class MqttCloudService {
     }, 15000);
   }
 
-  public sendEepromWriteCommand(node: number, regs: Record<string, number>): Promise<MqttCommandResult> {
-    return this.sendCommandAndWait({
+  public sendEepromWriteCommand(
+    node: number,
+    regs: Record<string, number>,
+    opts?: { keepConnected?: boolean }
+  ): Promise<MqttCommandResult> {
+    const req = this.sendCommandAndWait({
       id: this.nextCmdId('ew'),
       node,
       eeprom: 'write',
       regs,
-    }, 25000).finally(() => {
+    }, 25000);
+    if (opts?.keepConnected) {
+      return req;
+    }
+    return req.finally(() => {
       this.disconnectControl({ manual: false });
     });
+  }
+
+  public clearLocalAuditLog() {
+    this.auditLog = [];
+    if (this.selectedHubId) {
+      const c = this.getOrCreateHubCache(this.selectedHubId);
+      c.auditLog = [];
+    }
+    this.notify();
+  }
+
+  public sendClearAuditCommand(): Promise<MqttCommandResult> {
+    return this.sendCommandAndWait({
+      id: this.nextCmdId('clraud'),
+      node: 0,
+      cmd: 'clear_audit',
+    }, 10000).then((res) => {
+      if (res.ok) {
+        this.clearLocalAuditLog();
+      }
+      return res;
+    }).finally(() => {
+      this.disconnectControl({ manual: false });
+    });
+  }
+
+  public getNodeOtaSource(nodeId: number): 'direct' | 'mesh' | null {
+    if (!Object.keys(this.nodeOtaSources).length) {
+      try {
+        const raw = safeGetItem(LS_NODE_OTA_SOURCES);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            for (const [k, v] of Object.entries(parsed)) {
+              const id = Number(k);
+              if (id >= 2 && id <= 10 && (v === 'direct' || v === 'mesh')) {
+                this.nodeOtaSources[id] = v;
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore storage parse error
+      }
+    }
+    return this.nodeOtaSources[nodeId] ?? null;
+  }
+
+  private recordNodeOtaSource(nodeId: number, source: 'direct' | 'mesh') {
+    this.getNodeOtaSource(nodeId);
+    if (this.nodeOtaSources[nodeId] === source) return;
+    this.nodeOtaSources = { ...this.nodeOtaSources, [nodeId]: source };
+    try {
+      safeSetItem(LS_NODE_OTA_SOURCES, JSON.stringify(this.nodeOtaSources));
+    } catch {
+      // ignore storage write error
+    }
   }
 
   public sendNodeOtaCommand(node: number, cmdId?: string): Promise<MqttCommandResult> {
@@ -3256,6 +3421,40 @@ class MqttCloudService {
       ota: 'node',
     }, 60000).finally(() => {
       this.disconnectControl({ manual: false });
+    });
+  }
+
+  public sendNodeDirectOtaCommand(node: number, cmdId?: string): Promise<MqttCommandResult> {
+    const id = cmdId || this.nextCmdId('ndir');
+    if (
+      this.unifiedOtaStatus &&
+      this.unifiedOtaStatus.source === 'optimistic' &&
+      this.unifiedOtaStatus.target === 'node' &&
+      this.unifiedOtaStatus.nodeId === node
+    ) {
+      this.unifiedOtaStatus = { ...this.unifiedOtaStatus, cmdId: id };
+    }
+    return this.sendCommandAndWait({
+      id,
+      node,
+      ota: 'node_direct',
+      forceDirect: true,
+    }, 60000).finally(() => {
+      this.disconnectControl({ manual: false });
+    });
+  }
+
+  public sendSetNodeDirectOtaPolicy(enabled: boolean): Promise<MqttCommandResult> {
+    return this.sendCommandAndWait({
+      id: this.nextCmdId('ndp'),
+      cmd: 'set_node_direct_ota',
+      enabled,
+    }, 15000).then((res) => {
+      if (res.ok) {
+        this.allowNodeDirectOta = enabled;
+        this.notify();
+      }
+      return res;
     });
   }
 

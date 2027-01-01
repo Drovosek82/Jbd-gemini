@@ -85,6 +85,9 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
   const [eepromResult, setEepromResult] = useState<MqttCommandResult | null>(null);
   const [confirmDiffOpen, setConfirmDiffOpen] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [panelTab, setPanelTab] = useState<'control' | 'audit'>('control');
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [auditMsg, setAuditMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const unsubMqtt = mqttCloudService.subscribe(() => setTick((t) => t + 1));
@@ -101,6 +104,7 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
 
   const uk = langManager.lang === 'uk';
   const tAuth = translations[langManager.lang].controlAuth;
+  const tRemote = translations[langManager.lang].eepromRemote;
   const cardClass = isDark
     ? 'bg-slate-900/80 border-slate-800 text-slate-100'
     : 'bg-white border-slate-200 text-slate-900 shadow-sm';
@@ -409,6 +413,29 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
     );
   };
 
+  const handleClearAuditHistory = () => {
+    if (isCmdBlocked || auditBusy) return;
+    mqttCloudService.runWithControlAuth(async () => {
+      setAuditBusy(true);
+      setAuditMsg(null);
+      const res = await mqttCloudService.sendClearAuditCommand();
+      if (res.ok) {
+        setAuditMsg(tRemote.auditCleared);
+      } else {
+        setAuditMsg(tRemote.writeErrorPrefix + formatCmdError(res.error));
+      }
+      setAuditBusy(false);
+    }, tRemote.clearHistoryBtn);
+  };
+
+  const formatAuditTime = (ts: number) => {
+    if (!ts || !Number.isFinite(ts)) return '—';
+    if (ts > 1700000000) {
+      return new Date(ts * 1000).toLocaleString(uk ? 'uk-UA' : 'en-US');
+    }
+    return `uptime ${ts}s`;
+  };
+
   if (!appSettings.expertMode) {
     return (
       <div className={`rounded-2xl border p-5 flex items-start gap-3 ${cardClass}`}>
@@ -462,6 +489,45 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           : 'Expert mode unlocks dangerous features; remote commands also require signing in with the control account'}
       </p>
 
+      {/* Tabs: Control | EEPROM change history */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-500/20 pb-3">
+        <button
+          type="button"
+          onClick={() => setPanelTab('control')}
+          className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+            panelTab === 'control'
+              ? 'bg-cyan-600 text-white'
+              : isDark
+              ? 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          <Sliders className="w-3.5 h-3.5" />
+          <span>{tRemote.controlTabLabel}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setPanelTab('audit')}
+          className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+            panelTab === 'audit'
+              ? 'bg-cyan-600 text-white'
+              : isDark
+              ? 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          <History className="w-3.5 h-3.5" />
+          <span>{tRemote.auditTabLabel}</span>
+          {mqttCloudService.auditLog.length > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/25">
+              {mqttCloudService.auditLog.length}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {panelTab === 'control' && (
+        <>
       {/* Control Credentials (password is NEVER persisted; username optional) */}
       <div className={`rounded-xl border p-4 space-y-3 ${subtleClass}`}>
         <div className="flex items-start gap-2 text-xs opacity-85">
@@ -804,13 +870,26 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
                     ? `Підтвердьте запис у EEPROM (Вузол ${selectedNode}): було → стало`
                     : `Confirm EEPROM write (Node ${selectedNode}): old → new`}
                 </p>
-                <ul className="space-y-1 font-mono text-[11px]">
-                  {changes.map((c) => (
-                    <li key={c.key}>
-                      {c.label}: <span className="opacity-70">{c.oldVal}</span> → <b className="text-amber-300">{c.newVal}</b> {c.unit}
-                    </li>
-                  ))}
-                </ul>
+                <table className="w-full text-[11px] text-left">
+                  <thead className="text-[10px] uppercase opacity-70 border-b border-amber-500/30">
+                    <tr>
+                      <th className="py-1 pr-2">{tRemote.diffColParam}</th>
+                      <th className="py-1 px-2 text-right">{tRemote.diffColOld}</th>
+                      <th className="py-1 pl-2 text-right">{tRemote.diffColNew}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="font-mono divide-y divide-amber-500/15">
+                    {changes.map((c) => (
+                      <tr key={c.key} className="bg-yellow-500/10">
+                        <td className="py-1 px-1.5 font-sans">{c.label}</td>
+                        <td className="py-1 px-2 text-right opacity-75">{c.oldVal}</td>
+                        <td className="py-1 px-1.5 text-right font-bold text-amber-300">
+                          {c.newVal} {c.unit}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
                 <div className="flex gap-2 pt-1">
                   <button
                     type="button"
@@ -855,26 +934,86 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           </div>
         )}
       </div>
+        </>
+      )}
 
-      {/* Audit Log */}
-      {mqttCloudService.auditLog.length > 0 && (
-        <div className={`rounded-xl border p-4 space-y-2 ${subtleClass}`}>
-          <h4 className="text-xs font-bold flex items-center gap-1.5 opacity-85">
-            <History className="w-3.5 h-3.5 text-cyan-400" />
-            <span>{uk ? 'Журнал команд хаба (audit, останні 20)' : 'Hub command audit log (last 20)'}</span>
-          </h4>
-          <div className="max-h-40 overflow-y-auto space-y-1 font-mono text-[11px] opacity-85">
-            {[...mqttCloudService.auditLog].reverse().map((a, i) => (
-              <div key={`${a.id}-${i}`} className="flex flex-wrap items-center gap-2 border-b border-slate-500/15 pb-1">
-                <span className={a.ok ? (a.verified ? 'text-emerald-400' : 'text-amber-400') : 'text-rose-400'}>
-                  {a.ok ? (a.verified ? 'OK✓' : 'OK?') : 'ERR'}
-                </span>
-                <span>{a.cmd}</span>
-                <span className="opacity-70">node={a.node}</span>
-                {a.error && <span className="text-rose-400">{a.error}</span>}
-              </div>
-            ))}
+      {/* EEPROM Audit Log Tab */}
+      {panelTab === 'audit' && (
+        <div className={`rounded-xl border p-4 space-y-3 ${subtleClass}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-bold flex items-center gap-2">
+              <History className="w-4 h-4 text-cyan-400" />
+              <span>{tRemote.auditTabLabel}</span>
+            </h4>
+            <button
+              type="button"
+              onClick={handleClearAuditHistory}
+              disabled={isCmdBlocked || auditBusy || mqttCloudService.auditSupported !== true}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{tRemote.clearHistoryBtn}</span>
+            </button>
           </div>
+
+          {auditMsg && (
+            <p className="text-xs opacity-90 font-medium">{auditMsg}</p>
+          )}
+
+          {isLegacyMqtt || mqttCloudService.auditSupported === null ? (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-300 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{tRemote.auditUnavailable}</span>
+            </div>
+          ) : mqttCloudService.auditLog.length === 0 ? (
+            <p className="text-xs opacity-70 py-4 text-center">{tRemote.auditEmpty}</p>
+          ) : (
+            <div className="overflow-x-auto max-h-80 overflow-y-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="text-[10px] uppercase opacity-70 border-b border-slate-500/25">
+                  <tr>
+                    <th className="py-2 pr-3">{tRemote.auditColTime}</th>
+                    <th className="py-2 px-2">{tRemote.auditColNode}</th>
+                    <th className="py-2 px-2">{tRemote.auditColCmd}</th>
+                    <th className="py-2 px-2">{tRemote.auditColParams}</th>
+                    <th className="py-2 pl-2 text-right">{tRemote.auditColResult}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-500/15 font-mono text-[11px]">
+                  {[...mqttCloudService.auditLog].reverse().slice(0, 20).map((a, i) => {
+                    const summary = a.params
+                      ? a.params
+                      : a.changes && typeof a.changes === 'object'
+                      ? Object.entries(a.changes)
+                          .map(([k, v]) => `${k}:${v}`)
+                          .join(', ')
+                      : a.error || '—';
+                    return (
+                      <tr key={`${a.id}-${i}`}>
+                        <td className="py-2 pr-3 whitespace-nowrap opacity-80">{formatAuditTime(a.ts)}</td>
+                        <td className="py-2 px-2 whitespace-nowrap">#{a.node}</td>
+                        <td className="py-2 px-2 whitespace-nowrap">{a.cmd}</td>
+                        <td className="py-2 px-2 max-w-[260px] truncate" title={summary}>
+                          {summary}
+                        </td>
+                        <td className="py-2 pl-2 text-right whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              a.ok && a.verified !== false
+                                ? 'bg-emerald-500/15 text-emerald-400'
+                                : 'bg-rose-500/15 text-rose-400'
+                            }`}
+                          >
+                            {a.ok && a.verified !== false ? tRemote.auditOk : tRemote.auditError}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </div>

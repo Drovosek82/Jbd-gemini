@@ -37,9 +37,12 @@ import {
   FirmwareLang,
   FirmwareManifest,
   FirmwareRole,
+  FirmwareTargetConfig,
   FlashState,
   GITHUB_RELEASES_URL,
+  UsbChipDetection,
   VerificationCheckStatus,
+  detectBoardFromPortInfo,
   espWebFlasher,
   getFirmwareTarget,
   getGitHubReleaseAppUrl,
@@ -47,6 +50,7 @@ import {
 } from '../lib/espWebFlasher';
 import {
   DeviceFirmwareStatus,
+  compareVersions,
   firmwareUpdates,
   resolveLocalizedNotes,
 } from '../lib/firmwareUpdates';
@@ -149,6 +153,48 @@ function loadSavedFwLang(fallback: FirmwareLang): FirmwareLang {
   const val = safeGetItem(LS_KEYS.FLASHER_FW_LANG);
   if (val === 'uk' || val === 'en') return val;
   return fallback;
+}
+
+function loadLastFlashConfig(fallbackLang: FirmwareLang): {
+  role: FirmwareRole;
+  board: FirmwareBoard;
+  fwLang: FirmwareLang;
+} {
+  const raw = safeGetItem(LS_KEYS.LAST_FLASH_CONFIG);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<{
+        role: string;
+        board: string;
+        fwLang: string;
+        lang: string;
+      }>;
+      const b: FirmwareBoard =
+        parsed.board === 'c3' ? 'c3' : parsed.board === 's3' ? 's3' : loadSavedBoard();
+      const rawRole = parsed.role;
+      const r: FirmwareRole =
+        rawRole === 'hub' || rawRole === 'node' || rawRole === 'repeater'
+          ? rawRole
+          : loadSavedRole();
+      const rawLang = parsed.fwLang ?? parsed.lang;
+      const l: FirmwareLang =
+        rawLang === 'uk' || rawLang === 'en' ? rawLang : loadSavedFwLang(fallbackLang);
+      return {
+        board: b,
+        role: b === 'c3' && r === 'hub' ? 'node' : r,
+        fwLang: l,
+      };
+    } catch {
+      // Fall through to legacy individual keys
+    }
+  }
+  const b = loadSavedBoard();
+  const r = loadSavedRole();
+  return {
+    board: b,
+    role: b === 'c3' && r === 'hub' ? 'node' : r,
+    fwLang: loadSavedFwLang(fallbackLang),
+  };
 }
 
 function loadSavedBoardAddress(): string {
@@ -568,13 +614,10 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   const [actionMode, setActionMode] = useState<BoardActionMode>(
     requestedState?.action || 'new'
   );
-  const [board, setBoard] = useState<FirmwareBoard>(() => loadSavedBoard());
-  const [role, setRole] = useState<FirmwareRole>(() => {
-    const b = loadSavedBoard();
-    const r = loadSavedRole();
-    return b === 'c3' && r === 'hub' ? 'node' : r;
-  });
-  const [fwLang, setFwLang] = useState<FirmwareLang>(() => loadSavedFwLang(langManager.lang));
+  const initialFlashConfig = useMemo(() => loadLastFlashConfig(langManager.lang), []);
+  const [board, setBoard] = useState<FirmwareBoard>(initialFlashConfig.board);
+  const [role, setRole] = useState<FirmwareRole>(initialFlashConfig.role);
+  const [fwLang, setFwLang] = useState<FirmwareLang>(initialFlashConfig.fwLang);
   const [connectionMode, setConnectionMode] = useState<BoardConnectionMode>(
     requestedState?.connectionMode || 'wifi'
   );
@@ -659,6 +702,19 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   }>({ open: false, kind: 'usb_flash' });
   const [hubOtaNotice, setHubOtaNotice] = useState<string | null>(null);
 
+  // Quick USB Connect / Auto-Detect / Version Check (Installer Mode)
+  const [usbPort, setUsbPort] = useState<SerialPort | null>(null);
+  const [usbDetection, setUsbDetection] = useState<UsbChipDetection | null>(null);
+  const [usbProbing, setUsbProbing] = useState(false);
+  const [usbProbeVersion, setUsbProbeVersion] = useState<string | null>(null);
+  const [usbProbeRole, setUsbProbeRole] = useState<FirmwareRole | null>(null);
+  const [usbProbeBoard, setUsbProbeBoard] = useState<FirmwareBoard | null>(null);
+  const [usbProbeLang, setUsbProbeLang] = useState<FirmwareLang | null>(null);
+  const [usbProbeImageKey, setUsbProbeImageKey] = useState<string | null>(null);
+  const [usbChipRefined, setUsbChipRefined] = useState(false);
+  const [usbManifestLoading, setUsbManifestLoading] = useState(false);
+  const [usbProbeError, setUsbProbeError] = useState<string | null>(null);
+
   const effectiveRole: FirmwareRole = board === 'c3' && role === 'hub' ? 'node' : role;
   const target = useMemo(
     () => getFirmwareTarget(effectiveRole, board, fwLang),
@@ -735,6 +791,10 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     safeSetItem(LS_KEYS.FLASHER_ROLE, effectiveRole);
     safeSetItem(LS_KEYS.FLASHER_BOARD, board);
     safeSetItem(LS_KEYS.FLASHER_FW_LANG, fwLang);
+    safeSetItem(
+      LS_KEYS.LAST_FLASH_CONFIG,
+      JSON.stringify({ role: effectiveRole, board, fwLang })
+    );
   }, [effectiveRole, board, fwLang]);
 
   useEffect(() => {
@@ -1233,7 +1293,131 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
 
   const webSerialSupported = isWebSerialSupported();
 
-  const executeUsbFlash = async () => {
+  const getFlashStageLabel = (): string => {
+    if (isDownloading) {
+      const pct = downloadProgress.percent !== null ? String(downloadProgress.percent) : '…';
+      return tBoards.stageDownloading.replace('{pct}', pct);
+    }
+    switch (flashState.status) {
+      case 'connecting':
+        return tBoards.stageConnecting;
+      case 'erasing':
+        return tBoards.stageErasing;
+      case 'flashing':
+        return tBoards.stageWriting.replace('{pct}', String(flashState.percent));
+      case 'verifying_md5':
+      case 'verifying_boot':
+      case 'verifying_erase':
+        return tBoards.stageVerifying;
+      case 'resetting':
+        return tBoards.stageResetting;
+      case 'done':
+        return tBoards.stageDone;
+      default:
+        return tFlash.flashingWriting;
+    }
+  };
+
+  const handleConnectUsbPort = async () => {
+    if (!webSerialSupported || isFlashing || usbProbing) return;
+    setUsbProbeError(null);
+    setFlashUiError(null);
+
+    let selectedPort: SerialPort | null = null;
+    try {
+      selectedPort = await espWebFlasher.requestSerialPort();
+    } catch (err: any) {
+      setUsbProbeError(err?.message || (uk ? 'Не вдалося відкрити USB-порт.' : 'Failed to open USB port.'));
+      return;
+    }
+    if (!selectedPort) return;
+
+    setUsbPort(selectedPort);
+    setUsbProbeVersion(null);
+    setUsbProbeRole(null);
+    setUsbProbeBoard(null);
+    setUsbProbeLang(null);
+    setUsbProbeImageKey(null);
+    setUsbChipRefined(false);
+
+    // 1) Auto-detect board type via port.getInfo() (backwards compatible when IDs are missing)
+    const detected = detectBoardFromPortInfo(selectedPort);
+    setUsbDetection(detected);
+    if (detected.board) {
+      setBoard(detected.board);
+      if (detected.board === 'c3') {
+        setRole((prev) => (prev === 'hub' ? 'node' : prev));
+      }
+      setManualBoardUnlock(true);
+    }
+
+    // 2) Parallel: probe boot log / ping for FW_VERSION + fetch manifest.json
+    setUsbProbing(true);
+    setUsbManifestLoading(true);
+    try {
+      const [probe, freshManifest] = await Promise.all([
+        espWebFlasher.probeConnectedPort(selectedPort, 3500),
+        espWebFlasher.fetchFirmwareManifest().finally(() => setUsbManifestLoading(false)),
+      ]);
+      if (freshManifest) {
+        setManifest(freshManifest);
+      }
+      if (probe.version) setUsbProbeVersion(probe.version);
+      if (probe.imageKey) setUsbProbeImageKey(probe.imageKey);
+      if (probe.role) setUsbProbeRole(probe.role);
+      if (probe.lang) setUsbProbeLang(probe.lang);
+      if (probe.board) {
+        setUsbProbeBoard(probe.board);
+        if (detected.board && probe.board !== detected.board) {
+          setUsbChipRefined(true);
+        }
+        setBoard(probe.board);
+        if (probe.role) {
+          setRole(probe.board === 'c3' && probe.role === 'hub' ? 'node' : probe.role);
+        } else if (probe.board === 'c3') {
+          setRole((prev) => (prev === 'hub' ? 'node' : prev));
+        }
+      } else if (probe.role) {
+        setRole((prev) => {
+          const activeBoard = detected.board || board;
+          return activeBoard === 'c3' && probe.role === 'hub' ? prev : probe.role!;
+        });
+      }
+      if (probe.lang) {
+        setFwLang(probe.lang);
+      }
+    } catch (err: any) {
+      setUsbProbeError(err?.message || String(err));
+    } finally {
+      setUsbProbing(false);
+    }
+  };
+
+  const handleReconnectNextBoard = async () => {
+    if (isFlashing || usbProbing) return;
+    await espWebFlasher.releaseConnectedPort();
+    setUsbPort(null);
+    setUsbDetection(null);
+    setUsbProbeVersion(null);
+    setUsbProbeRole(null);
+    setUsbProbeBoard(null);
+    setUsbProbeLang(null);
+    setUsbProbeImageKey(null);
+    setUsbChipRefined(false);
+    setUsbProbeError(null);
+    setFlashUiError(null);
+    setProvStage('idle');
+    setProvTransport('none');
+    setProvResult(null);
+    setProvError(null);
+    setProvPong(null);
+    // Intentionally preserves role, board, fwLang, wifiSsid, wifiPass, MQTT settings, and jbd_last_flash_config
+  };
+
+  const executeUsbFlash = async (
+    preselectedPort?: SerialPort | null,
+    overrideTarget?: FirmwareTargetConfig | null
+  ) => {
     setConfirmOverwrite({ open: false, kind: 'usb_flash' });
     if (isFlashing) return;
     setFlashUiError(null);
@@ -1244,41 +1428,67 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
       return;
     }
 
-    let port: SerialPort | null = null;
+    const activeTarget = overrideTarget || target;
+    let port: SerialPort | null = preselectedPort || null;
     try {
-      port = await espWebFlasher.requestSerialPort();
       if (!port) {
-        setFlashUiError(tFlash.errCancelled);
-        return;
+        port = await espWebFlasher.requestSerialPort();
+        if (!port) {
+          setFlashUiError(tFlash.errCancelled);
+          return;
+        }
+        const det = detectBoardFromPortInfo(port);
+        setUsbPort(port);
+        setUsbDetection(det);
       }
 
       let binaryData: Uint8Array;
       let fileName: string;
       let targetAddress: number;
 
-      if (customFile) {
+      if (customFile && !overrideTarget) {
         binaryData = customFile.data;
         fileName = customFile.name;
         targetAddress = flashAddress;
       } else {
         setIsDownloading(true);
-        setDownloadProgress({ loaded: 0, total: availableSizeBytes || 0, percent: 0 });
+        setDownloadProgress({
+          loaded: 0,
+          total:
+            overrideTarget
+              ? manifest?.images?.[activeTarget.key]?.sizeMerged || 0
+              : availableSizeBytes || 0,
+          percent: 0,
+        });
         try {
+          const preferredUrl = overrideTarget
+            ? manifest?.images?.[activeTarget.key]?.mergedUrl || null
+            : githubBinUrl;
+          const knownSize = overrideTarget
+            ? manifest?.images?.[activeTarget.key]?.sizeMerged || null
+            : availableSizeBytes;
           const downloaded = await espWebFlasher.loadGitHubRawBinary(
-            target.mergedFile,
-            githubBinUrl,
+            activeTarget.mergedFile,
+            preferredUrl,
             (prog) => setDownloadProgress(prog),
-            availableSizeBytes
+            knownSize
           );
           binaryData = downloaded.data;
           fileName = downloaded.name;
           targetAddress = 0x0;
-          setGithubBinUrl(downloaded.url);
-          setAvailability('ready');
+          if (!overrideTarget) {
+            setGithubBinUrl(downloaded.url);
+            setAvailability('ready');
+          }
         } finally {
           setIsDownloading(false);
         }
       }
+
+      const expectedVer =
+        customFile && !overrideTarget
+          ? null
+          : manifest?.images?.[activeTarget.key]?.version || availableVersion || null;
 
       const flashOk = await espWebFlasher.flashBinary({
         data: binaryData,
@@ -1287,25 +1497,26 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
         eraseAll,
         fileName,
         port,
-        expectedChip: target.expectedChip,
-        expectedTarget: target,
-        expectedVersion: customFile
-          ? null
-          : availableVersion || manifest?.images?.[target.key]?.version || null,
+        expectedChip: activeTarget.expectedChip,
+        expectedTarget: activeTarget,
+        expectedVersion: expectedVer,
       });
       port = null;
 
-      if (flashOk && !customFile) {
+      if (flashOk && (!customFile || overrideTarget)) {
         firmwareUpdates.recordLocalDevice({
-          imageKey: target.key,
-          version: availableVersion || '',
-          chip: target.chipLabel,
+          imageKey: activeTarget.key,
+          version: expectedVer || '',
+          chip: activeTarget.chipLabel,
         });
+        if (expectedVer) {
+          setUsbProbeVersion(expectedVer);
+        }
       }
 
       if (
         flashOk &&
-        effectiveRole !== 'repeater' &&
+        activeTarget.role !== 'repeater' &&
         (connectionMode === 'wifi' || connectionMode === 'wifi_mqtt') &&
         wifiSsid.trim()
       ) {
@@ -1322,6 +1533,40 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
       setFlashUiError(err?.message || String(err));
     }
   };
+
+  const handleQuickUsbFlash = () => {
+    const resolvedBoard: FirmwareBoard = usbProbeBoard || usbDetection?.board || board;
+    const resolvedRoleRaw: FirmwareRole = usbProbeRole || effectiveRole;
+    const resolvedRole: FirmwareRole =
+      resolvedBoard === 'c3' && resolvedRoleRaw === 'hub' ? 'node' : resolvedRoleRaw;
+    const resolvedLang: FirmwareLang = usbProbeLang || fwLang;
+    const quickTarget = getFirmwareTarget(resolvedRole, resolvedBoard, resolvedLang);
+
+    setViewSection('wizard');
+    const flashStepIdx = steps.findIndex((s) => s.id === 'flash_action');
+    if (flashStepIdx >= 0) setStepIndex(flashStepIdx);
+    void executeUsbFlash(usbPort, quickTarget);
+  };
+
+  const usbTargetKey = useMemo(() => {
+    if (usbProbeImageKey) return usbProbeImageKey;
+    const b: FirmwareBoard = usbProbeBoard || usbDetection?.board || board;
+    const rRaw: FirmwareRole = usbProbeRole || effectiveRole;
+    const r: FirmwareRole = b === 'c3' && rRaw === 'hub' ? 'node' : rRaw;
+    const l: FirmwareLang = usbProbeLang || fwLang;
+    return getFirmwareTarget(r, b, l).key;
+  }, [usbProbeImageKey, usbProbeBoard, usbDetection, board, usbProbeRole, effectiveRole, usbProbeLang, fwLang]);
+
+  const usbLatestVersion = useMemo(() => {
+    return manifest?.images?.[usbTargetKey]?.version || manifest?.version || null;
+  }, [manifest, usbTargetKey]);
+
+  const usbVersionStatus = useMemo<'up_to_date' | 'update_available' | 'unknown'>(() => {
+    if (!usbProbeVersion || !usbLatestVersion) return 'unknown';
+    const cmp = compareVersions(usbLatestVersion, usbProbeVersion);
+    if (cmp === null) return 'unknown';
+    return cmp > 0 ? 'update_available' : 'up_to_date';
+  }, [usbProbeVersion, usbLatestVersion]);
 
   const buildProvisionPayload = (): ProvisionPayload => ({
     cmd: 'provision',
@@ -1585,6 +1830,218 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
             )}
           </button>
         </div>
+      </section>
+
+      {/* Quick USB Auto-Detect, Version Check & Installer Mode Bar */}
+      <section
+        className="jbd-card rounded-2xl p-4 space-y-3"
+        aria-label={tBoards.usbQuickBarTitle}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Usb className="w-4 h-4 text-cyan-500 shrink-0" aria-hidden="true" />
+              <span className="text-xs sm:text-sm font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                {tBoards.usbQuickBarTitle}
+              </span>
+              <span
+                className="text-[11px] font-mono font-semibold tabular-nums"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {tBoards.usbInstallerModeSaved}{' '}
+                <strong style={{ color: 'var(--text-primary)' }}>
+                  {effectiveRole} · {board.toUpperCase()} · {fwLang}
+                </strong>
+              </span>
+            </div>
+
+            {usbDetection?.label && !usbChipRefined && (
+              <p className="text-[11px] font-medium flex flex-wrap items-center gap-x-2 gap-y-0.5" style={{ color: 'var(--text-muted)' }}>
+                <span className="text-cyan-500 font-semibold">
+                  {tBoards.usbAutoDetected.replace('{chip}', usbDetection.label)}
+                </span>
+                {usbDetection.vendorId !== null && usbDetection.productId !== null && (
+                  <span className="font-mono opacity-75">
+                    0x{usbDetection.vendorId.toString(16).toUpperCase().padStart(4, '0')}:0x
+                    {usbDetection.productId.toString(16).toUpperCase().padStart(4, '0')}
+                  </span>
+                )}
+                {usbDetection.ambiguousNativeUsb && (
+                  <span className="opacity-80">· {tBoards.usbAutoDetectedSharedNote}</span>
+                )}
+              </p>
+            )}
+
+            {usbChipRefined && usbProbeBoard && (
+              <p className="text-[11px] font-semibold text-emerald-500">
+                {tBoards.usbChipRefined.replace(
+                  '{chip}',
+                  usbProbeBoard === 'c3' ? 'ESP32-C3' : 'ESP32-S3'
+                )}
+              </p>
+            )}
+
+            {usbPort && usbDetection && !usbDetection.label && !usbProbeBoard && (
+              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {tBoards.usbNoIdFallback}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!usbPort ? (
+              <button
+                type="button"
+                disabled={!webSerialSupported || isFlashing || usbProbing}
+                onClick={handleConnectUsbPort}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+              >
+                <Usb className="w-4 h-4" aria-hidden="true" />
+                <span>{tBoards.usbConnectBtn}</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={isFlashing || usbProbing}
+                  onClick={handleReconnectNextBoard}
+                  className="min-h-[40px] px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                  style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${usbProbing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>{usbProbing ? tBoards.usbProbingBtn : tBoards.usbDisconnectBtn}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Version check status bar after Serial connect */}
+        {usbPort && !isFlashing && flashState.status !== 'done' && (
+          <div
+            role="status"
+            className={`rounded-xl border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs font-bold ${
+              usbVersionStatus === 'up_to_date'
+                ? isDark
+                  ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : usbVersionStatus === 'update_available'
+                ? isDark
+                  ? 'bg-amber-950/40 border-amber-500/50 text-amber-200'
+                  : 'bg-amber-50 border-amber-300 text-amber-900'
+                : isDark
+                ? 'bg-slate-900/70 border-slate-700 text-slate-200'
+                : 'bg-slate-50 border-slate-200 text-slate-700'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {usbProbing || usbManifestLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-cyan-500 shrink-0" aria-hidden="true" />
+              ) : usbVersionStatus === 'up_to_date' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" aria-hidden="true" />
+              ) : usbVersionStatus === 'update_available' ? (
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />
+              ) : (
+                <Cpu className="w-4 h-4 text-cyan-500 shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">
+                {usbProbing
+                  ? tBoards.usbProbingBtn
+                  : usbManifestLoading
+                  ? tBoards.usbStatusCheckingManifest
+                  : usbVersionStatus === 'up_to_date' && usbProbeVersion
+                  ? tBoards.usbStatusUpToDate.replace('{cur}', usbProbeVersion)
+                  : usbVersionStatus === 'update_available' && usbProbeVersion && usbLatestVersion
+                  ? tBoards.usbStatusUpdateAvail
+                      .replace('{cur}', usbProbeVersion)
+                      .replace('{latest}', usbLatestVersion)
+                  : usbProbeVersion
+                  ? tBoards.usbStatusOfflineManifest.replace('{cur}', usbProbeVersion)
+                  : tBoards.usbStatusNoVersion}
+              </span>
+            </div>
+
+            {!usbProbing && (usbVersionStatus === 'update_available' || usbVersionStatus === 'unknown') && (
+              <button
+                type="button"
+                disabled={isFlashing || !webSerialSupported}
+                onClick={handleQuickUsbFlash}
+                className={`min-h-[38px] px-4 py-1.5 rounded-lg text-white text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-45 ${
+                  usbVersionStatus === 'update_available'
+                    ? 'bg-amber-600 hover:bg-amber-500'
+                    : 'bg-cyan-600 hover:bg-cyan-500'
+                }`}
+              >
+                <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {usbVersionStatus === 'update_available'
+                    ? tBoards.usbUpdateNowBtn
+                    : tBoards.usbQuickFlashBtn}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Live stage progress bar directly in top bar when flashing via Quick Flash / Update now */}
+        {isFlashing && (
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-center justify-between text-xs font-bold tabular-nums">
+              <span className="inline-flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-500" aria-hidden="true" />
+                {getFlashStageLabel()}
+              </span>
+              <span className="font-mono text-cyan-500">
+                {isDownloading
+                  ? downloadProgress.percent !== null
+                    ? `${downloadProgress.percent}%`
+                    : '…'
+                  : `${flashState.percent}%`}
+              </span>
+            </div>
+            <div className={`w-full h-2.5 rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`}>
+              <div
+                className="h-full bg-cyan-500 transition-all duration-150"
+                style={{
+                  width: `${isDownloading ? downloadProgress.percent ?? 50 : flashState.status === 'connecting' ? 10 : flashState.status === 'erasing' ? 20 : flashState.percent}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Top success summary for sequential flashing */}
+        {flashState.status === 'done' && (
+          <div
+            className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              isDark
+                ? 'bg-emerald-950/35 border-emerald-500/45 text-emerald-100'
+                : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+            }`}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <CheckCircle2 className="w-8 h-8 text-emerald-500 shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-sm font-extrabold">{tBoards.flashSuccessTitle}</div>
+                <p className={`text-xs ${isDark ? 'text-emerald-200/80' : 'text-emerald-900/80'}`}>
+                  {tBoards.flashSuccessDesc}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleReconnectNextBoard}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" aria-hidden="true" />
+              <span>{tBoards.reconnectNextBoardBtn}</span>
+            </button>
+          </div>
+        )}
+
+        {usbProbeError && (
+          <div className="text-xs font-semibold text-rose-400">{usbProbeError}</div>
+        )}
       </section>
 
       {/* Top Update Banner when firmware updates are available */}
@@ -2714,25 +3171,19 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                   >
                     {isFlashing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Zap className="w-5 h-5" />}
                     <span>
-                      {isDownloading
-                        ? `${tFlash.flashingDownloading} ${downloadProgress.percent ?? ''}%`
-                        : isFlashing
-                        ? `${tFlash.flashingWriting} ${flashState.percent}%`
+                      {isFlashing
+                        ? getFlashStageLabel()
                         : uk
                         ? 'Запустити прошивку по USB'
                         : 'Start USB flashing'}
                     </span>
                   </button>
 
-                  {(isFlashing || flashState.status === 'done') && (
+                  {isFlashing && (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs font-bold tabular-nums">
                         <span style={{ color: 'var(--text-primary)' }}>
-                          {flashState.status === 'done'
-                            ? tFlash.flashDoneTitle
-                            : isDownloading
-                            ? tFlash.flashingDownloading
-                            : tFlash.flashingWriting}
+                          {getFlashStageLabel()}
                         </span>
                         <span className="font-mono text-cyan-500">
                           {isDownloading
@@ -2744,14 +3195,38 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                       </div>
                       <div className={`w-full h-2.5 rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`}>
                         <div
-                          className={`h-full transition-all duration-150 ${
-                            flashState.status === 'done' ? 'bg-emerald-500' : 'bg-cyan-500'
-                          }`}
+                          className="h-full bg-cyan-500 transition-all duration-150"
                           style={{
-                            width: `${isDownloading ? downloadProgress.percent ?? 50 : flashState.percent}%`,
+                            width: `${isDownloading ? downloadProgress.percent ?? 50 : flashState.status === 'connecting' ? 10 : flashState.status === 'erasing' ? 20 : flashState.percent}%`,
                           }}
                         />
                       </div>
+                    </div>
+                  )}
+
+                  {flashState.status === 'done' && (
+                    <div
+                      className={`rounded-2xl border p-5 text-center space-y-3 ${
+                        isDark
+                          ? 'bg-emerald-950/35 border-emerald-500/45 text-emerald-100'
+                          : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-12 h-12 text-emerald-500 mx-auto" aria-hidden="true" />
+                      <div className="space-y-1">
+                        <div className="text-base font-extrabold">{tBoards.flashSuccessTitle}</div>
+                        <p className={`text-xs max-w-md mx-auto ${isDark ? 'text-emerald-200/80' : 'text-emerald-900/80'}`}>
+                          {tBoards.flashSuccessDesc}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleReconnectNextBoard}
+                        className="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                      >
+                        <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                        <span>{tBoards.reconnectNextBoardBtn}</span>
+                      </button>
                     </div>
                   )}
 
@@ -3292,7 +3767,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                 type="button"
                 onClick={() => {
                   if (confirmOverwrite.kind === 'hub_mqtt_ota') executeHubMqttOta();
-                  else executeUsbFlash();
+                  else executeUsbFlash(usbPort);
                 }}
                 className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >

@@ -1521,6 +1521,7 @@ inline void handleApiCloud() {
     doc["allowMosfet"] = mqttAllowMosfet;
     doc["allowOta"] = mqttAllowOta;
     doc["allowEeprom"] = mqttAllowEeprom;
+    doc["allowNodeDirectOta"] = mqttAllowNodeDirectOta;
     doc["mqttConnected"] = mqttConnected;
     doc["mqttLastError"] = mqttLastError;
     doc["cmdSubChecked"] = mqttCmdSubProbeDone;
@@ -1545,6 +1546,7 @@ inline void handleApiCloud() {
     doc["hubAllowed"] = false;
 #endif
 #if defined(FW_ROLE_NODE)
+    doc["otaMode"] = otaMode;
     doc["hubReservedMask"] = hubReservedSlotsMask;
     doc["hubReservedKnown"] = isHubReservedMaskFresh();
     doc["localUsedMask"] = getNodeLocalUsedSlotsMask(-1);
@@ -1594,7 +1596,7 @@ inline void handleApiCloud() {
   bool touchesMqtt = doc.containsKey("mqttEnabled") || doc.containsKey("mqttHost") || doc.containsKey("mqttPort") ||
                      doc.containsKey("mqttUser") || doc.containsKey("mqttPass") || doc.containsKey("clearPass") ||
                      doc.containsKey("mqttPrefix") || doc.containsKey("appUrl") || doc.containsKey("allowMosfet") ||
-                     doc.containsKey("allowOta") || doc.containsKey("allowEeprom");
+                     doc.containsKey("allowOta") || doc.containsKey("allowEeprom") || doc.containsKey("allowNodeDirectOta");
 
   if (touchesMqtt) {
 #if !defined(FW_ROLE_HUB) || defined(BOARD_C3)
@@ -1615,6 +1617,8 @@ inline void handleApiCloud() {
     bool allowMos    = doc.containsKey("allowMosfet") ? doc["allowMosfet"].as<bool>() : mqttAllowMosfet;
     bool allowOta    = doc.containsKey("allowOta") ? doc["allowOta"].as<bool>() : mqttAllowOta;
     bool allowEep    = doc.containsKey("allowEeprom") ? doc["allowEeprom"].as<bool>() : mqttAllowEeprom;
+    bool updNDir     = doc.containsKey("allowNodeDirectOta");
+    bool allowNDir   = updNDir ? doc["allowNodeDirectOta"].as<bool>() : mqttAllowNodeDirectOta;
     bool updateAppUrl = doc.containsKey("appUrl");
     String appUrl    = updateAppUrl ? doc["appUrl"].as<String>() : mqttAppUrl;
     appUrl.trim();
@@ -1624,12 +1628,23 @@ inline void handleApiCloud() {
       updateAppUrl = false;
     }
 
-    saveMqttConfig(en, host, port, user, pass, updatePass, prefix, allowMos, allowOta, allowEep, updateAppUrl, appUrl);
+    saveMqttConfig(en, host, port, user, pass, updatePass, prefix, allowMos, allowOta, allowEep, updateAppUrl, appUrl, updNDir, allowNDir);
     if (!restartRequired) {
       resetMqttConnection();
     }
 #endif
   }
+
+#if defined(FW_ROLE_NODE)
+  if (doc.containsKey("otaMode")) {
+    int m = doc["otaMode"].as<int>();
+    if (m < 0 || m > 2) {
+      server.send(400, "application/json", jsonErr("invalid_ota_mode"));
+      return;
+    }
+    saveOtaDirectConfig((uint8_t)m);
+  }
+#endif
 
   if (doc.containsKey("wifiTxPower") || doc.containsKey("txPower")) {
     int tp = doc.containsKey("wifiTxPower") ? doc["wifiTxPower"].as<int>() : doc["txPower"].as<int>();
@@ -2263,9 +2278,69 @@ inline void handleApiOtaStatus() {
   doc["message"] = mqttOtaMessage;
   doc["allowOta"] = mqttAllowOta;
   doc["allowMosfet"] = mqttAllowMosfet;
+  doc["allowNodeDirectOta"] = mqttAllowNodeDirectOta;
+#if defined(FW_ROLE_NODE)
+  doc["otaMode"] = otaMode;
+#endif
 
   String res;
   serializeJson(doc, res);
+  server.send(200, "application/json", res);
+}
+
+inline void handleApiOtaConfig() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+
+  if (server.method() == HTTP_GET) {
+    StaticJsonDocument<256> doc;
+    doc["role"] = deviceRole;
+    doc["otaMode"] = otaMode;
+    doc["allowNodeDirectOta"] = mqttAllowNodeDirectOta;
+    String res;
+    serializeJson(doc, res);
+    server.send(200, "application/json", res);
+    return;
+  }
+
+  StaticJsonDocument<256> doc;
+  if (deserializeJson(doc, server.arg("plain"))) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+#if defined(FW_ROLE_NODE)
+  if (doc.containsKey("otaMode")) {
+    int m = -1;
+    if (doc["otaMode"].is<const char*>()) {
+      String s = doc["otaMode"].as<String>();
+      s.trim();
+      if (s == "auto") m = OTA_MODE_AUTO;
+      else if (s == "direct-only") m = OTA_MODE_DIRECT_ONLY;
+      else if (s == "mesh-only") m = OTA_MODE_MESH_ONLY;
+    } else {
+      m = doc["otaMode"].as<int>();
+    }
+    if (m < 0 || m > 2) {
+      server.send(400, "application/json", jsonErr("invalid_ota_mode"));
+      return;
+    }
+    saveOtaDirectConfig((uint8_t)m);
+  }
+#elif defined(FW_ROLE_HUB) && !defined(BOARD_C3)
+  if (doc.containsKey("allowNodeDirectOta")) {
+    bool en = doc["allowNodeDirectOta"].as<bool>();
+    saveMqttConfig(mqttEnabled, mqttHost, mqttPort, mqttUser, mqttPass, false,
+                   mqttPrefix, mqttAllowMosfet, mqttAllowOta, mqttAllowEeprom,
+                   false, "", true, en);
+  }
+#endif
+  StaticJsonDocument<256> out;
+  out["status"] = "ok";
+  out["otaMode"] = otaMode;
+  out["allowNodeDirectOta"] = mqttAllowNodeDirectOta;
+  String res;
+  serializeJson(out, res);
   server.send(200, "application/json", res);
 }
 
@@ -3464,6 +3539,9 @@ inline void initWebServer() {
   server.on("/update",          HTTP_OPTIONS, handleOptions);
   server.on("/api/ota/status",  HTTP_GET,     handleApiOtaStatus);
   server.on("/api/ota/status",  HTTP_OPTIONS, handleOptions);
+  server.on("/api/ota/config",  HTTP_GET,     handleApiOtaConfig);
+  server.on("/api/ota/config",  HTTP_POST,    handleApiOtaConfig);
+  server.on("/api/ota/config",  HTTP_OPTIONS, handleOptions);
   server.on("/api/ota/clear",   HTTP_POST, []() {
     markWebActivity();
     sendCorsHeaders();

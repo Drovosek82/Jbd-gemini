@@ -839,7 +839,20 @@ uint16_t getNodeConflictingSlotsMask();
 void markNodeOfflineSlotSelected(uint8_t nid);
 void clearNodeOfflineSlotSelected(uint8_t nid);
 void clearNodeOfflineSlotsVerifiedFree();
+void otaDirectSendStatus(uint8_t replyNodeId, uint32_t otaId, uint8_t state, uint8_t pct, uint8_t errCode, const char* version, const char* msg);
 #endif
+
+// ota_direct.h
+#define OTA_MODE_AUTO        0
+#define OTA_MODE_DIRECT_ONLY 1
+#define OTA_MODE_MESH_ONLY   2
+void loadOtaDirectConfig();
+bool saveOtaDirectConfig(uint8_t mode);
+bool otaDirectFailedRecently();
+bool otaDirectShouldRejectMeshOta(bool& outShouldTriggerDirect);
+void otaDirectTrigger(uint32_t otaId, uint8_t replyNodeId, const char* expectedVer, bool force);
+bool otaDirectCheck(bool force = false, uint32_t otaId = 0, uint8_t replyNodeId = 0);
+void handleOtaDirect();
 
 #if defined(FW_ROLE_HUB)
 bool sendMeshMosfetAndWait(uint8_t targetNode, uint8_t mask, MosfetExecResult& outRes);

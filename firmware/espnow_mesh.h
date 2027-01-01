@@ -284,10 +284,11 @@ struct MeshBasicInfoPayload {
 };
 static_assert(sizeof(MeshHeader) + sizeof(MeshBasicInfoPayload) <= 250, "MeshBasicInfoPayload exceeds ESP-NOW 250B limit");
 
-#define MSG_OTA_REQUEST   0x15
-#define MSG_NODE_REBOOT   0x16  // Hub -> Node: Remote reboot
-#define MSG_HUB_BIND      0x17  // Hub -> Node: Bind / Unbind hub MAC
-#define MSG_OTA_STATUS    0x26
+#define MSG_OTA_REQUEST    0x15
+#define MSG_NODE_REBOOT    0x16  // Hub -> Node: Remote reboot
+#define MSG_HUB_BIND       0x17  // Hub -> Node: Bind / Unbind hub MAC
+#define MSG_OTA_DIRECT_CMD 0x18  // Hub -> Node: Trigger direct Wi-Fi GitHub OTA check
+#define MSG_OTA_STATUS     0x26
 
 #define OTA_NODE_ST_ACCEPTED    0
 #define OTA_NODE_ST_CONNECTING  1
@@ -296,6 +297,21 @@ static_assert(sizeof(MeshHeader) + sizeof(MeshBasicInfoPayload) <= 250, "MeshBas
 #define OTA_NODE_ST_REBOOTING   4
 #define OTA_NODE_ST_OK          5
 #define OTA_NODE_ST_ERROR       6
+#define OTA_NODE_ST_DIRECT_TRY  7
+#define OTA_NODE_ST_DIRECT_FAIL 8
+
+#define OTA_SRC_MESH   0
+#define OTA_SRC_DIRECT 1
+
+struct MeshOtaDirectCmdPayload {
+  uint32_t otaId;
+  char     imageKey[32];
+  char     expectedVersion[16];
+  uint8_t  force;        // 1 = force direct Wi-Fi check (do not fallback silently)
+  uint8_t  targetMac[6]; // Optional tail: exact target Node STA MAC
+};
+#define MESH_OTA_DIRECT_CMD_MIN_SIZE offsetof(MeshOtaDirectCmdPayload, targetMac)
+static_assert(sizeof(MeshHeader) + sizeof(MeshOtaDirectCmdPayload) <= 250, "MeshOtaDirectCmdPayload exceeds ESP-NOW 250B limit");
 
 struct MeshOtaRequestPayload {
   uint32_t otaId;
@@ -1781,7 +1797,16 @@ inline volatile bool hubNodeOtaStatusPending = false;
 inline uint8_t hubNodeOtaLastReportedState = 0;
 inline uint8_t hubNodeOtaLastReportedPercent = 0;
 inline uint8_t hubNodeOtaLastReportedError = 0;
+inline uint8_t hubNodeOtaLastReportedSource = OTA_SRC_MESH;
 inline char hubNodeOtaLastReportedMsg[32] = {0};
+inline char hubNodeOtaLastReportedVer[16] = {0};
+inline volatile bool hubNodeDirectOtaPending = false;
+inline uint8_t hubNodeDirectOtaNode = 0;
+inline uint8_t hubNodeDirectOtaState = 0;
+inline uint8_t hubNodeDirectOtaPercent = 0;
+inline uint8_t hubNodeDirectOtaErr = 0;
+inline char hubNodeDirectOtaVer[16] = {0};
+inline char hubNodeDirectOtaMsg[32] = {0};
 inline MeshOtaRequestPayload hubNodeOtaLastReq;
 inline bool hubNodeOtaConfirmed = false;
 inline uint8_t hubNodeOtaReqAttempts = 0;
@@ -2317,7 +2342,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   uint8_t roleGuess = 0;
   if (hdr.ttl < MESH_MAX_TTL) {
     roleGuess = ROLE_REPEATER;
-  } else if (hdr.msgType == MSG_HEARTBEAT || hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM || hdr.msgType == MSG_OTA_REQUEST || hdr.msgType == MSG_NODE_REBOOT || hdr.msgType == MSG_HUB_BIND) {
+  } else if (hdr.msgType == MSG_HEARTBEAT || hdr.msgType == MSG_CMD_MOSFET || hdr.msgType == MSG_CMD_EEPROM || hdr.msgType == MSG_OTA_REQUEST || hdr.msgType == MSG_OTA_DIRECT_CMD || hdr.msgType == MSG_NODE_REBOOT || hdr.msgType == MSG_HUB_BIND) {
     roleGuess = ROLE_WIFI_HUB;
   } else if (hdr.msgType == MSG_BASIC_INFO || hdr.msgType == MSG_CELLS_1_16 || hdr.msgType == MSG_CELLS_17_24 || hdr.msgType == MSG_ACK_RESP) {
     roleGuess = ROLE_BMS_NODE;
@@ -2357,7 +2382,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       if (hip != 0) knownHubIp = hip;
     }
   }
-  if (hdr.ttl > 0 && hdr.msgType != MSG_OTA_REQUEST && hdr.msgType != MSG_NODE_REBOOT && hdr.msgType != MSG_HUB_BIND) {
+  if (hdr.ttl > 0 && hdr.msgType != MSG_OTA_REQUEST && hdr.msgType != MSG_OTA_DIRECT_CMD && hdr.msgType != MSG_NODE_REBOOT && hdr.msgType != MSG_HUB_BIND) {
     uint8_t nextIdx = (relayWriteIdx + 1) % RELAY_QUEUE_SIZE;
     if (nextIdx != relayReadIdx) {
       RelaySlot& slot = relayQueue[relayWriteIdx];
@@ -2487,13 +2512,60 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     pendingRemoteRebootAtMs = millis() + 250UL;
     return;
   }
+  if (hdr.msgType == MSG_OTA_DIRECT_CMD && payloadLen >= MESH_OTA_DIRECT_CMD_MIN_SIZE) {
+    MeshOtaDirectCmdPayload req;
+    memset(&req, 0, sizeof(req));
+    memcpy(&req, payload, min(payloadLen, sizeof(req)));
+    bool hasTailMac = (payloadLen >= sizeof(MeshOtaDirectCmdPayload)) && isMacNonZero(req.targetMac);
+    bool targetMatch = hasTailMac ? (memcmp(req.targetMac, selfMacNode, 6) == 0) : (hdr.nodeId != 1 && matchesOtaId);
+    if (!targetMatch) {
+      if (hasTailMac) return;
+      return;
+    }
+    uint8_t replyId = (hdr.nodeId >= 1 && hdr.nodeId <= MESH_MAX_NODES) ? hdr.nodeId : nodeId;
+    if (hdr.ttl != MESH_MAX_TTL || !isFromTrustedHub()) {
+      otaDirectSendStatus(replyId, req.otaId, OTA_NODE_ST_DIRECT_FAIL, 0, 1, FW_VERSION, "untrusted_hub_mac");
+      return;
+    }
+    lastHubHeartbeat = millis();
+    diagNodeLastHubAckMs = lastHubHeartbeat;
+    if (strncmp(req.imageKey, FW_IMAGE_KEY, sizeof(req.imageKey)) != 0 && req.imageKey[0] != '\0') {
+      otaDirectSendStatus(replyId, req.otaId, OTA_NODE_ST_DIRECT_FAIL, 0, 1, FW_VERSION, "imageKey mismatch");
+      return;
+    }
+    if (otaMode == OTA_MODE_MESH_ONLY) {
+      Serial.println("[OTA-Direct] Ignored direct cmd (otaMode=mesh-only)");
+      otaDirectSendStatus(replyId, req.otaId, OTA_NODE_ST_DIRECT_FAIL, 0, 1, FW_VERSION, "mesh_only");
+      return;
+    }
+    if (!wifiConnected) {
+      Serial.println("[OTA-Direct] Cannot run direct cmd (no Wi-Fi)");
+      otaDirectSendStatus(replyId, req.otaId, OTA_NODE_ST_DIRECT_FAIL, 0, 1, FW_VERSION, "no_wifi");
+      return;
+    }
+    if (!req.force && otaDirectFailedRecently()) {
+      Serial.println("[OTA-Direct] Recent direct failure (<30m); asking Hub for mesh fallback");
+      otaDirectSendStatus(replyId, req.otaId, OTA_NODE_ST_DIRECT_FAIL, 0, 2, FW_VERSION, "recent_direct_fail");
+      return;
+    }
+    if (nodeOtaInProgress || pendingOtaReady) {
+      otaDirectSendStatus(replyId, req.otaId, OTA_NODE_ST_ERROR, 0, 1, FW_VERSION, "busy_ota");
+      return;
+    }
+    Serial.printf("[OTA-Direct] Accepted direct OTA trigger id=%u (nid=%u, force=%u)\n",
+                  (unsigned)req.otaId, (unsigned)replyId, (unsigned)req.force);
+    otaDirectSendStatus(replyId, req.otaId, OTA_NODE_ST_DIRECT_TRY, 0, 0, FW_VERSION, "accepted");
+    otaDirectTrigger(req.otaId, replyId, req.expectedVersion, req.force != 0);
+    return;
+  }
   if (hdr.msgType == MSG_OTA_REQUEST && payloadLen >= MESH_OTA_REQ_MIN_SIZE) {
     MeshOtaRequestPayload req;
     memset(&req, 0, sizeof(req));
     memcpy(&req, payload, min(payloadLen, sizeof(req)));
     bool hasTailMac = (payloadLen >= sizeof(MeshOtaRequestPayload)) && isMacNonZero(req.targetMac);
     bool targetMatch = hasTailMac ? (memcmp(req.targetMac, selfMacNode, 6) == 0) : (hdr.nodeId != 1 && matchesOtaId);
-    auto sendOtaReject = [&](uint8_t replyId, uint8_t errCode, const char* reason) {
+    auto sendOtaReject = [&](uint8_t replyId, uint8_t errCode, const char* reason, uint8_t srcCode = OTA_SRC_MESH) {
+      uint8_t pkt[sizeof(MeshOtaStatusPayload) + 1];
       MeshOtaStatusPayload st;
       memset(&st, 0, sizeof(st));
       st.otaId = req.otaId;
@@ -2502,7 +2574,9 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       if (reason != nullptr) {
         strncpy(st.errorMsg, reason, sizeof(st.errorMsg) - 1);
       }
-      sendMeshPacket(MSG_OTA_STATUS, replyId, MESH_MAX_TTL, &st, sizeof(st));
+      memcpy(pkt, &st, sizeof(st));
+      pkt[sizeof(st)] = srcCode;
+      sendMeshPacket(MSG_OTA_STATUS, replyId, MESH_MAX_TTL, pkt, sizeof(pkt));
     };
 
     if (!targetMatch) {
@@ -2533,6 +2607,21 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       sendOtaReject(replyId, 1, "imageKey mismatch");
       return;
     }
+
+    // Prefer direct Wi-Fi OTA when Node is on Wi-Fi and direct OTA hasn't failed in the last 30 min (or otaMode == direct-only)
+    bool shouldTryDirect = false;
+    if (otaDirectShouldRejectMeshOta(shouldTryDirect)) {
+      if (otaMode == OTA_MODE_DIRECT_ONLY && !shouldTryDirect) {
+        Serial.println("[Node-OTA] Rejected mesh OTA (otaMode=direct-only, no Wi-Fi)");
+        sendOtaReject(replyId, 1, "direct_only_no_wifi", OTA_SRC_DIRECT);
+      } else if (!nodeOtaInProgress && !pendingOtaReady) {
+        Serial.println("[Node-OTA] Deferring mesh OTA request to direct Wi-Fi OTA");
+        otaDirectSendStatus(replyId, req.otaId, OTA_NODE_ST_DIRECT_TRY, 0, 0, req.expectedVersion, "direct_preferred");
+        otaDirectTrigger(req.otaId, replyId, req.expectedVersion, false);
+      }
+      return;
+    }
+
     if (!nodeOtaInProgress && !pendingOtaReady) {
       pendingOtaReq = req;
       pendingOtaTargetNodeId = replyId;
@@ -2541,11 +2630,14 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       Serial.printf("[Node-OTA] Accepted OTA request id=%u for key=%s (nid=%u, byMac=%d, mode=%s)\n",
                     req.otaId, req.imageKey, (unsigned)replyId, hasTailMac ? 1 : 0,
                     req.apSsid[0] == '\0' ? "STA" : "SoftAP");
+      uint8_t pkt[sizeof(MeshOtaStatusPayload) + 1];
       MeshOtaStatusPayload st;
       memset(&st, 0, sizeof(st));
       st.otaId = req.otaId;
       st.state = OTA_NODE_ST_ACCEPTED;
-      sendMeshPacket(MSG_OTA_STATUS, replyId, MESH_MAX_TTL, &st, sizeof(st));
+      memcpy(pkt, &st, sizeof(st));
+      pkt[sizeof(st)] = OTA_SRC_MESH;
+      sendMeshPacket(MSG_OTA_STATUS, replyId, MESH_MAX_TTL, pkt, sizeof(pkt));
     } else if (req.otaId != activeOtaRequestId) {
       Serial.printf("[Node-OTA] Rejected: busy_ota (reqId=%u, activeId=%u)\n",
                     (unsigned)req.otaId, (unsigned)activeOtaRequestId);
@@ -2592,6 +2684,7 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
   if (hdr.msgType == MSG_OTA_STATUS && payloadLen >= sizeof(MeshOtaStatusPayload)) {
     MeshOtaStatusPayload st;
     memcpy(&st, payload, sizeof(st));
+    uint8_t srcCode = (payloadLen >= sizeof(MeshOtaStatusPayload) + 1) ? payload[sizeof(MeshOtaStatusPayload)] : OTA_SRC_MESH;
     bool macMatch = !hubNodeOtaHasTargetMac || (srcMac && memcmp(srcMac, hubNodeOtaTargetMac, 6) == 0);
     bool nodeMatch = (hubNodeOtaTargetNode == 0) || (hdr.nodeId == hubNodeOtaTargetNode);
     if (hubNodeOtaActive) {
@@ -2599,10 +2692,10 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
       char safeMsg[33];
       memcpy(safeMsg, st.errorMsg, 32);
       safeMsg[32] = '\0';
-      otaTracePush("rx st n=%u id=%lu match=%d s=%u pct=%u ec=%u b=%lu m=%s",
+      otaTracePush("rx st n=%u id=%lu match=%d s=%u pct=%u ec=%u src=%u m=%s",
                    (unsigned)hdr.nodeId, (unsigned long)st.otaId, idMatch ? 1 : 0,
                    (unsigned)st.state, (unsigned)st.percent, (unsigned)st.errorCode,
-                   (unsigned long)hubNodeOtaBytesSent, safeMsg);
+                   (unsigned)srcCode, safeMsg);
     }
     if (hubNodeOtaActive && st.otaId == hubNodeOtaId) {
       if (macMatch || (!hubNodeOtaHasTargetMac && nodeMatch)) {
@@ -2611,14 +2704,28 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
         hubNodeOtaLastReportedState = st.state;
         hubNodeOtaLastReportedPercent = st.percent;
         hubNodeOtaLastReportedError = st.errorCode;
+        hubNodeOtaLastReportedSource = srcCode;
         strncpy(hubNodeOtaLastReportedMsg, st.errorMsg, sizeof(hubNodeOtaLastReportedMsg) - 1);
         hubNodeOtaLastReportedMsg[sizeof(hubNodeOtaLastReportedMsg) - 1] = '\0';
+        strncpy(hubNodeOtaLastReportedVer, st.versionStr, sizeof(hubNodeOtaLastReportedVer) - 1);
+        hubNodeOtaLastReportedVer[sizeof(hubNodeOtaLastReportedVer) - 1] = '\0';
         hubNodeOtaStatusPending = true;
       } else {
         Serial.printf("[Hub-Node-OTA] Ignored OTA_STATUS from node=%u (target=%u, state=%u, msg='%s')\n",
                       (unsigned)hdr.nodeId, (unsigned)hubNodeOtaTargetNode,
                       (unsigned)st.state, st.errorMsg);
       }
+    } else if (srcCode == OTA_SRC_DIRECT && hdr.nodeId >= 2 && hdr.nodeId <= MESH_MAX_NODES) {
+      // Autonomous 6-hour direct Wi-Fi OTA status update from Node (Hub relays to MQTT)
+      hubNodeDirectOtaNode = hdr.nodeId;
+      hubNodeDirectOtaState = st.state;
+      hubNodeDirectOtaPercent = st.percent;
+      hubNodeDirectOtaErr = st.errorCode;
+      strncpy(hubNodeDirectOtaVer, st.versionStr, sizeof(hubNodeDirectOtaVer) - 1);
+      hubNodeDirectOtaVer[sizeof(hubNodeDirectOtaVer) - 1] = '\0';
+      strncpy(hubNodeDirectOtaMsg, st.errorMsg, sizeof(hubNodeDirectOtaMsg) - 1);
+      hubNodeDirectOtaMsg[sizeof(hubNodeDirectOtaMsg) - 1] = '\0';
+      hubNodeDirectOtaPending = true;
     }
     return;
   }
@@ -3015,6 +3122,29 @@ inline void meshBroadcastTelemetry(int slotIdx) {
   }
 }
 
+// ─── Node: Report Direct Wi-Fi OTA status to Hub over ESP-NOW ──
+inline void otaDirectSendStatus(uint8_t replyNodeId, uint32_t otaId, uint8_t state,
+                                uint8_t pct, uint8_t errCode, const char* version, const char* msg) {
+  uint8_t effNode = (replyNodeId >= 1 && replyNodeId <= MESH_MAX_NODES) ? replyNodeId : nodeId;
+  if (effNode < 1 || effNode > MESH_MAX_NODES) return;
+  uint8_t pkt[sizeof(MeshOtaStatusPayload) + 1];
+  MeshOtaStatusPayload st;
+  memset(&st, 0, sizeof(st));
+  st.otaId = otaId;
+  st.state = state;
+  st.percent = pct;
+  st.errorCode = errCode;
+  if (version != nullptr && version[0] != '\0') {
+    strncpy(st.versionStr, version, sizeof(st.versionStr) - 1);
+  }
+  if (msg != nullptr && msg[0] != '\0') {
+    strncpy(st.errorMsg, msg, sizeof(st.errorMsg) - 1);
+  }
+  memcpy(pkt, &st, sizeof(st));
+  pkt[sizeof(st)] = OTA_SRC_DIRECT;
+  sendMeshPacket(MSG_OTA_STATUS, effNode, MESH_MAX_TTL, pkt, sizeof(pkt));
+}
+
 // ─── Node: Stream OTA Update from Hub SoftAP ──────────────
 inline void processNodeOta() {
   if (!pendingOtaReady) return;
@@ -3029,6 +3159,7 @@ inline void processNodeOta() {
   diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "Node OTA start id=%lu", (unsigned long)req.otaId);
 
   auto sendStatus = [&](uint8_t state, uint8_t pct, uint8_t errCode, const char* msg) {
+    uint8_t pkt[sizeof(MeshOtaStatusPayload) + 1];
     MeshOtaStatusPayload st;
     memset(&st, 0, sizeof(st));
     st.otaId = req.otaId;
@@ -3039,7 +3170,9 @@ inline void processNodeOta() {
     if (msg != nullptr) {
       strncpy(st.errorMsg, msg, sizeof(st.errorMsg) - 1);
     }
-    sendMeshPacket(MSG_OTA_STATUS, otaReplyId, MESH_MAX_TTL, &st, sizeof(st));
+    memcpy(pkt, &st, sizeof(st));
+    pkt[sizeof(st)] = OTA_SRC_MESH;
+    sendMeshPacket(MSG_OTA_STATUS, otaReplyId, MESH_MAX_TTL, pkt, sizeof(pkt));
   };
 
   auto failOta = [&](uint8_t errCode, const char* msg, uint8_t pct = 0) {
@@ -3675,6 +3808,16 @@ inline bool sendMeshOtaRequest(uint8_t targetNode, const MeshOtaRequestPayload& 
   if (hasMac) memcpy(txReq.targetMac, targetMac, 6);
   uint16_t reqId = nextPacketId();
   return sendMeshPacket(MSG_OTA_REQUEST, hasMac ? targetNode : targetNode, MESH_MAX_TTL, &txReq, sizeof(txReq), reqId);
+}
+
+inline bool sendMeshOtaDirectCmd(uint8_t targetNode, const MeshOtaDirectCmdPayload& cmd, const uint8_t* targetMac = nullptr) {
+  if (!meshInitialized || meshRadioScanLocked) return false;
+  bool hasMac = (targetMac != nullptr && isMacNonZero(targetMac));
+  if (!hasMac && (targetNode < 1 || targetNode > MESH_MAX_NODES)) return false;
+  MeshOtaDirectCmdPayload txCmd = cmd;
+  if (hasMac) memcpy(txCmd.targetMac, targetMac, 6);
+  uint16_t reqId = nextPacketId();
+  return sendMeshPacket(MSG_OTA_DIRECT_CMD, targetNode, MESH_MAX_TTL, &txCmd, sizeof(txCmd), reqId);
 }
 
 inline bool sendMeshNodeReboot(uint8_t targetNode, uint8_t reason = 1, const uint8_t* targetMac = nullptr) {

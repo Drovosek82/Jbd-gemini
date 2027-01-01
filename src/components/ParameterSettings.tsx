@@ -1,7 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { bleManager } from '../lib/bleManager';
 import { esp32WifiService } from '../lib/esp32WifiService';
-import { mqttCloudService } from '../lib/mqttCloudService';
+import {
+  DEFAULT_MQTT_ADMIN_USER,
+  mqttCloudService,
+} from '../lib/mqttCloudService';
 import {
   getBatteryChemKey,
   getChemSourceLabel,
@@ -26,8 +29,138 @@ import {
   Zap,
   Sliders,
   RotateCcw,
+  Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { InfoTip } from './InfoTip';
+
+type RemoteExecPhase = 'idle' | 'sending' | 'verifying' | 'verified' | 'mismatch' | 'error';
+
+interface SafeTemplateDef {
+  id: string;
+  label: string;
+  chem: 'LiFePO4' | 'Li-ion';
+  cellCount: number;
+  covp: number;
+  cuvp: number;
+  chgut: number;
+  chgot: number;
+  dsgut: number;
+  dsgot: number;
+}
+
+const SAFE_EEPROM_TEMPLATES: SafeTemplateDef[] = [
+  {
+    id: 'lifepo4-4s',
+    label: 'LiFePO4 4S (12V)',
+    chem: 'LiFePO4',
+    cellCount: 4,
+    covp: 3650,
+    cuvp: 2500,
+    chgut: 0,
+    chgot: 50,
+    dsgut: -20,
+    dsgot: 60,
+  },
+  {
+    id: 'liion-3s',
+    label: 'Li-ion 3S (12V)',
+    chem: 'Li-ion',
+    cellCount: 3,
+    covp: 4200,
+    cuvp: 2800,
+    chgut: 0,
+    chgot: 45,
+    dsgut: -20,
+    dsgot: 60,
+  },
+  {
+    id: 'liion-10s',
+    label: 'Li-ion 10S (36V)',
+    chem: 'Li-ion',
+    cellCount: 10,
+    covp: 4200,
+    cuvp: 2800,
+    chgut: 0,
+    chgot: 45,
+    dsgut: -20,
+    dsgot: 60,
+  },
+  {
+    id: 'liion-13s',
+    label: 'Li-ion 13S (48V)',
+    chem: 'Li-ion',
+    cellCount: 13,
+    covp: 4200,
+    cuvp: 2800,
+    chgut: 0,
+    chgot: 45,
+    dsgut: -20,
+    dsgot: 60,
+  },
+];
+
+const EEPROM_NUMERIC_KEYS: (keyof BmsParameters)[] = [
+  'design_cap',
+  'cycle_cap',
+  'full_voltage',
+  'end_of_voltage',
+  'dsg_rate',
+  'cap_100',
+  'cap_90',
+  'cap_80',
+  'cap_70',
+  'cap_60',
+  'cap_50',
+  'cap_40',
+  'cap_30',
+  'cap_20',
+  'cap_10',
+  'cycle_cnt',
+  'chgot',
+  'chgot_rel',
+  'chgot_delay',
+  'chgut',
+  'chgut_rel',
+  'chgut_delay',
+  'dsgot',
+  'dsgot_rel',
+  'dsgot_delay',
+  'dsgut',
+  'dsgut_rel',
+  'dsgut_delay',
+  'povp',
+  'povp_rel',
+  'povp_delay',
+  'puvp',
+  'puvp_rel',
+  'puvp_delay',
+  'covp',
+  'covp_rel',
+  'covp_delay',
+  'cuvp',
+  'cuvp_rel',
+  'cuvp_delay',
+  'covp_high',
+  'cuvp_high',
+  'cxvp_high_delay_sc_rel',
+  'chgoc',
+  'chgoc_delay',
+  'chgoc_rel',
+  'dsgoc',
+  'dsgoc_delay',
+  'dsgoc_rel',
+  'sc_dsgoc2',
+  'bal_start',
+  'bal_window',
+  'shunt_res',
+  'func_config',
+  'ntc_config',
+  'cell_cnt',
+  'fet_ctrl',
+  'led_timer',
+];
 
 type SettingsTab = 'errors' | 'capacity' | 'cell' | 'pack' | 'temp' | 'config';
 
@@ -57,12 +190,26 @@ const FUNC_CONFIG_KEYS = [
 export const ParameterSettings: React.FC = () => {
   const [, setTick] = useState(0);
   const [params, setParams] = useState<BmsParameters>({ ...bleManager.parameters });
+  const [baselineParams, setBaselineParams] = useState<BmsParameters>({ ...bleManager.parameters });
   const [activeTab, setActiveTab] = useState<SettingsTab>('errors');
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [isReading, setIsReading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  // Remote MQTT EEPROM safety & live status (password strictly in memory only)
+  const [remoteNodeId, setRemoteNodeId] = useState<number>(esp32WifiService.selectedNodeId || 1);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+  const [remoteAdminUser, setRemoteAdminUser] = useState<string>(
+    mqttCloudService.getPrefilledControlCredentials().username || DEFAULT_MQTT_ADMIN_USER || 'admin_user'
+  );
+  const [remoteAdminPass, setRemoteAdminPass] = useState<string>('');
+  const [showRemotePass, setShowRemotePass] = useState(false);
+  const [riskAck, setRiskAck] = useState(false);
+  const [remoteExecPhase, setRemoteExecPhase] = useState<RemoteExecPhase>('idle');
+  const [remoteExecMsg, setRemoteExecMsg] = useState('');
+  const [pendingImport, setPendingImport] = useState<{ regs: Partial<BmsParameters>; info: string } | null>(null);
 
   useEffect(() => {
     const unsubBle = bleManager.subscribe(() => setTick((t) => t + 1));
@@ -80,6 +227,18 @@ export const ParameterSettings: React.FC = () => {
   const lang = langManager.lang;
   const uk = lang === 'uk';
   const t = translations[lang].parametersPage;
+  const tRemote = translations[lang].eepromRemote;
+
+  const isEspWifi = esp32WifiService.status.state === 'connected' && !!esp32WifiService.status.activeIp;
+  const isBle = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode && !isEspWifi;
+  const isLocalAccess = isEspWifi || isBle;
+  const isMqttCloud = mqttCloudService.connectionState === 'connected' && !isLocalAccess;
+  const isCtrlConn = mqttCloudService.ctrlState === 'connected';
+  const cloudNodes = esp32WifiService.nodesList;
+  const effectiveRemoteNode =
+    cloudNodes.some((n) => n.id === remoteNodeId)
+      ? remoteNodeId
+      : cloudNodes[0]?.id || esp32WifiService.selectedNodeId || 1;
 
   const isDirectBleChem = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
   const activeNodeChem = !isDirectBleChem
@@ -175,13 +334,112 @@ export const ParameterSettings: React.FC = () => {
     setTimeout(() => setStatusMsg(''), 3000);
   };
 
+  const handleSelectTemplate = (templateId: string) => {
+    setSelectedTemplateId(templateId);
+    const tpl = SAFE_EEPROM_TEMPLATES.find((x) => x.id === templateId);
+    if (!tpl) return;
+    setParams((prev) => {
+      const next: BmsParameters = {
+        ...prev,
+        chemistry: tpl.chem,
+        cell_cnt: tpl.cellCount,
+        cellCount: tpl.cellCount,
+        covp: tpl.covp,
+        covp_rel: tpl.chem === 'LiFePO4' ? Math.max(tpl.covp - 150, tpl.cuvp + 100) : Math.max(tpl.covp - 100, tpl.cuvp + 100),
+        cuvp: tpl.cuvp,
+        cuvp_rel: tpl.cuvp + 200,
+        povp: Math.round((tpl.covp * tpl.cellCount) / 10),
+        povp_rel: Math.round(((tpl.covp - 100) * tpl.cellCount) / 10),
+        puvp: Math.round((tpl.cuvp * tpl.cellCount) / 10),
+        puvp_rel: Math.round(((tpl.cuvp + 200) * tpl.cellCount) / 10),
+        chgut: tpl.chgut,
+        chgut_rel: tpl.chgut + 5,
+        chgot: tpl.chgot,
+        chgot_rel: tpl.chgot - 5,
+        dsgut: tpl.dsgut,
+        dsgut_rel: tpl.dsgut + 5,
+        dsgot: tpl.dsgot,
+        dsgot_rel: tpl.dsgot - 5,
+      };
+      return next;
+    });
+    setErrorMsg('');
+    setStatusMsg(tRemote.templateAppliedHint);
+    setTimeout(() => setStatusMsg(''), 4500);
+  };
+
+  const mergeRegsIntoParams = (base: BmsParameters, regs: Record<string, any>): BmsParameters => {
+    const next: BmsParameters = { ...base };
+    for (const key of EEPROM_NUMERIC_KEYS) {
+      if (typeof regs[key] === 'number' && Number.isFinite(regs[key])) {
+        (next as any)[key] = regs[key];
+      }
+    }
+    if (typeof regs.covpMv === 'number' && Number.isFinite(regs.covpMv)) next.covp = regs.covpMv;
+    if (typeof regs.cuvpMv === 'number' && Number.isFinite(regs.cuvpMv)) next.cuvp = regs.cuvpMv;
+    if (typeof regs.chgOt === 'number' && Number.isFinite(regs.chgOt)) next.chgot = regs.chgOt;
+    if (typeof regs.dsgOt === 'number' && Number.isFinite(regs.dsgOt)) next.dsgot = regs.dsgOt;
+    if (typeof regs.cell_cnt === 'number' && Number.isFinite(regs.cell_cnt)) {
+      next.cellCount = regs.cell_cnt;
+    }
+    if (regs.error_counts_obj && typeof regs.error_counts_obj === 'object') {
+      next.error_counts_obj = { ...base.error_counts_obj, ...regs.error_counts_obj };
+    }
+    return next;
+  };
+
+  const buildRemoteChangedRegs = (base: BmsParameters, draft: BmsParameters): Record<string, number> => {
+    const changed: Record<string, number> = {};
+    for (const key of EEPROM_NUMERIC_KEYS) {
+      const oldVal = Number((base as any)[key]);
+      const newVal = Number((draft as any)[key]);
+      if (!Number.isFinite(newVal)) continue;
+      if (oldVal !== newVal) {
+        changed[key] = newVal;
+      }
+    }
+    return changed;
+  };
+
   const handleReadFromBms = async () => {
     setErrorMsg('');
     setStatusMsg('');
+    setRemoteExecPhase('idle');
+    setRemoteExecMsg('');
+
+    if (isMqttCloud) {
+      const doRemoteRead = async () => {
+        setIsReading(true);
+        try {
+          const res = await mqttCloudService.sendEepromReadCommand(effectiveRemoteNode);
+          if (!res.ok || !res.regs) {
+            setErrorMsg(t.readError + (res.error || 'timeout'));
+            return;
+          }
+          const merged = mergeRegsIntoParams(params, res.regs);
+          setParams(merged);
+          setBaselineParams(merged);
+          setStatusMsg(t.readSuccess);
+          setTimeout(() => setStatusMsg(''), 4000);
+        } catch (e: any) {
+          setErrorMsg(t.readError + (e.message || e));
+        } finally {
+          setIsReading(false);
+        }
+      };
+      mqttCloudService.runWithControlAuth(
+        () => doRemoteRead(),
+        uk ? `Читання EEPROM (вузол ${effectiveRemoteNode})` : `Read EEPROM (node ${effectiveRemoteNode})`
+      );
+      return;
+    }
+
     setIsReading(true);
     try {
       const loaded = await bleManager.readAllEEPROM();
-      setParams({ ...loaded });
+      const snap = { ...loaded };
+      setParams(snap);
+      setBaselineParams(snap);
       setStatusMsg(t.readSuccess);
       setTimeout(() => setStatusMsg(''), 4000);
     } catch (e: any) {
@@ -191,12 +449,135 @@ export const ParameterSettings: React.FC = () => {
     }
   };
 
+  const closeConfirmModal = () => {
+    if (isSaving) return;
+    setShowConfirmModal(false);
+    setRemoteAdminPass('');
+    setShowRemotePass(false);
+    setRiskAck(false);
+  };
+
   const handleConfirmWrite = async () => {
     setErrorMsg('');
+    if (isMqttCloud) {
+      const payload = buildRemoteChangedRegs(baselineParams, params);
+      if (Object.keys(payload).length === 0) {
+        setErrorMsg(tRemote.diffEmpty);
+        return;
+      }
+      if (!mqttCloudService.allowEeprom) {
+        setErrorMsg(
+          uk
+            ? 'На хабі вимкнено дозвіл «Дозволити віддалений запис в EEPROM BMS».'
+            : 'Remote EEPROM write is disabled in Hub settings.'
+        );
+        return;
+      }
+      if (!riskAck) {
+        setErrorMsg(tRemote.riskAckCheckbox);
+        return;
+      }
+
+      const enteredPass = remoteAdminPass;
+      setRemoteAdminPass('');
+      setIsSaving(true);
+      setRemoteExecPhase('sending');
+      setRemoteExecMsg(tRemote.sendingMqtt);
+
+      try {
+        if (mqttCloudService.ctrlState !== 'connected') {
+          if (!enteredPass) {
+            setRemoteExecPhase('error');
+            setRemoteExecMsg(tRemote.writeErrorPrefix + (uk ? 'Потрібен пароль admin_user.' : 'admin_user password required.'));
+            setErrorMsg(uk ? 'Введіть пароль адміністратора.' : 'Enter admin password.');
+            return;
+          }
+          const authRes = await mqttCloudService.connectControl(
+            remoteAdminUser.trim() || DEFAULT_MQTT_ADMIN_USER || 'admin_user',
+            enteredPass,
+            { remember: false, ensureReader: true }
+          );
+          if (!authRes.ok) {
+            setRemoteExecPhase('error');
+            const errTxt = authRes.error || (uk ? 'Помилка автентифікації' : 'Authentication failed');
+            setRemoteExecMsg(tRemote.writeErrorPrefix + errTxt);
+            setErrorMsg(errTxt);
+            return;
+          }
+        }
+
+        setShowConfirmModal(false);
+        setRiskAck(false);
+
+        const writeRes = await mqttCloudService.sendEepromWriteCommand(effectiveRemoteNode, payload, {
+          keepConnected: true,
+        });
+
+        if (!writeRes.ok) {
+          const errTxt = writeRes.error || 'write_failed';
+          setRemoteExecPhase('error');
+          setRemoteExecMsg(tRemote.writeErrorPrefix + errTxt);
+          setErrorMsg(tRemote.writeErrorPrefix + errTxt);
+          return;
+        }
+
+        setRemoteExecPhase('verifying');
+        setRemoteExecMsg(tRemote.writeOkVerifying);
+
+        await new Promise((r) => setTimeout(r, 2000));
+
+        const verifyRes = await mqttCloudService.sendEepromReadCommand(effectiveRemoteNode);
+        if (!verifyRes.ok || !verifyRes.regs) {
+          setRemoteExecPhase('mismatch');
+          setRemoteExecMsg(tRemote.verifyMismatch);
+          return;
+        }
+
+        const verifiedParams = mergeRegsIntoParams(params, verifyRes.regs);
+        let allMatch = true;
+        for (const [k, expected] of Object.entries(payload)) {
+          const actual = Number(verifyRes.regs[k]);
+          if (!Number.isFinite(actual)) {
+            allMatch = false;
+            break;
+          }
+          const isTemp = k === 'chgot' || k === 'chgot_rel' || k === 'chgut' || k === 'chgut_rel' ||
+                         k === 'dsgot' || k === 'dsgot_rel' || k === 'dsgut' || k === 'dsgut_rel';
+          const tol = isTemp ? 0.15 : 0;
+          if (Math.abs(actual - expected) > tol) {
+            allMatch = false;
+            break;
+          }
+        }
+
+        setParams(verifiedParams);
+        setBaselineParams(verifiedParams);
+        if (allMatch && writeRes.verified !== false) {
+          setRemoteExecPhase('verified');
+          setRemoteExecMsg(tRemote.verifiedOk);
+          setStatusMsg(tRemote.verifiedOk);
+        } else {
+          setRemoteExecPhase('mismatch');
+          setRemoteExecMsg(tRemote.verifyMismatch);
+        }
+      } catch (e: any) {
+        const msg = e?.message || String(e);
+        setRemoteExecPhase('error');
+        setRemoteExecMsg(tRemote.writeErrorPrefix + msg);
+        setErrorMsg(tRemote.writeErrorPrefix + msg);
+      } finally {
+        mqttCloudService.disconnectControl({ manual: false });
+        setIsSaving(false);
+      }
+      return;
+    }
+
     try {
       setIsSaving(true);
       await bleManager.saveParameters(params);
-      setParams({ ...bleManager.parameters });
+      const snap = { ...bleManager.parameters };
+      setParams(snap);
+      setBaselineParams(snap);
       setShowConfirmModal(false);
       setStatusMsg(t.writeSuccess);
       setTimeout(() => setStatusMsg(''), 4000);
@@ -208,13 +589,41 @@ export const ParameterSettings: React.FC = () => {
   };
 
   const handleExportJSON = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(params, null, 2));
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const activeNode = cloudNodes.find((n) => n.id === effectiveRemoteNode);
+    const backup = {
+      version: '1.0',
+      timestamp: new Date().toISOString(),
+      bmsName: activeNode?.bmsName || bleManager.bmsData.hardwareName || 'JBD BMS',
+      nodeId: isMqttCloud ? effectiveRemoteNode : esp32WifiService.selectedNodeId || 1,
+      chemistry: resolvedChem.isUnknown ? params.chemistry : resolvedChem.label,
+      cellCount: params.cell_cnt || params.cellCount || 0,
+      regs: {
+        covpMv: params.covp,
+        cuvpMv: params.cuvp,
+        chgOt: params.chgot,
+        dsgOt: params.dsgot,
+        ...EEPROM_NUMERIC_KEYS.reduce<Record<string, number>>((acc, key) => {
+          const val = Number((params as any)[key]);
+          if (Number.isFinite(val)) acc[key] = val;
+          return acc;
+        }, {}),
+      },
+    };
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backup, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `jbd_bms_eeprom_${params.cell_cnt || params.cellCount}S.json`);
+    downloadAnchor.setAttribute('download', `bms-eeprom-backup-${dateStr}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
+  };
+
+  const applyImportedRegs = (regs: Partial<BmsParameters>) => {
+    setParams((prev) => ({ ...prev, ...regs }));
+    setErrorMsg('');
+    setStatusMsg(t.importSuccess);
+    setTimeout(() => setStatusMsg(''), 4500);
   };
 
   const handleImportJSON = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -223,11 +632,58 @@ export const ParameterSettings: React.FC = () => {
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const imported = JSON.parse(event.target?.result as string);
-        setParams({ ...params, ...imported });
-        setErrorMsg('');
-        setStatusMsg(t.importSuccess);
-        setTimeout(() => setStatusMsg(''), 4000);
+        const parsed = JSON.parse(event.target?.result as string);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Invalid JSON root');
+        }
+        const rawRegs =
+          parsed.regs && typeof parsed.regs === 'object' && !Array.isArray(parsed.regs)
+            ? parsed.regs
+            : parsed;
+        const cleanRegs: Partial<BmsParameters> = {};
+        let foundAny = false;
+        for (const key of EEPROM_NUMERIC_KEYS) {
+          if (typeof rawRegs[key] === 'number' && Number.isFinite(rawRegs[key])) {
+            (cleanRegs as any)[key] = rawRegs[key];
+            foundAny = true;
+          }
+        }
+        if (typeof rawRegs.covpMv === 'number' && Number.isFinite(rawRegs.covpMv)) {
+          cleanRegs.covp = rawRegs.covpMv;
+          foundAny = true;
+        }
+        if (typeof rawRegs.cuvpMv === 'number' && Number.isFinite(rawRegs.cuvpMv)) {
+          cleanRegs.cuvp = rawRegs.cuvpMv;
+          foundAny = true;
+        }
+        if (typeof rawRegs.chgOt === 'number' && Number.isFinite(rawRegs.chgOt)) {
+          cleanRegs.chgot = rawRegs.chgOt;
+          foundAny = true;
+        }
+        if (typeof rawRegs.dsgOt === 'number' && Number.isFinite(rawRegs.dsgOt)) {
+          cleanRegs.dsgot = rawRegs.dsgOt;
+          foundAny = true;
+        }
+        if (!foundAny) {
+          throw new Error('No valid EEPROM fields found');
+        }
+
+        const fileChem = typeof parsed.chemistry === 'string' ? parsed.chemistry : undefined;
+        const fileCells = Number(parsed.cellCount || rawRegs.cell_cnt || 0);
+        const curChem = resolvedChem.isUnknown ? undefined : resolvedChem.label;
+        const curCells = params.cell_cnt || params.cellCount || 0;
+        const chemMismatch = Boolean(fileChem && curChem && fileChem !== curChem && fileChem !== 'unknown' && fileChem !== 'Custom');
+        const cellsMismatch = Boolean(fileCells > 0 && curCells > 0 && fileCells !== curCells);
+
+        if (chemMismatch || cellsMismatch) {
+          const infoParts: string[] = [];
+          if (fileChem) infoParts.push(fileChem);
+          if (fileCells > 0) infoParts.push(`${fileCells}S`);
+          setPendingImport({ regs: cleanRegs, info: infoParts.join(' · ') });
+          return;
+        }
+
+        applyImportedRegs(cleanRegs);
       } catch {
         setErrorMsg(t.importError);
       }
@@ -244,12 +700,12 @@ export const ParameterSettings: React.FC = () => {
     return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   };
 
-  const isEspWifi = esp32WifiService.status.state === 'connected' && !!esp32WifiService.status.activeIp;
-  const isBle = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode && !isEspWifi;
   const modeLabel = isEspWifi
     ? `ESP32 Wi-Fi (${esp32WifiService.status.activeIp})`
     : isBle
     ? t.directBle
+    : isMqttCloud
+    ? `MQTT Cloud (${mqttCloudService.selectedHubId || 'EMQX'})`
     : bleManager.isSimulationMode
     ? t.demoSim
     : t.disconnected;
@@ -293,21 +749,48 @@ export const ParameterSettings: React.FC = () => {
       <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between pb-4 border-b border-slate-800 gap-4">
           <div>
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
+            <h3 className="text-base font-bold text-white flex flex-wrap items-center gap-2">
               <Settings className="w-5 h-5 text-cyan-400" />
               <span>{t.title}</span>
+              {isMqttCloud ? (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 border border-amber-500/40 text-amber-300">
+                  {tRemote.remoteAccessBadge}
+                </span>
+              ) : isLocalAccess ? (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 border border-emerald-500/40 text-emerald-300">
+                  {tRemote.localAccessBadge}
+                </span>
+              ) : null}
               <InfoTip term="eeprom" />
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               {t.channelMode} <span className="text-cyan-400 font-mono">{modeLabel}</span> · {t.factoryModeSuffix}
             </p>
+            {isMqttCloud && cloudNodes.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 mt-2">
+                <label className="text-[11px] text-slate-400 font-semibold">
+                  {tRemote.targetBatteryLabel}
+                </label>
+                <select
+                  value={effectiveRemoteNode}
+                  onChange={(e) => setRemoteNodeId(Number(e.target.value))}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-mono text-white focus:border-cyan-500 focus:outline-none"
+                >
+                  {cloudNodes.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      #{n.id} {n.bmsName || n.name || (n.id === 1 ? 'Hub' : `Node ${n.id}`)} ({n.online ? (uk ? 'онлайн' : 'online') : (uk ? 'офлайн' : 'offline')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={handleReadFromBms}
-              disabled={isReading}
-              className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 flex items-center space-x-1.5"
+              disabled={isReading || isSaving}
+              className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 flex items-center space-x-1.5 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isReading ? 'animate-spin' : ''}`} />
               <span>{isReading ? t.reading : t.readBtn}</span>
@@ -315,16 +798,16 @@ export const ParameterSettings: React.FC = () => {
 
             <label className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center space-x-1.5 cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
-              <span>{t.importBtn}</span>
+              <span>{tRemote.importSettingsBtn}</span>
               <input type="file" accept=".json" onChange={handleImportJSON} className="hidden" />
             </label>
 
             <button
               onClick={handleExportJSON}
-              className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center space-x-1.5"
+              className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center space-x-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{t.exportBtn}</span>
+              <span>{tRemote.exportSettingsBtn}</span>
             </button>
 
             <button
@@ -340,9 +823,15 @@ export const ParameterSettings: React.FC = () => {
               id="btn-save-params"
               onClick={() => {
                 setErrorMsg('');
+                setRiskAck(false);
+                setRemoteAdminPass('');
+                setShowRemotePass(false);
+                setRemoteExecPhase('idle');
+                setRemoteExecMsg('');
                 setShowConfirmModal(true);
               }}
-              className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white flex items-center space-x-2 shadow-lg shadow-cyan-900/40 cursor-pointer"
+              disabled={isSaving}
+              className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white flex items-center space-x-2 shadow-lg shadow-cyan-900/40 cursor-pointer"
             >
               <Save className="w-4 h-4" />
               <span>{t.writeBtn}</span>
@@ -350,19 +839,67 @@ export const ParameterSettings: React.FC = () => {
           </div>
         </div>
 
-        {statusMsg && (
+        {/* Live Remote Execution Banner */}
+        {remoteExecPhase !== 'idle' && (
+          <div
+            className={`p-3 rounded-xl text-xs font-medium flex items-center space-x-2 border ${
+              remoteExecPhase === 'verified'
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : remoteExecPhase === 'mismatch'
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                : remoteExecPhase === 'error'
+                ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                : 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
+            }`}
+          >
+            {(remoteExecPhase === 'sending' || remoteExecPhase === 'verifying') && (
+              <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+            )}
+            {remoteExecPhase === 'verified' && <CheckCircle className="w-4 h-4 shrink-0" />}
+            {remoteExecPhase === 'mismatch' && <AlertTriangle className="w-4 h-4 shrink-0" />}
+            {remoteExecPhase === 'error' && <ShieldAlert className="w-4 h-4 shrink-0" />}
+            <span>{remoteExecMsg}</span>
+          </div>
+        )}
+
+        {statusMsg && remoteExecPhase === 'idle' && (
           <div className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 p-3 rounded-xl text-xs flex items-center space-x-2">
             <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{statusMsg}</span>
           </div>
         )}
 
-        {errorMsg && (
+        {errorMsg && remoteExecPhase !== 'error' && (
           <div className="bg-rose-500/15 border border-rose-500/30 text-rose-300 p-3 rounded-xl text-xs flex items-center space-x-2">
             <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
             <span>{errorMsg}</span>
           </div>
         )}
+
+        {/* Safe Template Dropdown */}
+        <div className="flex flex-wrap items-center gap-3 pb-3 border-b border-slate-800/70">
+          <label htmlFor="eeprom-safe-template" className="text-xs font-semibold text-slate-200">
+            {tRemote.templateLabel}
+          </label>
+          <select
+            id="eeprom-safe-template"
+            value={selectedTemplateId}
+            onChange={(e) => handleSelectTemplate(e.target.value)}
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-medium text-white focus:border-cyan-500 focus:outline-none min-w-[200px]"
+          >
+            <option value="">{tRemote.templatePlaceholder}</option>
+            {SAFE_EEPROM_TEMPLATES.map((tpl) => (
+              <option key={tpl.id} value={tpl.id}>
+                {tpl.label} — COVP {tpl.covp} / CUVP {tpl.cuvp} mV
+              </option>
+            ))}
+          </select>
+          <span className="text-[11px] text-slate-400">
+            {uk
+              ? 'Заповнює форму безпечними значеннями (автоматичний запис вимкнено).'
+              : 'Fills the form with safe values (auto-write is disabled).'}
+          </span>
+        </div>
 
         {/* Quick Chemistry Presets Selector */}
         <div>
@@ -856,9 +1393,57 @@ export const ParameterSettings: React.FC = () => {
         </div>
       )}
 
-      {/* Confirmation Modal with before -> after diff & plain-language consequence */}
+      {/* Import Battery Type Mismatch Confirmation Modal */}
+      {pendingImport && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-slate-900 border border-amber-500/50 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center space-x-3 text-amber-400">
+              <AlertTriangle className="w-6 h-6 shrink-0" />
+              <h3 className="font-bold text-base text-white">
+                {uk ? 'Невідповідність типу батареї' : 'Battery type mismatch'}
+              </h3>
+            </div>
+            <p className="text-xs text-amber-200 leading-relaxed">
+              {tRemote.importTypeMismatch}
+            </p>
+            <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs font-mono text-slate-300">
+              {uk ? 'Файл:' : 'File:'} <span className="text-amber-300">{pendingImport.info}</span>
+              <br />
+              {uk ? 'Поточна батарея:' : 'Current battery:'}{' '}
+              <span className="text-cyan-300">
+                {resolvedChem.isUnknown ? (uk ? 'невідомо' : 'unknown') : resolvedChem.label} · {params.cell_cnt || params.cellCount}S
+              </span>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingImport(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
+              >
+                {t.cancelBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  applyImportedRegs(pendingImport.regs);
+                  setPendingImport(null);
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+              >
+                {uk ? 'Продовжити' : 'Continue'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal with before -> after diff, remote warning, in-memory admin password & risk ack */}
       {showConfirmModal && (() => {
-        const orig = bleManager.parameters;
+        const orig = isMqttCloud ? baselineParams : bleManager.parameters;
         const diffFields: { key: keyof BmsParameters; label: string; unit: string }[] = [
           { key: 'design_cap', label: t.designCap, unit: '×10 mAh' },
           { key: 'cycle_cap', label: t.cycleCap, unit: '×10 mAh' },
@@ -868,59 +1453,107 @@ export const ParameterSettings: React.FC = () => {
           { key: 'cuvp', label: t.cuvp, unit: 'mV' },
           { key: 'cuvp_rel', label: t.cuvpRel, unit: 'mV' },
           { key: 'povp', label: t.povp, unit: '×10 mV' },
+          { key: 'povp_rel', label: t.povpRel, unit: '×10 mV' },
           { key: 'puvp', label: t.puvp, unit: '×10 mV' },
+          { key: 'puvp_rel', label: t.puvpRel, unit: '×10 mV' },
           { key: 'chgoc', label: t.chgoc, unit: '×10 mA' },
           { key: 'dsgoc', label: t.dsgoc, unit: '×10 mA' },
           { key: 'chgot', label: t.chgot, unit: '°C' },
+          { key: 'chgot_rel', label: t.chgotRel, unit: '°C' },
+          { key: 'chgut', label: t.chgut, unit: '°C' },
+          { key: 'chgut_rel', label: t.chgutRel, unit: '°C' },
           { key: 'dsgot', label: t.dsgot, unit: '°C' },
+          { key: 'dsgot_rel', label: t.dsgotRel, unit: '°C' },
+          { key: 'dsgut', label: t.dsgut, unit: '°C' },
+          { key: 'dsgut_rel', label: t.dsgutRel, unit: '°C' },
           { key: 'bal_start', label: t.balStart, unit: 'mV' },
           { key: 'bal_window', label: t.balWindow, unit: 'mV' },
           { key: 'cycle_cnt', label: t.cycleCount, unit: '' },
           { key: 'func_config', label: t.funcConfigTitle, unit: 'bitmask' },
           { key: 'ntc_config', label: t.ntcConfigTitle, unit: 'bitmask' },
         ];
-        const diffs = diffFields.filter((f) => orig[f.key] !== params[f.key]);
+        const labeledKeys = new Set(diffFields.map((f) => f.key));
+        const extraDiffs = EEPROM_NUMERIC_KEYS.filter(
+          (k) => !labeledKeys.has(k) && orig[k] !== params[k]
+        ).map((k) => ({ key: k, label: String(k), unit: '' }));
+        const diffs = [
+          ...diffFields.filter((f) => orig[f.key] !== params[f.key]),
+          ...extraDiffs,
+        ];
+        const needsPassword = isMqttCloud && !isCtrlConn;
+        const canAckRisk = !needsPassword || remoteAdminPass.length > 0;
+        const canConfirmWrite = isMqttCloud
+          ? !isSaving && mqttCloudService.allowEeprom && diffs.length > 0 && canAckRisk && riskAck
+          : !isSaving;
 
         return (
-          <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={t.confirmTitle}>
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={isMqttCloud ? tRemote.remoteWriteTitle : t.confirmTitle}
+          >
             <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center space-x-3 text-amber-400">
                 <AlertTriangle className="w-6 h-6 shrink-0" />
-                <h3 className="font-bold text-lg text-white">{t.confirmTitle}</h3>
+                <h3 className="font-bold text-lg text-white">
+                  {isMqttCloud ? tRemote.remoteWriteTitle : t.confirmTitle}
+                </h3>
               </div>
 
               <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 p-3 text-xs text-amber-200 leading-relaxed">
                 <strong className="block mb-0.5">{uk ? 'Що станеться:' : 'What will happen:'}</strong>
-                {uk
+                {isMqttCloud
+                  ? tRemote.remoteWriteWarning
+                  : uk
                   ? 'Ці налаштування запишуться прямо в постійну пам’ять батареї (EEPROM). Якщо пороги захисту будуть неправильними, батарея може вимикатися завчасно або не захищати комірки.'
                   : 'These settings will be written permanently into the battery controller (EEPROM). Wrong protection limits can cut power early or fail to protect cells.'}
               </div>
 
-              {/* Before -> After table */}
+              {isMqttCloud && !mqttCloudService.allowEeprom && (
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/40 p-3 text-xs text-rose-300 flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>
+                    {uk
+                      ? 'На хабі вимкнено «Дозволити віддалений запис в EEPROM BMS». Спочатку увімкніть його локально на платі.'
+                      : 'Remote EEPROM write is disabled on the Hub. Enable it locally on the board first.'}
+                  </span>
+                </div>
+              )}
+
+              {/* Old -> New Diff Table */}
               <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
                 <div className="text-xs font-bold text-slate-200">
-                  {uk ? 'Зміни (було → стало)' : 'Changes (before → after)'}
+                  {isMqttCloud
+                    ? `${tRemote.diffColOld} → ${tRemote.diffColNew} (#${effectiveRemoteNode})`
+                    : uk
+                    ? 'Зміни (було → стало)'
+                    : 'Changes (before → after)'}
                 </div>
                 {diffs.length === 0 ? (
                   <p className="text-xs text-slate-400">
-                    {uk ? 'Змін не виявлено — буде перезаписано поточні значення.' : 'No changed fields detected — current values will be rewritten.'}
+                    {isMqttCloud
+                      ? tRemote.diffEmpty
+                      : uk
+                      ? 'Змін не виявлено — буде перезаписано поточні значення.'
+                      : 'No changed fields detected — current values will be rewritten.'}
                   </p>
                 ) : (
                   <div className="max-h-48 overflow-y-auto">
                     <table className="w-full text-xs text-left">
                       <thead className="text-[10px] uppercase text-slate-400 border-b border-slate-800">
                         <tr>
-                          <th className="py-1 pr-2">{uk ? 'Параметр' : 'Setting'}</th>
-                          <th className="py-1 px-2 text-right">{uk ? 'Було' : 'Before'}</th>
-                          <th className="py-1 pl-2 text-right">{uk ? 'Стало' : 'After'}</th>
+                          <th className="py-1.5 pr-2">{tRemote.diffColParam}</th>
+                          <th className="py-1.5 px-2 text-right">{tRemote.diffColOld}</th>
+                          <th className="py-1.5 pl-2 text-right">{tRemote.diffColNew}</th>
                         </tr>
                       </thead>
                       <tbody className="font-mono divide-y divide-slate-800/70">
                         {diffs.map((d) => (
-                          <tr key={String(d.key)}>
-                            <td className="py-1.5 pr-2 font-sans text-slate-300">{d.label}</td>
+                          <tr key={String(d.key)} className="bg-yellow-500/10">
+                            <td className="py-1.5 px-1.5 font-sans text-slate-200">{d.label}</td>
                             <td className="py-1.5 px-2 text-right text-slate-400">{String(orig[d.key] ?? '—')}</td>
-                            <td className="py-1.5 pl-2 text-right text-amber-300 font-bold">
+                            <td className="py-1.5 px-1.5 text-right text-amber-300 font-bold">
                               {String(params[d.key] ?? '—')} {d.unit}
                             </td>
                           </tr>
@@ -930,6 +1563,70 @@ export const ParameterSettings: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Remote Admin Password (in-memory only) */}
+              {needsPassword && (
+                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
+                  <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    <span>{tRemote.adminPasswordLabel}</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={remoteAdminUser}
+                      onChange={(e) => setRemoteAdminUser(e.target.value)}
+                      autoComplete="username"
+                      disabled={isSaving}
+                      placeholder="admin_user"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:border-amber-500 focus:outline-none"
+                    />
+                    <div className="relative">
+                      <input
+                        type={showRemotePass ? 'text' : 'password'}
+                        value={remoteAdminPass}
+                        onChange={(e) => {
+                          setRemoteAdminPass(e.target.value);
+                          if (!e.target.value) setRiskAck(false);
+                        }}
+                        autoComplete="current-password"
+                        disabled={isSaving}
+                        placeholder={tRemote.adminPasswordPlaceholder}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 pr-9 text-xs font-mono text-white focus:border-amber-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRemotePass((v) => !v)}
+                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-white cursor-pointer"
+                        aria-label={uk ? 'Показати пароль' : 'Toggle password'}
+                      >
+                        {showRemotePass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-400">{tRemote.adminPasswordHint}</p>
+                </div>
+              )}
+
+              {/* Risk Acknowledgement Checkbox */}
+              {isMqttCloud && (
+                <label
+                  className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-xs select-none ${
+                    canAckRisk
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 cursor-pointer'
+                      : 'border-slate-800 bg-slate-950/50 text-slate-500 cursor-not-allowed'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={riskAck}
+                    disabled={!canAckRisk || isSaving}
+                    onChange={(e) => setRiskAck(e.target.checked)}
+                    className="w-4 h-4 accent-amber-500 rounded"
+                  />
+                  <span className="font-semibold">{tRemote.riskAckCheckbox}</span>
+                </label>
+              )}
 
               {errorMsg && (
                 <div className="text-xs text-rose-300 flex items-center space-x-1.5 bg-rose-500/10 border border-rose-500/30 p-2.5 rounded-xl">
@@ -943,7 +1640,7 @@ export const ParameterSettings: React.FC = () => {
                   type="button"
                   onClick={() => {
                     handleRestoreDefaults();
-                    setShowConfirmModal(false);
+                    closeConfirmModal();
                   }}
                   disabled={isSaving}
                   className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold border border-amber-500/40 text-amber-300 hover:bg-amber-500/10 cursor-pointer"
@@ -953,7 +1650,7 @@ export const ParameterSettings: React.FC = () => {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowConfirmModal(false)}
+                    onClick={closeConfirmModal}
                     disabled={isSaving}
                     className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
                   >
@@ -962,10 +1659,11 @@ export const ParameterSettings: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleConfirmWrite}
-                    disabled={isSaving}
-                    className="min-h-[44px] px-5 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white flex items-center space-x-1.5 cursor-pointer"
+                    disabled={!canConfirmWrite}
+                    className="min-h-[44px] px-5 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 disabled:opacity-45 disabled:cursor-not-allowed text-white flex items-center space-x-1.5 cursor-pointer"
                   >
-                    {isSaving ? t.writingBtn : t.confirmWriteBtn}
+                    {isSaving && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{isSaving ? t.writingBtn : t.confirmWriteBtn}</span>
                   </button>
                 </div>
               </div>

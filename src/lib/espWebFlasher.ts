@@ -159,6 +159,113 @@ export interface DownloadProgress {
   percent: number | null;
 }
 
+export interface UsbChipDetection {
+  board: FirmwareBoard | null;
+  label: string | null;
+  vendorId: number | null;
+  productId: number | null;
+  supported: boolean;
+  /** True when VID:PID is 0x303A:0x1001, shared by ESP32-S3 and ESP32-C3 native USB Serial/JTAG */
+  ambiguousNativeUsb: boolean;
+}
+
+export interface SerialProbeResult {
+  version: string | null;
+  role: FirmwareRole | null;
+  board: FirmwareBoard | null;
+  lang: FirmwareLang | null;
+  imageKey: string | null;
+  source: 'pong' | 'boot_log' | 'none';
+  rawLine: string | null;
+}
+
+/**
+ * Best-effort ESP32 board detection from Web Serial port.getInfo().
+ * Keeps full backwards compatibility when getInfo() is missing or omits USB IDs.
+ * - 0x303A:0x1002 -> ESP32-C3
+ * - 0x303A (e.g. 0x1001 or 0x0002) -> ESP32-S3 (0x1001 flagged ambiguous because S3 & C3 share it)
+ */
+export function detectBoardFromPortInfo(port: SerialPort | null | undefined): UsbChipDetection {
+  if (!port || typeof port.getInfo !== 'function') {
+    return {
+      board: null,
+      label: null,
+      vendorId: null,
+      productId: null,
+      supported: false,
+      ambiguousNativeUsb: false,
+    };
+  }
+  let info: SerialPortInfo = {};
+  try {
+    info = port.getInfo() || {};
+  } catch {
+    return {
+      board: null,
+      label: null,
+      vendorId: null,
+      productId: null,
+      supported: false,
+      ambiguousNativeUsb: false,
+    };
+  }
+  const vid = typeof info.usbVendorId === 'number' ? info.usbVendorId : null;
+  const pid = typeof info.usbProductId === 'number' ? info.usbProductId : null;
+  if (vid === null) {
+    return {
+      board: null,
+      label: null,
+      vendorId: null,
+      productId: pid,
+      supported: false,
+      ambiguousNativeUsb: false,
+    };
+  }
+  if (vid === 0x303a) {
+    if (pid === 0x1002) {
+      return {
+        board: 'c3',
+        label: 'ESP32-C3',
+        vendorId: vid,
+        productId: pid,
+        supported: true,
+        ambiguousNativeUsb: false,
+      };
+    }
+    return {
+      board: 's3',
+      label: 'ESP32-S3',
+      vendorId: vid,
+      productId: pid,
+      supported: true,
+      ambiguousNativeUsb: pid === 0x1001,
+    };
+  }
+  return {
+    board: null,
+    label: null,
+    vendorId: vid,
+    productId: pid,
+    supported: true,
+    ambiguousNativeUsb: false,
+  };
+}
+
+/**
+ * Extract firmware version from ESP32 boot log lines such as:
+ *   "[Main] JBD BMS Distributed ESP-NOW Mesh v1.2.3"
+ *   "FW_VERSION: 1.2.3"
+ */
+export function parseVersionFromBootLine(line: string): string | null {
+  const clean = line.replace(/\r/g, '').trim();
+  if (!clean) return null;
+  const meshMatch = /JBD\s+BMS\s+Distributed\s+ESP-NOW\s+Mesh\s+v?(\d+\.\d+\.\d+(?:[-+.\w]*)?)/i.exec(clean);
+  if (meshMatch?.[1]) return meshMatch[1];
+  const fwMatch = /\bFW_VERSION\b\s*[:=]\s*v?(\d+\.\d+\.\d+(?:[-+.\w]*)?)/i.exec(clean);
+  if (fwMatch?.[1]) return fwMatch[1];
+  return null;
+}
+
 function parseFlashSizeBytes(detectedSize: string | null | undefined): number {
   const m = /^(\d+)\s*MB$/i.exec(String(detectedSize || '').trim());
   const mb = m ? parseInt(m[1], 10) : 4;
@@ -191,6 +298,7 @@ class EspWebFlasherService {
 
   public logs: string[] = [];
   public lastFlashedPort: SerialPort | null = null;
+  public connectedPort: SerialPort | null = null;
   public needsManualReset = false;
   public waitingForPort = false;
   private listeners: Set<() => void> = new Set();
@@ -1475,6 +1583,212 @@ class EspWebFlasherService {
       }
       await this.ensurePortClosed(port);
     }
+  }
+
+  /**
+   * Listen briefly to boot log lines (for FW_VERSION / "JBD BMS Distributed ESP-NOW Mesh vX.Y.Z")
+   * while sending {"cmd":"ping"} so already-booted boards report version, role, board, lang & imageKey.
+   * Always closes the port afterwards so flashBinary() retains clean exclusive access.
+   */
+  public async probeConnectedPort(
+    port: SerialPort,
+    timeoutMs: number = 3500
+  ): Promise<SerialProbeResult> {
+    const empty: SerialProbeResult = {
+      version: null,
+      role: null,
+      board: null,
+      lang: null,
+      imageKey: null,
+      source: 'none',
+      rawLine: null,
+    };
+    if (!port || this.isBusy) return empty;
+    this.connectedPort = port;
+    await this.ensurePortClosed(port);
+
+    try {
+      await port.open({ baudRate: 115200 });
+    } catch {
+      return empty;
+    }
+
+    if (!port.readable) {
+      await this.ensurePortClosed(port);
+      return empty;
+    }
+
+    try {
+      await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    } catch {
+      // ignore if USB adapter does not support setSignals
+    }
+
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let stopped = false;
+    let result: SerialProbeResult = { ...empty };
+    let resolveDone: (() => void) | null = null;
+
+    const donePromise = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+
+    const parseImageKeyHint = (key?: string) => {
+      const m = /^jbd_(hub|node|repeater)_(s3|c3)_(uk|en)$/.exec(String(key || '').trim());
+      if (!m) return {};
+      return {
+        role: m[1] as FirmwareRole,
+        board: m[2] as FirmwareBoard,
+        lang: m[3] as FirmwareLang,
+      };
+    };
+
+    const handleLine = (raw: string) => {
+      const line = raw.replace(/\r/g, '').trim();
+      if (!line) return;
+
+      // 1) JSON pong reply (highest priority: contains role, board, lang, version, imageKey)
+      if (line.startsWith('{') && line.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(line) as {
+            ok?: boolean;
+            pong?: boolean;
+            role?: string;
+            board?: string;
+            lang?: string;
+            version?: string;
+            imageKey?: string;
+          };
+          if (parsed.ok === true && parsed.pong === true) {
+            const keyInfo = parseImageKeyHint(parsed.imageKey);
+            const rawRole = parsed.role ? String(parsed.role).toLowerCase() : keyInfo.role;
+            const rawBoard = parsed.board ? String(parsed.board).toLowerCase() : keyInfo.board;
+            const rawLang = parsed.lang ? String(parsed.lang).toLowerCase() : keyInfo.lang;
+            const ver = parsed.version ? String(parsed.version).replace(/^v/i, '').trim() : null;
+            result = {
+              version: ver && ver !== 'dev' ? ver : result.version,
+              role:
+                rawRole === 'hub' || rawRole === 'node' || rawRole === 'repeater'
+                  ? rawRole
+                  : result.role,
+              board: rawBoard === 's3' || rawBoard === 'c3' ? rawBoard : result.board,
+              lang: rawLang === 'uk' || rawLang === 'en' ? rawLang : result.lang,
+              imageKey: parsed.imageKey ? String(parsed.imageKey) : result.imageKey,
+              source: 'pong',
+              rawLine: line,
+            };
+            resolveDone?.();
+            return;
+          }
+        } catch {
+          // fall through to boot log parsing
+        }
+      }
+
+      // 2) Boot log FW_VERSION line (e.g. "[Main] JBD BMS Distributed ESP-NOW Mesh v1.2.3")
+      const bootVer = parseVersionFromBootLine(line);
+      if (bootVer && result.source !== 'pong') {
+        result = {
+          ...result,
+          version: bootVer,
+          source: 'boot_log',
+          rawLine: line,
+        };
+      }
+    };
+
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      reader = port.readable.getReader();
+      const decoder = new TextDecoder('utf-8');
+      const encoder = new TextEncoder();
+      let lineBuffer = '';
+
+      const readLoop = (async () => {
+        try {
+          while (!stopped && reader) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            lineBuffer += decoder.decode(value, { stream: true });
+            const lines = lineBuffer.split(/\r?\n/);
+            lineBuffer = lines.pop() ?? '';
+            for (const l of lines) handleLine(l);
+            if (lineBuffer.length > 4096) lineBuffer = lineBuffer.slice(-512);
+          }
+        } catch {
+          // ignore read error when closing
+        }
+      })();
+
+      const sendPing = async () => {
+        if (stopped || !port.writable) return;
+        const writer = port.writable.getWriter();
+        try {
+          await writer.write(encoder.encode('{"cmd":"ping"}\n'));
+        } catch {
+          // ignore transient write errors
+        } finally {
+          try {
+            writer.releaseLock();
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      void sendPing();
+      pingTimer = setInterval(() => {
+        void sendPing();
+      }, 650);
+
+      await new Promise<void>((resolve) => {
+        donePromise.then(resolve);
+        timeoutTimer = setTimeout(resolve, Math.max(800, timeoutMs));
+      });
+      void readLoop;
+      return result;
+    } catch {
+      return result;
+    } finally {
+      stopped = true;
+      if (pingTimer) clearInterval(pingTimer);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (reader) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // ignore
+        }
+      }
+      await this.ensurePortClosed(port);
+    }
+  }
+
+  /**
+   * Release current Serial port references and reset transient flash state
+   * without touching saved Role/Board/Lang configuration (for sequential board flashing).
+   */
+  public async releaseConnectedPort(): Promise<void> {
+    if (this.isBusy) return;
+    const ports = [this.connectedPort, this.lastFlashedPort];
+    this.connectedPort = null;
+    this.lastFlashedPort = null;
+    this.needsManualReset = false;
+    this.waitingForPort = false;
+    for (const p of ports) {
+      if (p) {
+        await this.ensurePortClosed(p);
+      }
+    }
+    this.resetState();
   }
 }
 
