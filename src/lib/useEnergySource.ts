@@ -190,14 +190,16 @@ export function useEnergySource() {
   const isWifiConnected = esp32WifiService.isConnected() && !isDemo;
   const isBleConnected = bleManager.connectionState === 'connected' && !isDemo;
 
-  // MQTT staleness threshold: offline if data is older than 3 * intervalSec (30s, matches mqttCloudService.isStale)
-  const staleThresholdMs = 3 * DEFAULT_MQTT_INTERVAL_SEC * 1000;
+  // MQTT staleness threshold: offline if presence !== 'online' or no live state received for 60s
+  const staleThresholdMs = 60000;
   const mqttAgeMs =
-    mqttCloudService.lastUpdateMs > 0 ? Math.max(0, nowMs - mqttCloudService.lastUpdateMs) : Infinity;
+    mqttCloudService.lastReceivedAt > 0
+      ? Math.max(0, nowMs - mqttCloudService.lastReceivedAt)
+      : Infinity;
   const isMqttLive =
     isMqttConnected &&
     mqttCloudService.hubStatus === 'online' &&
-    mqttAgeMs <= staleThresholdMs;
+    mqttAgeMs < staleThresholdMs;
 
   let sourceKind: EnergySourceKind = 'offline';
   if (isDemo) {
@@ -259,7 +261,7 @@ export function useEnergySource() {
 
   let lastDataMs = 0;
   if (sourceKind === 'mqtt_online' || sourceKind === 'mqtt_offline') {
-    lastDataMs = mqttCloudService.lastUpdateMs;
+    lastDataMs = mqttCloudService.lastReceivedAt;
   } else if (sourceKind === 'wifi') {
     lastDataMs = lastWifiUpdateMs || nowMs;
   } else if (sourceKind === 'ble' || sourceKind === 'demo') {

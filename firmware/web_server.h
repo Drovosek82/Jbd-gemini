@@ -2344,6 +2344,41 @@ inline void handleApiOtaConfig() {
   server.send(200, "application/json", res);
 }
 
+inline void handleApiOtaMode() {
+  markWebActivity();
+  sendCorsHeaders();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+
+  if (server.method() == HTTP_GET) {
+    StaticJsonDocument<128> doc;
+    doc["mode"] = otaMode;
+    String res;
+    serializeJson(doc, res);
+    server.send(200, "application/json", res);
+    return;
+  }
+
+  StaticJsonDocument<128> doc;
+  if (deserializeJson(doc, server.arg("plain")) || !doc.containsKey("mode") || !doc["mode"].is<int>()) {
+    server.send(400, "application/json", jsonErr(STR_ERR_INVALID_JSON));
+    return;
+  }
+  int m = doc["mode"].as<int>();
+  if (m < OTA_MODE_AUTO || m > OTA_MODE_MESH_ONLY) {
+    server.send(400, "application/json", jsonErr("invalid_ota_mode"));
+    return;
+  }
+#if defined(FW_ROLE_NODE)
+  saveOtaDirectConfig((uint8_t)m);
+#endif
+  StaticJsonDocument<128> out;
+  out["status"] = "ok";
+  out["mode"] = otaMode;
+  String res;
+  serializeJson(out, res);
+  server.send(200, "application/json", res);
+}
+
 inline void handleUpdateUpload() {
   markWebActivity();
   HTTPUpload& upload = server.upload();
@@ -3542,6 +3577,9 @@ inline void initWebServer() {
   server.on("/api/ota/config",  HTTP_GET,     handleApiOtaConfig);
   server.on("/api/ota/config",  HTTP_POST,    handleApiOtaConfig);
   server.on("/api/ota/config",  HTTP_OPTIONS, handleOptions);
+  server.on("/api/ota/mode",    HTTP_GET,     handleApiOtaMode);
+  server.on("/api/ota/mode",    HTTP_POST,    handleApiOtaMode);
+  server.on("/api/ota/mode",    HTTP_OPTIONS, handleOptions);
   server.on("/api/ota/clear",   HTTP_POST, []() {
     markWebActivity();
     sendCorsHeaders();

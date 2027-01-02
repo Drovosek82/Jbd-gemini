@@ -6,6 +6,8 @@ import {
   esp32WifiService,
   isNodeVisibleInFleet,
   getNodeWebUrl,
+  getDeviceIpFreshness,
+  formatUpdatedAgoText,
   isAppOnLocalNetwork,
   getBatteryDisplayName,
   getBatterySubtitle,
@@ -15,7 +17,7 @@ import {
 import { mqttCloudService } from '../lib/mqttCloudService';
 import { currentLimits, formatAmpsValue } from '../lib/currentLimits';
 import { CurrentLimitBar } from './CurrentLimitBar';
-import { langManager } from '../lib/i18n';
+import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 import { InfoTip } from './InfoTip';
 
@@ -57,9 +59,11 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
   }, []);
 
   const uk = langManager.lang === 'uk';
+  const ds = translations[langManager.lang].fleetHome.deviceStatus;
   const isDark = themeManager.theme === 'dark';
   const isWifiConnected = esp32WifiService.isConnected() && !esp32WifiService.isDemoMode;
   const isMqttConnected = mqttCloudService.connectionState === 'connected' && !esp32WifiService.isDemoMode;
+  const isMqttControlMode = isMqttConnected && !isWifiConnected;
   const isHubBacked = isWifiConnected || isMqttConnected;
   const isMqttHubOffline = isMqttConnected && !mqttCloudService.isHubOnline;
   const selectedHubId = mqttCloudService.selectedHubId;
@@ -84,6 +88,18 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
   const selectedNodeIp =
     selectedNode?.ip || (selectedNode?.local || selectedNode?.id === 1 ? esp32WifiService.getHubWebIp() : '');
   const selectedNodeWebUrl = getNodeWebUrl(selectedNodeIp);
+  const selectedNodeFreshness = getDeviceIpFreshness({
+    online: selectedNode?.online,
+    hasData: Boolean(selectedNode?.known),
+    lastReceivedAt:
+      selectedNode && (selectedNode.local || selectedNode.id === 1) && isMqttControlMode
+        ? mqttCloudService.lastReceivedAt
+        : selectedNode?.lastReceivedAt,
+    hubOnline: isMqttControlMode ? mqttCloudService.isHubOnline : undefined,
+    presence: isMqttControlMode ? mqttCloudService.hubStatus : undefined,
+    isMqttMode: isMqttControlMode,
+    isDemo: esp32WifiService.isDemoMode,
+  });
   const isRemoteMqtt =
     isMqttConnected &&
     !isWifiConnected &&
@@ -153,29 +169,58 @@ export const BatteriesPage: React.FC<BatteriesPageProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {selectedNodeWebUrl && (
-              <a
-                href={selectedNodeWebUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={
-                  isRemoteMqtt
-                    ? uk
-                      ? 'Відкриття локальної адреси працює лише в тій самій Wi-Fi мережі'
-                      : 'Opening the local address works only on the same Wi-Fi network'
-                    : undefined
-                }
-                className="px-2.5 py-1 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition-colors hover:brightness-110"
-                style={{
-                  backgroundColor: 'rgba(34, 211, 238, 0.10)',
-                  borderColor: 'rgba(34, 211, 238, 0.35)',
-                  color: 'var(--accent-cyan)',
-                }}
-              >
-                <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span>{uk ? 'Веб-інтерфейс вузла' : 'Node web UI'} ({selectedNodeIp})</span>
-              </a>
-            )}
+            {selectedNode &&
+              (selectedNodeFreshness.isOnline && selectedNodeWebUrl ? (
+                <>
+                  <a
+                    href={selectedNodeWebUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={
+                      isRemoteMqtt
+                        ? uk
+                          ? 'Відкриття локальної адреси працює лише в тій самій Wi-Fi мережі'
+                          : 'Opening the local address works only on the same Wi-Fi network'
+                        : undefined
+                    }
+                    className="px-2.5 py-1 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition-colors hover:brightness-110"
+                    style={{
+                      backgroundColor: 'rgba(34, 211, 238, 0.10)',
+                      borderColor: 'rgba(34, 211, 238, 0.35)',
+                      color: 'var(--accent-cyan)',
+                    }}
+                  >
+                    <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {uk ? 'Веб-інтерфейс вузла' : 'Node web UI'} ({selectedNodeIp} ·{' '}
+                      {formatUpdatedAgoText(selectedNodeFreshness.ageSec, uk)})
+                    </span>
+                  </a>
+                  {selectedNodeFreshness.isOutdated && (
+                    <span className="px-2 py-0.5 rounded-lg border border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                      ⚠️ {ds.outdatedAddress}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span
+                    className="px-2 py-0.5 rounded-lg border text-[11px] font-semibold"
+                    style={{
+                      borderColor: 'var(--border-card)',
+                      backgroundColor: 'var(--bg-card-alt)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    ⚫ {ds.offlineShort} · {formatLastSeen(selectedNodeFreshness.ageSec, uk)}
+                  </span>
+                  {selectedNodeFreshness.isOutdated && (
+                    <span className="px-2 py-0.5 rounded-lg border border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                      ⚠️ {ds.outdatedAddress}
+                    </span>
+                  )}
+                </>
+              ))}
             <span className="text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
               {formatBatteryCountLabel(nodes.length, onlineCount, uk)}
             </span>

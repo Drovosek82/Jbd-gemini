@@ -10,6 +10,7 @@ export interface MeshNodeInfo {
   boardOnline?: boolean;
   bmsConnected: boolean;
   lastSeenSec: number;
+  lastReceivedAt?: number;
   voltage: number;
   current: number;
   soc: number;
@@ -137,6 +138,7 @@ export interface SlotConflict {
   name?: string;
   reason?: number;
   lastSeenSec?: number;
+  lastReceivedAt?: number;
   count?: number;
   message?: string;
 }
@@ -150,6 +152,80 @@ export function getNodeWebUrl(ip?: string): string | null {
     return Number.isInteger(num) && num >= 0 && num <= 255;
   });
   return valid ? `http://${trimmed}` : null;
+}
+
+export const DEVICE_ONLINE_WINDOW_SEC = 60;
+export const DEVICE_STALE_IP_SEC = 300;
+export const DEVICE_ONLINE_WINDOW_MS = DEVICE_ONLINE_WINDOW_SEC * 1000;
+export const DEVICE_STALE_IP_MS = DEVICE_STALE_IP_SEC * 1000;
+
+export interface DeviceIpFreshnessInput {
+  online?: boolean;
+  hasData?: boolean;
+  lastReceivedAt?: number; // Browser epoch ms when a live message was actually received (NEVER board millis())
+  hubOnline?: boolean;
+  presence?: 'online' | 'offline' | 'unknown';
+  isMqttMode?: boolean;
+  isDemo?: boolean;
+}
+
+export interface DeviceIpFreshness {
+  isOnline: boolean;
+  ageSec: number;
+  isOutdated: boolean;
+}
+
+export function formatIpUpdatedAgo(sec: number, uk: boolean = langManager.lang === 'uk'): string {
+  if (!Number.isFinite(sec) || sec < 0 || sec >= 999999) return '—';
+  if (sec < 5) return uk ? 'щойно' : 'just now';
+  return formatLastSeen(sec, uk);
+}
+
+export function formatUpdatedAgoText(sec: number, uk: boolean = langManager.lang === 'uk'): string {
+  if (!Number.isFinite(sec) || sec < 0 || sec >= 999999) return '—';
+  if (sec < 5) return uk ? 'оновлено щойно' : 'updated just now';
+  let timeStr = '';
+  if (sec < 60) timeStr = uk ? `${Math.round(sec)} с` : `${Math.round(sec)}s`;
+  else if (sec < 3600) timeStr = uk ? `${Math.floor(sec / 60)} хв` : `${Math.floor(sec / 60)}m`;
+  else if (sec < 86400) timeStr = uk ? `${Math.floor(sec / 3600)} год` : `${Math.floor(sec / 3600)}h`;
+  else timeStr = uk ? `${Math.floor(sec / 86400)} д` : `${Math.floor(sec / 86400)}d`;
+  return uk ? `оновлено ${timeStr} тому` : `updated ${timeStr} ago`;
+}
+
+export function getDeviceIpFreshness(
+  input: DeviceIpFreshnessInput,
+  nowMs: number = Date.now()
+): DeviceIpFreshness {
+  const hasRx =
+    typeof input.lastReceivedAt === 'number' &&
+    Number.isFinite(input.lastReceivedAt) &&
+    input.lastReceivedAt > 0 &&
+    input.lastReceivedAt <= nowMs + 5000;
+  const ageMs = hasRx ? Math.max(0, nowMs - (input.lastReceivedAt as number)) : Infinity;
+  const ageSec = Number.isFinite(ageMs) ? Math.floor(ageMs / 1000) : 999999;
+
+  if (input.isDemo) {
+    return {
+      isOnline: Boolean(input.online),
+      ageSec: hasRx ? ageSec : 0,
+      isOutdated: hasRx && ageMs >= DEVICE_STALE_IP_MS,
+    };
+  }
+
+  const isFresh60s = hasRx && ageMs < DEVICE_ONLINE_WINDOW_MS;
+  const isOutdated = hasRx && ageMs >= DEVICE_STALE_IP_MS;
+  const hasData = input.hasData !== false;
+
+  if (input.isMqttMode) {
+    if (input.presence === 'offline' || input.hubOnline === false) {
+      return { isOnline: false, ageSec, isOutdated };
+    }
+    const isOnline = Boolean(input.online) && hasData && isFresh60s;
+    return { isOnline, ageSec, isOutdated };
+  }
+
+  const isOnline = Boolean(input.online) && hasData && isFresh60s;
+  return { isOnline, ageSec, isOutdated };
 }
 
 export function isAppOnLocalNetwork(): boolean {
@@ -179,6 +255,7 @@ export interface NetworkDeviceInfo {
   apSsid?: string;
   uptimeSec?: number;
   lastSeenSec: number;
+  lastReceivedAt?: number;
   online: boolean;
   self?: boolean;
 }
@@ -1002,6 +1079,7 @@ class Esp32WifiService {
         bmsSlots: localSlot?.bmsConnected ? 1 : 0,
         ip: hubIp || '',
         lastSeenSec: hubOnline ? 0 : 999999,
+        lastReceivedAt: hubOnline ? (localSlot?.lastReceivedAt || 0) : 0,
         online: hubOnline,
         self: true,
       });
@@ -1020,6 +1098,7 @@ class Esp32WifiService {
         bmsSlots: n.bmsConnected ? 1 : 0,
         ip: n.ip || '',
         lastSeenSec: n.lastSeenSec ?? (online ? 0 : 999999),
+        lastReceivedAt: n.lastReceivedAt || 0,
         online,
       });
     }
@@ -1073,10 +1152,14 @@ class Esp32WifiService {
           if (r === 'repeater' || Number(r) === 2) return 2;
           return 1;
         };
+        const fetchRxMs = Date.now();
         const list: NetworkDeviceInfo[] = data.devices.map((d: any) => {
           const role = parseRole(d.role ?? d.roleCode);
+          const mac = String(d.mac || '');
+          const prevDev = this.devicesRegistry.list.find((x) => x.mac === mac && x.role === role);
+          const isDevOnline = Boolean(d.online);
           return {
-            mac: String(d.mac || ''),
+            mac,
             role,
             roleLabel: typeof d.roleLabel === 'string' ? d.roleLabel : undefined,
             name: String(d.name || ''),
@@ -1087,7 +1170,8 @@ class Esp32WifiService {
             apSsid: typeof d.apSsid === 'string' ? d.apSsid.trim() : undefined,
             uptimeSec: typeof d.uptimeSec === 'number' ? d.uptimeSec : undefined,
             lastSeenSec: Number(d.lastSeenSec ?? 0),
-            online: Boolean(d.online),
+            lastReceivedAt: isDevOnline ? fetchRxMs : (prevDev?.lastReceivedAt || 0),
+            online: isDevOnline,
             self: Boolean(d.self) || role === 3,
           };
         });
@@ -1541,6 +1625,7 @@ class Esp32WifiService {
                     : typeof n.known === 'boolean'
                     ? n.known
                     : isNodeKnown({ online: rawOnline, lastSeenSec, name: rawName });
+                  const prevNode = this.nodesList[idx];
                   this.nodesList[idx] = {
                     id,
                     name: rawName,
@@ -1552,6 +1637,7 @@ class Esp32WifiService {
                     boardOnline: isExplicitlyUnboundEmptyRemote ? false : Boolean(n.boardOnline),
                     bmsConnected: isExplicitlyUnboundEmptyRemote ? false : Boolean(n.bmsConnected),
                     lastSeenSec,
+                    lastReceivedAt: rawOnline ? this.lastNodesFetchMs : (prevNode?.lastReceivedAt || 0),
                     voltage: Number(n.voltage || 0),
                     current: Number(n.current || 0),
                     limitA: typeof n.limitA === 'number' ? Number(n.limitA) : undefined,

@@ -3,6 +3,8 @@ import {
   esp32WifiService,
   MeshNodeInfo,
   getNodeWebUrl,
+  getDeviceIpFreshness,
+  formatUpdatedAgoText,
   isAppOnLocalNetwork,
   getBatteryDisplayName,
   formatBatteryCountLabel,
@@ -545,12 +547,41 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   if (warnings.activeProtections.length > 0) {
     warningParts.push(`${t.warnings.protectionActive}: ${warnings.activeProtections.join(', ')}`);
   }
-  const selectedNodeWebUrl = getNodeWebUrl(
-    selectedNode?.ip || (selectedNode?.local || selectedNode?.id === 1 ? esp32WifiService.getHubWebIp() : '')
-  );
+  const ds = t.deviceStatus;
+  const selectedNodeIp =
+    selectedNode?.ip || (selectedNode?.local || selectedNode?.id === 1 ? esp32WifiService.getHubWebIp() : '');
+  const selectedNodeWebUrl = getNodeWebUrl(selectedNodeIp);
   const hubWebUrl = getNodeWebUrl(esp32WifiService.getHubWebIp());
   const isRemoteMqtt =
     (sourceKind === 'mqtt_online' || sourceKind === 'mqtt_offline') && !isAppOnLocalNetwork();
+  const hubDevice = esp32WifiService.devicesRegistry.list.find((d) => d.self || d.role === 3);
+  const hubFreshness = getDeviceIpFreshness({
+    online: isMqttControlMode
+      ? mqttCloudService.hubStatus === 'online'
+      : hubDevice
+      ? hubDevice.online
+      : sourceKind === 'wifi' || sourceKind === 'demo',
+    hasData: Boolean(hubDevice || sourceKind === 'wifi' || sourceKind === 'demo' || mqttCloudService.lastState),
+    lastReceivedAt: isMqttControlMode
+      ? mqttCloudService.lastReceivedAt
+      : hubDevice?.lastReceivedAt || (sourceKind === 'wifi' ? esp32WifiService.devicesRegistry.updatedAt : 0),
+    hubOnline: isMqttControlMode ? mqttCloudService.isHubOnline : undefined,
+    presence: isMqttControlMode ? mqttCloudService.hubStatus : undefined,
+    isMqttMode: isMqttControlMode,
+    isDemo: sourceKind === 'demo',
+  });
+  const selectedNodeFreshness = getDeviceIpFreshness({
+    online: selectedNode?.online,
+    hasData: Boolean(selectedNode?.known),
+    lastReceivedAt:
+      selectedNode && (selectedNode.local || selectedNode.id === 1) && isMqttControlMode
+        ? mqttCloudService.lastReceivedAt
+        : selectedNode?.lastReceivedAt,
+    hubOnline: isMqttControlMode ? hubFreshness.isOnline : undefined,
+    presence: isMqttControlMode ? mqttCloudService.hubStatus : undefined,
+    isMqttMode: isMqttControlMode,
+    isDemo: sourceKind === 'demo',
+  });
   const devicesTotal = esp32WifiService.devicesRegistry.total;
   const tempWarnThreshold = bleManager.thresholds?.tempHigh ?? 45;
 
@@ -674,7 +705,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {hubWebUrl && (
+          {hubWebUrl && hubFreshness.isOnline && (
             <a
               href={hubWebUrl}
               target="_blank"
@@ -1041,6 +1072,15 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 <div className="space-y-1.5">
                   {warnings.slotConflicts.map((sc, idx) => {
                     const nodeUrl = getNodeWebUrl(sc.ip);
+                    const scFreshness = getDeviceIpFreshness({
+                      online: hubFreshness.isOnline,
+                      hasData: true,
+                      lastReceivedAt: sc.lastReceivedAt ?? (hubFreshness.isOnline ? mqttCloudService.lastReceivedAt : 0),
+                      hubOnline: isMqttControlMode ? hubFreshness.isOnline : undefined,
+                      presence: isMqttControlMode ? mqttCloudService.hubStatus : undefined,
+                      isMqttMode: isMqttControlMode,
+                      isDemo: sourceKind === 'demo',
+                    });
                     const reasonLabel =
                       sc.reason === 1
                         ? (uk ? 'ID #1 зарезервовано хабом' : 'ID #1 reserved by Hub')
@@ -1062,7 +1102,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                           <span className="font-mono opacity-85">{sc.mac}</span>
                           <div className="text-[11px] opacity-85 mt-0.5">{reasonLabel}</div>
                         </div>
-                        {nodeUrl && !isRemoteMqtt && (
+                        {nodeUrl && !isRemoteMqtt && scFreshness.isOnline ? (
                           <a
                             href={nodeUrl}
                             target="_blank"
@@ -1072,7 +1112,14 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                             <ExternalLink className="w-3 h-3" aria-hidden="true" />
                             <span>{uk ? 'Відкрити вузол' : 'Open Node'}</span>
                           </a>
-                        )}
+                        ) : !scFreshness.isOnline ? (
+                          <span
+                            className="min-h-[28px] px-2 py-0.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            ⚫ {ds.offlineShort} · {formatLastSeen(scFreshness.ageSec, uk)}
+                          </span>
+                        ) : null}
                       </div>
                     );
                   })}
@@ -1385,29 +1432,60 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                   {selectedNode ? ` · ${getBatteryDisplayName(selectedNode.id, selectedNode.name, selectedNode.bmsName, uk)}` : ''})
                 </p>
               </div>
-              {selectedNodeWebUrl && (
-                <a
-                  href={selectedNodeWebUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={
-                    isRemoteMqtt
-                      ? uk
-                        ? 'Відкриття локальної адреси працює лише в тій самій Wi-Fi мережі'
-                        : 'Opening the local address works only on the same Wi-Fi network'
-                      : undefined
-                  }
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors hover:brightness-110 shrink-0"
-                  style={{
-                    backgroundColor: 'rgba(34, 211, 238, 0.10)',
-                    borderColor: 'rgba(34, 211, 238, 0.35)',
-                    color: 'var(--accent-cyan)',
-                  }}
-                >
-                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{selectedNode?.ip || esp32WifiService.getHubWebIp()}</span>
-                </a>
-              )}
+              {selectedNode &&
+                (selectedNodeFreshness.isOnline && selectedNodeWebUrl ? (
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <a
+                      href={selectedNodeWebUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={
+                        isRemoteMqtt
+                          ? uk
+                            ? 'Відкриття локальної адреси працює лише в тій самій Wi-Fi мережі'
+                            : 'Opening the local address works only on the same Wi-Fi network'
+                          : undefined
+                      }
+                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors hover:brightness-110 shrink-0"
+                      style={{
+                        backgroundColor: 'rgba(34, 211, 238, 0.10)',
+                        borderColor: 'rgba(34, 211, 238, 0.35)',
+                        color: 'var(--accent-cyan)',
+                      }}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {selectedNodeIp}{' '}
+                        <span className="opacity-80 font-normal" style={{ color: 'var(--text-muted)' }}>
+                          ({formatUpdatedAgoText(selectedNodeFreshness.ageSec, uk)})
+                        </span>
+                      </span>
+                    </a>
+                    {selectedNodeFreshness.isOutdated && (
+                      <span className="px-2 py-0.5 rounded-lg border border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                        ⚠️ {ds.outdatedAddress}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <span
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-semibold"
+                      style={{
+                        backgroundColor: 'var(--bg-card-alt)',
+                        borderColor: 'var(--border-card)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      ⚫ {ds.offlineShort} · {formatLastSeen(selectedNodeFreshness.ageSec, uk)}
+                    </span>
+                    {selectedNodeFreshness.isOutdated && (
+                      <span className="px-2 py-0.5 rounded-lg border border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                        ⚠️ {ds.outdatedAddress}
+                      </span>
+                    )}
+                  </div>
+                ))}
             </div>
 
             <div className="grid grid-cols-2 gap-3">

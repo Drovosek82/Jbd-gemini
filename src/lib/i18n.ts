@@ -444,6 +444,16 @@ export const translations = {
         mismatchTitle: 'Увага: розбіжність стану ключів',
         mismatchDetail: '{label}: інтерфейс показує «{ui}», а батарея повідомляє «{bms}».',
       },
+      deviceStatus: {
+        offline: 'Пристрій офлайн',
+        offlineShort: 'Офлайн',
+        outdatedAddress: 'Застаріла адреса',
+        notRespondingTitle: 'Пристрій не відповідає',
+        notRespondingDetail: 'Пристрій не відповідає. Можливо, він змінив IP-адресу або вимкнений.',
+        updated: 'оновлено',
+        updatedAgoTemplate: 'оновлено {time} тому',
+        justNow: 'щойно',
+      },
     },
 
     dashboardPage: {
@@ -1393,6 +1403,16 @@ export const translations = {
         offWord: 'OFF',
         mismatchTitle: 'Warning: switch state mismatch',
         mismatchDetail: '{label}: app shows "{ui}", while battery reports "{bms}".',
+      },
+      deviceStatus: {
+        offline: 'Device offline',
+        offlineShort: 'Offline',
+        outdatedAddress: 'Outdated address',
+        notRespondingTitle: 'Device is not responding',
+        notRespondingDetail: 'Device is not responding. It may have changed its IP address or be powered off.',
+        updated: 'updated',
+        updatedAgoTemplate: 'updated {time} ago',
+        justNow: 'just now',
       },
     },
 

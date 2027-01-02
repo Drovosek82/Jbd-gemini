@@ -17,12 +17,14 @@ import {
   esp32WifiService,
   formatLastSeen,
   formatShortMac,
+  formatUpdatedAgoText,
+  getDeviceIpFreshness,
   getNodeWebUrl,
   isAppOnLocalNetwork,
   NetworkDeviceInfo,
 } from '../lib/esp32WifiService';
 import { mqttCloudService } from '../lib/mqttCloudService';
-import { langManager } from '../lib/i18n';
+import { langManager, translations } from '../lib/i18n';
 import { themeManager } from '../lib/themeManager';
 
 interface DevicesPageProps {
@@ -59,6 +61,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
   }, []);
 
   const uk = langManager.lang === 'uk';
+  const ds = translations[langManager.lang].fleetHome.deviceStatus;
   const isWifi = esp32WifiService.isConnected() && !esp32WifiService.isDemoMode;
   const isMqtt = mqttCloudService.connectionState === 'connected' && !esp32WifiService.isDemoMode;
   const isMqttControlMode = isMqtt && !isWifi;
@@ -67,6 +70,24 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
   const selectedHubId = mqttCloudService.selectedHubId;
   const registry = esp32WifiService.devicesRegistry;
   const hubUrl = getNodeWebUrl(esp32WifiService.getHubWebIp());
+  const hubDevice = registry.list.find((d) => d.self || d.role === 3);
+  const hubOnlineFlag = isMqttControlMode
+    ? mqttCloudService.hubStatus === 'online'
+    : hubDevice
+    ? hubDevice.online
+    : isWifi;
+  const hubLastReceivedAt = isMqttControlMode
+    ? mqttCloudService.lastReceivedAt
+    : hubDevice?.lastReceivedAt || (isWifi ? registry.updatedAt : 0);
+  const hubFreshness = getDeviceIpFreshness({
+    online: hubOnlineFlag,
+    hasData: Boolean(hubDevice || isWifi || mqttCloudService.lastState),
+    lastReceivedAt: hubLastReceivedAt,
+    hubOnline: isMqttControlMode ? mqttCloudService.isHubOnline : undefined,
+    presence: isMqttControlMode ? mqttCloudService.hubStatus : undefined,
+    isMqttMode: isMqttControlMode,
+    isDemo: esp32WifiService.isDemoMode,
+  });
 
   useEffect(() => {
     setConfirmForgetMac(null);
@@ -94,14 +115,29 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
     return 2;
   };
 
-  const sortedDevices: NetworkDeviceInfo[] = [...registry.list].sort((a, b) => {
-    const aSelf = a.self || a.role === 3 ? 0 : 1;
-    const bSelf = b.self || b.role === 3 ? 0 : 1;
-    if (aSelf !== bSelf) return aSelf - bSelf;
-    if (a.online !== b.online) return a.online ? -1 : 1;
-    if (a.role !== b.role) return b.role - a.role;
-    return a.name.localeCompare(b.name);
+  const computedDevices = registry.list.map((dev) => {
+    const isHubRole = Boolean(dev.self || dev.role === 3);
+    const freshness = getDeviceIpFreshness({
+      online: isHubRole && isMqttControlMode ? mqttCloudService.hubStatus === 'online' : dev.online,
+      hasData: true,
+      lastReceivedAt: isHubRole && isMqttControlMode ? mqttCloudService.lastReceivedAt : dev.lastReceivedAt,
+      hubOnline: isMqttControlMode ? hubFreshness.isOnline : undefined,
+      presence: isMqttControlMode ? mqttCloudService.hubStatus : undefined,
+      isMqttMode: isMqttControlMode,
+      isDemo: esp32WifiService.isDemoMode,
+    });
+    return { dev, freshness };
   });
+
+  const sortedDevices = [...computedDevices].sort((a, b) => {
+    const aSelf = a.dev.self || a.dev.role === 3 ? 0 : 1;
+    const bSelf = b.dev.self || b.dev.role === 3 ? 0 : 1;
+    if (aSelf !== bSelf) return aSelf - bSelf;
+    if (a.freshness.isOnline !== b.freshness.isOnline) return a.freshness.isOnline ? -1 : 1;
+    if (a.dev.role !== b.dev.role) return b.dev.role - a.dev.role;
+    return a.dev.name.localeCompare(b.dev.name);
+  });
+  const liveOnlineCount = computedDevices.filter((x) => x.freshness.isOnline).length;
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -259,8 +295,8 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
                 {uk
-                  ? `ESP32 у мережі: ${registry.total} · онлайн ${registry.online}`
-                  : `ESP32 on network: ${registry.total} · ${registry.online} online`}
+                  ? `ESP32 у мережі: ${registry.total} · онлайн ${liveOnlineCount}`
+                  : `ESP32 on network: ${registry.total} · ${liveOnlineCount} online`}
               </h2>
               <p className="text-xs mt-0.5 tabular-nums" style={{ color: 'var(--text-muted)' }}>
                 {uk
@@ -271,7 +307,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {hubUrl && (
+            {hubUrl && hubFreshness.isOnline && (
               <a
                 href={hubUrl}
                 target="_blank"
@@ -371,11 +407,11 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3">
-          {sortedDevices.map((dev) => {
+          {sortedDevices.map(({ dev, freshness: devFreshness }) => {
             const meta = roleMeta(dev.role);
             const RoleIcon = meta.Icon;
             const webUrl = getNodeWebUrl(dev.ip);
-            const canForget = isWifi && !dev.online && !dev.self && Boolean(dev.mac);
+            const canForget = isWifi && !devFreshness.isOnline && !dev.self && Boolean(dev.mac);
             const devMacNorm = (dev.mac || '').trim().toUpperCase();
             const shortMac = formatShortMac(devMacNorm);
             const isRemoteNodeDev = dev.role === 1 && !dev.self && Boolean(devMacNorm);
@@ -430,19 +466,17 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
                       </span>
                       <span
                         className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold ${
-                          dev.online
+                          devFreshness.isOnline
                             ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/35'
                             : 'bg-slate-500/10 border-slate-500/30'
                         }`}
-                        style={!dev.online ? { color: 'var(--text-muted)' } : undefined}
+                        style={!devFreshness.isOnline ? { color: 'var(--text-muted)' } : undefined}
                       >
-                        {dev.online
+                        {devFreshness.isOnline
                           ? uk
                             ? 'Онлайн'
                             : 'Online'
-                          : uk
-                          ? `Офлайн · ${formatLastSeen(dev.lastSeenSec, true)}`
-                          : `Offline · ${formatLastSeen(dev.lastSeenSec, false)}`}
+                          : `⚫ ${ds.offlineShort} · ${formatLastSeen(devFreshness.ageSec, uk)}`}
                       </span>
                       {isRemoteNodeDev && (
                         <span
@@ -467,17 +501,37 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
                       <span className="font-mono text-[11px]" title={devMacNorm || undefined}>
                         {shortMac || '—'}
                       </span>
-                      {webUrl && (
+                      {devFreshness.isOnline && webUrl ? (
                         <>
                           <span>·</span>
                           <span className="font-mono text-[11px]" style={{ color: 'var(--accent-cyan)' }}>
-                            {dev.ip}
+                            {dev.ip}{' '}
+                            <span className="font-sans opacity-80" style={{ color: 'var(--text-muted)' }}>
+                              ({formatUpdatedAgoText(devFreshness.ageSec, uk)})
+                            </span>
                           </span>
+                          {devFreshness.isOutdated && (
+                            <span className="px-1.5 py-0.5 rounded border border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-sans text-[10px] font-bold">
+                              ⚠️ {ds.outdatedAddress}
+                            </span>
+                          )}
                         </>
-                      )}
+                      ) : !devFreshness.isOnline ? (
+                        <>
+                          <span>·</span>
+                          <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                            —
+                          </span>
+                          {devFreshness.isOutdated && (
+                            <span className="px-1.5 py-0.5 rounded border border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-sans text-[10px] font-bold">
+                              ⚠️ {ds.outdatedAddress}
+                            </span>
+                          )}
+                        </>
+                      ) : null}
                     </div>
 
-                    {!webUrl && !isRemoteMqtt && dev.apSsid && (
+                    {(!webUrl || !devFreshness.isOnline) && !isRemoteMqtt && dev.apSsid && (
                       <div className="text-[11px] pt-0.5 leading-snug" style={{ color: 'var(--text-muted)' }}>
                         {uk
                           ? `Підключіться до його Wi-Fi ${dev.apSsid} (пароль 12345678) і відкрийте 192.168.4.1`
@@ -488,7 +542,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0 sm:justify-end">
-                  {webUrl && (
+                  {webUrl && devFreshness.isOnline && (
                     <a
                       href={webUrl}
                       target="_blank"

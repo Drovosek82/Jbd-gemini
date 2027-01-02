@@ -74,7 +74,9 @@ export interface MqttNodeOtaStatus {
 export interface HubEntry {
   hubId: string;
   lastSeenMs: number;
+  lastReceivedAt: number;
   online: boolean;
+  presence?: 'online' | 'offline' | 'unknown';
   fw?: string;
   ip?: string;
   ch?: number;
@@ -86,6 +88,7 @@ interface HubCachedData {
   hubStatus: 'online' | 'offline' | 'unknown';
   lastStatusRaw: string;
   lastUpdateMs: number;
+  lastReceivedAt: number;
   lastState: any;
   lastStateUptimeSec: number | null;
   lastStateRaw: string;
@@ -327,6 +330,7 @@ class MqttCloudService {
   public hubStatus: 'online' | 'offline' | 'unknown' = 'unknown';
   public lastError: string | null = null;
   public lastUpdateMs: number = 0;
+  public lastReceivedAt: number = 0;
   public fwVersion: string = '';
   public hubImageKey: string = '';
   public otaState: string = 'idle';
@@ -1035,12 +1039,17 @@ class MqttCloudService {
   }
 
   public get isStale(): boolean {
-    if (this.lastUpdateMs === 0) return true;
-    return Date.now() - this.lastUpdateMs > 30000;
+    if (this.lastReceivedAt === 0) return true;
+    return Date.now() - this.lastReceivedAt >= 60000;
   }
 
   public get isHubOnline(): boolean {
-    return this.connectionState === 'connected' && this.hubStatus === 'online' && !this.isStale;
+    return (
+      this.connectionState === 'connected' &&
+      this.hubStatus === 'online' &&
+      this.lastReceivedAt > 0 &&
+      Date.now() - this.lastReceivedAt < 60000
+    );
   }
 
   private buildUrl(cfg: MqttCloudConfig): string {
@@ -1392,8 +1401,14 @@ class MqttCloudService {
             ? `Не вдалося підключитися до ${url} (з'єднання закрито брокером або заблоковано мережею)`
             : `Could not connect to ${url} (closed by broker or blocked by network)`;
       }
-      if (this.hubStatus === 'online') {
+      const isStaleOnClose =
+        this.lastReceivedAt === 0 || Date.now() - this.lastReceivedAt >= 60000;
+      if (isStaleOnClose) {
+        this.hubStatus = 'offline';
+        this.markAllNodesOffline();
+      } else if (this.hubStatus === 'online') {
         this.hubStatus = 'unknown';
+        this.markAllNodesOffline();
       }
       if (this.autoConnectEnabled && !this.manuallyDisconnected && !this.authFailed && this.isConfigComplete()) {
         this.scheduleReconnect();
@@ -1420,6 +1435,7 @@ class MqttCloudService {
     this.connectionState = 'disconnected';
     this.hubStatus = 'unknown';
     this.lastUpdateMs = 0;
+    this.lastReceivedAt = 0;
     this.lastState = null;
     this.lastStateUptimeSec = null;
     this.lastStateRaw = '';
@@ -1693,6 +1709,7 @@ class MqttCloudService {
         hubStatus: 'unknown',
         lastStatusRaw: '',
         lastUpdateMs: 0,
+        lastReceivedAt: 0,
         lastState: null,
         lastStateUptimeSec: null,
         lastStateRaw: '',
@@ -1724,6 +1741,7 @@ class MqttCloudService {
     c.hubStatus = this.hubStatus;
     c.lastStatusRaw = this.lastStatusRaw;
     c.lastUpdateMs = this.lastUpdateMs;
+    c.lastReceivedAt = this.lastReceivedAt;
     c.lastState = this.lastState;
     c.lastStateUptimeSec = this.lastStateUptimeSec;
     c.lastStateRaw = this.lastStateRaw;
@@ -1746,17 +1764,28 @@ class MqttCloudService {
     c.otaTrace = this.otaTrace;
   }
 
-  private applyDevicesRegistryFromState(d: any, hubIsOnline: boolean) {
+  private applyDevicesRegistryFromState(d: any, hubIsOnline: boolean, rxMs: number = 0) {
     if (d.devices && typeof d.devices === 'object' && Array.isArray(d.devices.list)) {
       const parseRole = (r: any): number => {
         if (r === 'hub' || Number(r) === 3) return 3;
         if (r === 'repeater' || Number(r) === 2) return 2;
         return 1;
       };
+      const prevList = esp32WifiService.devicesRegistry.list;
       const list: NetworkDeviceInfo[] = d.devices.list.map((dev: any) => {
         const role = parseRole(dev.role);
+        const mac = String(dev.mac || '');
+        const prevDev = prevList.find((x) => x.mac === mac && x.role === role);
+        const devOnlineFlag = Boolean(dev.online);
+        const effectiveOnline = hubIsOnline && devOnlineFlag && rxMs > 0;
+        const lastReceivedAt =
+          role === 3
+            ? this.lastReceivedAt
+            : effectiveOnline
+            ? rxMs
+            : (prevDev?.lastReceivedAt || 0);
         return {
-          mac: String(dev.mac || ''),
+          mac,
           role,
           name: String(dev.name || ''),
           version: String(dev.ver || dev.fwVersion || dev.version || ''),
@@ -1765,7 +1794,8 @@ class MqttCloudService {
           ip: typeof dev.ip === 'string' ? dev.ip.trim() : '',
           apSsid: typeof dev.apSsid === 'string' ? dev.apSsid.trim() : undefined,
           lastSeenSec: typeof dev.lastSeenSec === 'number' ? dev.lastSeenSec : (dev.online ? 0 : 999999),
-          online: hubIsOnline ? Boolean(dev.online) : false,
+          lastReceivedAt,
+          online: effectiveOnline,
           self: role === 3,
         };
       });
@@ -1774,9 +1804,7 @@ class MqttCloudService {
       esp32WifiService.devicesRegistry = {
         total: typeof d.devices.total === 'number' ? Number(d.devices.total) : list.length,
         online: hubIsOnline
-          ? (typeof d.devices.online === 'number'
-              ? Number(d.devices.online)
-              : list.filter((x) => x.online).length)
+          ? list.filter((x) => x.online).length
           : 0,
         counts: {
           hub: list.filter((x) => x.role === 3).length,
@@ -1787,7 +1815,7 @@ class MqttCloudService {
         hubIp: hubEntry?.ip || fallbackHubIp,
         fallback: false,
         source: 'mqtt',
-        updatedAt: Date.now(),
+        updatedAt: rxMs > 0 ? rxMs : esp32WifiService.devicesRegistry.updatedAt,
       };
     } else {
       esp32WifiService.devicesRegistry = esp32WifiService.buildFallbackDevicesRegistry('mqtt', hubIsOnline);
@@ -1797,9 +1825,10 @@ class MqttCloudService {
   private applySelectedFromCache(hubId: string) {
     const c = this.getOrCreateHubCache(hubId);
     const entry = this.hubs.get(hubId);
-    this.hubStatus = c.hubStatus !== 'unknown' ? c.hubStatus : (entry ? (entry.online ? 'online' : 'offline') : 'unknown');
+    this.hubStatus = c.hubStatus !== 'unknown' ? c.hubStatus : (entry?.presence || 'unknown');
     this.lastStatusRaw = c.lastStatusRaw;
     this.lastUpdateMs = c.lastUpdateMs;
+    this.lastReceivedAt = c.lastReceivedAt || 0;
     this.lastState = c.lastState;
     this.lastStateUptimeSec = c.lastStateUptimeSec;
     this.lastStateRaw = c.lastStateRaw;
@@ -1823,7 +1852,11 @@ class MqttCloudService {
 
     if (c.lastState) {
       const d = c.lastState;
-      const hubIsOnline = this.hubStatus === 'online';
+      const hubIsOnline =
+        this.connectionState === 'connected' &&
+        this.hubStatus === 'online' &&
+        this.lastReceivedAt > 0 &&
+        Date.now() - this.lastReceivedAt < 60000;
       esp32WifiService.isDemoMode = false;
       esp32WifiService.hubRole = Number(d.role || 3);
       esp32WifiService.hubChannel = Number(d.channel || 6);
@@ -1853,6 +1886,7 @@ class MqttCloudService {
             name: typeof x.name === 'string' ? x.name.trim() : undefined,
             reason: typeof x.reason === 'number' ? x.reason : undefined,
             lastSeenSec: typeof x.lastSeenSec === 'number' ? x.lastSeenSec : undefined,
+            lastReceivedAt: hubIsOnline ? this.lastReceivedAt : 0,
             count: typeof x.count === 'number' ? x.count : undefined,
             message: typeof x.message === 'string' ? x.message : undefined,
           }));
@@ -1862,8 +1896,8 @@ class MqttCloudService {
       if (typeof d.reservedMask === 'number') {
         esp32WifiService.reservedMask = Number(d.reservedMask) || 0;
       }
-      this.applyNodesFromState(d, hubIsOnline);
-      this.applyDevicesRegistryFromState(d, hubIsOnline);
+      this.applyNodesFromState(d, hubIsOnline, hubIsOnline ? this.lastReceivedAt : 0);
+      this.applyDevicesRegistryFromState(d, hubIsOnline, hubIsOnline ? this.lastReceivedAt : 0);
       esp32WifiService.notifyExternal();
     } else {
       this.resetHubTelemetryTargets(entry?.ip || '');
@@ -1875,8 +1909,10 @@ class MqttCloudService {
     const prev = this.hubs.get(hubId);
     const next: HubEntry = {
       hubId,
-      lastSeenMs: patch.lastSeenMs ?? Date.now(),
+      lastSeenMs: patch.lastSeenMs ?? prev?.lastSeenMs ?? 0,
+      lastReceivedAt: patch.lastReceivedAt ?? prev?.lastReceivedAt ?? 0,
       online: patch.online ?? prev?.online ?? false,
+      presence: patch.presence ?? prev?.presence ?? 'unknown',
       fw: patch.fw ?? prev?.fw,
       ip: patch.ip ?? prev?.ip,
       ch: patch.ch ?? prev?.ch,
@@ -1951,7 +1987,7 @@ class MqttCloudService {
     esp32WifiService.notifyExternal();
   }
 
-  private applyNodesFromState(d: any, hubIsOnline: boolean) {
+  private applyNodesFromState(d: any, hubIsOnline: boolean, rxMs: number = 0) {
     if (!Array.isArray(d.nodes)) {
       esp32WifiService.nodesList = [];
       esp32WifiService.knownCount = 0;
@@ -1965,8 +2001,10 @@ class MqttCloudService {
       return;
     }
     esp32WifiService.hasHubSnapshot = true;
+    const prevNodes = esp32WifiService.nodesList;
     const mapped: MeshNodeInfo[] = d.nodes.slice(0, 10).map((n: any, idx: number) => {
       const id = Number(n.id || idx + 1);
+      const prevNode = prevNodes.find((x) => x.id === id);
       const isLocal = Boolean(n.local) || id === 1;
       const isReserved = isLocal || Boolean(n.reserved);
       const reserveReason = typeof n.reserveReason === 'string' ? n.reserveReason : undefined;
@@ -1981,6 +2019,8 @@ class MqttCloudService {
         : typeof n.known === 'boolean'
         ? n.known
         : isNodeKnown({ online: rawOnline, lastSeenSec, name: rawName });
+      const nodeOnline = hubIsOnline && rawOnline && rxMs > 0;
+      const nodeLastReceivedAt = nodeOnline ? rxMs : (prevNode?.lastReceivedAt || 0);
       return {
         id,
         name: rawName,
@@ -1988,10 +2028,11 @@ class MqttCloudService {
         known,
         reserved: isReserved,
         reserveReason,
-        online: hubIsOnline ? rawOnline : false,
-        boardOnline: hubIsOnline && !isExplicitlyUnboundEmptyRemote ? Boolean(n.boardOnline) : false,
+        online: nodeOnline,
+        boardOnline: hubIsOnline && rxMs > 0 && !isExplicitlyUnboundEmptyRemote ? Boolean(n.boardOnline) : false,
         bmsConnected: isExplicitlyUnboundEmptyRemote ? false : Boolean(n.bmsConnected),
         lastSeenSec,
+        lastReceivedAt: nodeLastReceivedAt,
         voltage: Number(n.voltage || 0),
         current: Number(n.current || 0),
         limitA: typeof n.limitA === 'number' ? Number(n.limitA) : undefined,
@@ -2175,7 +2216,7 @@ class MqttCloudService {
     }
 
     const nowMs = Date.now();
-    this.upsertHub(hubId, { lastSeenMs: nowMs });
+    this.upsertHub(hubId, {});
     if (!this.selectedHubId) {
       this.selectedHubId = hubId;
       safeSetItem(LS_SELECTED_HUB, hubId);
@@ -2185,7 +2226,7 @@ class MqttCloudService {
 
     if (subTopic === 'presence') {
       const trimmed = text.trim();
-      let isOnline = false;
+      let isPresenceOnline = false;
       let statusRaw = trimmed.toLowerCase();
       let parsed: any = null;
       if (trimmed.startsWith('{')) {
@@ -2198,49 +2239,59 @@ class MqttCloudService {
       }
       if (parsed && typeof parsed === 'object') {
         if (typeof parsed.online === 'boolean') {
-          isOnline = parsed.online;
-          if (!statusRaw) statusRaw = isOnline ? 'online' : 'offline';
+          isPresenceOnline = parsed.online;
+          if (!statusRaw) statusRaw = isPresenceOnline ? 'online' : 'offline';
         } else if (typeof parsed.status === 'string' && parsed.status.trim()) {
-          isOnline = statusRaw !== 'offline' && statusRaw !== 'false';
+          isPresenceOnline = statusRaw !== 'offline' && statusRaw !== 'false';
         } else {
-          isOnline = true;
+          isPresenceOnline = true;
           statusRaw = 'online';
         }
       } else {
-        isOnline = statusRaw === 'online';
+        isPresenceOnline = statusRaw === 'online';
       }
+      // Stamp lastReceivedAt ONLY when presence is live (non-retained).
+      // Retained presence='online' does NOT prove the hub sent a fresh state in the last 60s.
+      const nextLastRx = isPresenceOnline && !isRetained ? nowMs : cache.lastReceivedAt;
+      const hubIsReallyOnline =
+        isPresenceOnline && nextLastRx > 0 && nowMs - nextLastRx < 60000;
       this.upsertHub(hubId, {
-        online: isOnline,
-        lastSeenMs: nowMs,
+        presence: isPresenceOnline ? 'online' : 'offline',
+        online: hubIsReallyOnline,
+        lastSeenMs: !isRetained ? nowMs : undefined,
+        lastReceivedAt: nextLastRx,
         fw: typeof parsed?.fw === 'string' && parsed.fw ? parsed.fw : undefined,
         ip: typeof parsed?.ip === 'string' ? parsed.ip : undefined,
         ch: typeof parsed?.ch === 'number' ? parsed.ch : undefined,
         uptimeSec: typeof parsed?.uptimeSec === 'number' ? parsed.uptimeSec : undefined,
         onlineCount: typeof parsed?.onlineCount === 'number' ? parsed.onlineCount : undefined,
       });
-      cache.hubStatus = isOnline ? 'online' : 'offline';
+      cache.hubStatus = isPresenceOnline ? 'online' : 'offline';
       cache.lastStatusRaw = statusRaw || trimmed;
-      if (isOnline) {
-        cache.lastUpdateMs = nowMs;
+      cache.lastReceivedAt = nextLastRx;
+      if (hubIsReallyOnline) {
+        cache.lastUpdateMs = nextLastRx;
       }
       if (typeof parsed?.fw === 'string' && parsed.fw) {
         cache.fwVersion = parsed.fw;
       }
-      if (!isSelected && this.maybeAutoSwitchToOnlineHub(hubId, isOnline)) {
+      if (!isSelected && this.maybeAutoSwitchToOnlineHub(hubId, hubIsReallyOnline)) {
         isSelected = true;
       }
       if (isSelected) {
         this.lastStatusRaw = cache.lastStatusRaw;
-        if (isOnline) {
+        if (isPresenceOnline) {
           this.hubStatus = 'online';
-          this.lastUpdateMs = nowMs;
+          this.lastReceivedAt = nextLastRx;
+          if (hubIsReallyOnline) this.lastUpdateMs = nextLastRx;
           if (typeof parsed?.fw === 'string' && parsed.fw) this.fwVersion = parsed.fw;
-          // If a retained state arrived just before presence='online', apply node online flags now
           if (this.lastState) {
-            this.applyNodesFromState(this.lastState, true);
+            this.applyNodesFromState(this.lastState, hubIsReallyOnline, hubIsReallyOnline ? this.lastReceivedAt : 0);
+            this.applyDevicesRegistryFromState(this.lastState, hubIsReallyOnline, hubIsReallyOnline ? this.lastReceivedAt : 0);
             esp32WifiService.notifyExternal();
           }
         } else {
+          // Last Will / explicit offline: immediately mark hub & ALL nodes offline (do NOT wait 60s)
           this.hubStatus = 'offline';
           if (!this.trySwitchFromOfflineSelected()) {
             this.markAllNodesOffline();
@@ -2709,22 +2760,26 @@ class MqttCloudService {
           pktUptime !== cache.lastStateUptimeSec;
         const isPayloadChangedCache =
           cache.lastStateRaw !== '' && text !== cache.lastStateRaw;
-        const isTsFreshCache = pktTs !== null && Math.abs(nowSec - pktTs) <= 120;
+        const isTsFreshCache = pktTs !== null && Math.abs(nowSec - pktTs) <= 60;
+        // Strict freshness: do NOT treat an initial retained packet (without fresh ts or advancing uptime) as live!
         const isFreshCache =
           !isRetained ||
           isUptimeAdvancingCache ||
           isPayloadChangedCache ||
-          isTsFreshCache ||
-          cache.hubStatus !== 'offline';
+          isTsFreshCache;
 
         const hubIpFromList =
           d.devices && Array.isArray(d.devices.list)
             ? d.devices.list.find((dev: any) => (dev.role === 'hub' || Number(dev.role) === 3) && typeof dev.ip === 'string' && dev.ip.trim())?.ip?.trim()
             : undefined;
         const stateIp = hubIpFromList || (typeof d.wifiInfo === 'string' && d.wifiInfo.trim() ? d.wifiInfo.trim() : undefined);
+        const cacheLastRx = isFreshCache ? nowMs : cache.lastReceivedAt;
+        const cacheHubOnline =
+          cache.hubStatus === 'online' && cacheLastRx > 0 && nowMs - cacheLastRx < 60000;
         this.upsertHub(hubId, {
-          lastSeenMs: nowMs,
-          online: isFreshCache ? true : undefined,
+          lastSeenMs: isFreshCache ? nowMs : undefined,
+          lastReceivedAt: cacheLastRx,
+          online: cacheHubOnline,
           fw: typeof d.fwVersion === 'string' && d.fwVersion ? d.fwVersion : undefined,
           ip: stateIp,
           ch: typeof d.channel === 'number' ? d.channel : undefined,
@@ -2735,10 +2790,10 @@ class MqttCloudService {
         cache.lastState = d;
         cache.lastStateUptimeSec = pktUptime;
         cache.lastStateRaw = text;
-        cache.lastStateRxMs = nowMs;
+        cache.lastStateRxMs = isFreshCache ? nowMs : cache.lastStateRxMs;
         if (isFreshCache) {
+          cache.lastReceivedAt = nowMs;
           cache.lastUpdateMs = nowMs;
-          cache.hubStatus = 'online';
         }
         if (typeof d.fwVersion === 'string') cache.fwVersion = d.fwVersion;
         if (typeof d.imageKey === 'string') cache.hubImageKey = d.imageKey;
@@ -2748,7 +2803,7 @@ class MqttCloudService {
         if (typeof d.allowNodeDirectOta === 'boolean') cache.allowNodeDirectOta = d.allowNodeDirectOta;
         if (typeof d.cmdSubscribed === 'boolean') cache.cmdSubscribed = d.cmdSubscribed;
 
-        if (!isSelected && this.maybeAutoSwitchToOnlineHub(hubId, isFreshCache)) {
+        if (!isSelected && this.maybeAutoSwitchToOnlineHub(hubId, cacheHubOnline)) {
           isSelected = true;
         }
         if (!isSelected) {
@@ -2757,7 +2812,6 @@ class MqttCloudService {
         }
 
         this.lastParseError = '';
-        this.lastStateRxMs = nowMs;
 
         const isUptimeAdvancing =
           pktUptime !== null &&
@@ -2765,26 +2819,32 @@ class MqttCloudService {
           pktUptime !== this.lastStateUptimeSec;
         const isPayloadChanged =
           this.lastStateRaw !== '' && text !== this.lastStateRaw;
-        const isTsFresh = pktTs !== null && Math.abs(nowSec - pktTs) <= 120;
+        const isTsFresh = pktTs !== null && Math.abs(nowSec - pktTs) <= 60;
 
         this.lastState = d;
         this.lastStateUptimeSec = pktUptime;
         this.lastStateRaw = text;
 
-        // Non-retained packets are always live; retained live updates (retain-as-published)
-        // are also treated as online when uptime/payload changes or ts is fresh.
+        // Non-retained packets are live; retained packets are only treated as live
+        // when uptime advances, payload changes, or wall-clock ts is within 60s.
         const isFreshLiveState =
           !isRetained ||
           isUptimeAdvancing ||
           isPayloadChanged ||
-          isTsFresh ||
-          this.hubStatus !== 'offline';
+          isTsFresh;
 
         if (isFreshLiveState) {
+          this.lastStateRxMs = nowMs;
+          this.lastReceivedAt = nowMs;
           this.lastUpdateMs = nowMs;
-          this.hubStatus = 'online';
         }
-        const hubIsOnline = isFreshLiveState || this.hubStatus === 'online';
+        // Hub online strictly requires: presence === 'online' AND Date.now() - lastReceivedAt < 60000
+        const hubIsOnline =
+          this.connectionState === 'connected' &&
+          this.hubStatus === 'online' &&
+          this.lastReceivedAt > 0 &&
+          nowMs - this.lastReceivedAt < 60000;
+        const effectiveRxMs = hubIsOnline && isFreshLiveState ? nowMs : 0;
         if (typeof d.fwVersion === 'string') this.fwVersion = d.fwVersion;
         if (typeof d.imageKey === 'string') this.hubImageKey = d.imageKey;
         if (typeof d.allowMosfet === 'boolean') this.allowMosfet = d.allowMosfet;
@@ -2868,6 +2928,7 @@ class MqttCloudService {
               name: typeof c.name === 'string' ? c.name.trim() : undefined,
               reason: typeof c.reason === 'number' ? c.reason : undefined,
               lastSeenSec: typeof c.lastSeenSec === 'number' ? c.lastSeenSec : undefined,
+              lastReceivedAt: effectiveRxMs,
               count: typeof c.count === 'number' ? c.count : undefined,
               message: typeof c.message === 'string' ? c.message : undefined,
             }));
@@ -2878,12 +2939,12 @@ class MqttCloudService {
           esp32WifiService.reservedMask = Number(d.reservedMask) || 0;
         }
 
-        this.applyNodesFromState(d, hubIsOnline);
-        if (isFreshLiveState) {
+        this.applyNodesFromState(d, hubIsOnline, effectiveRxMs);
+        if (isFreshLiveState && hubIsOnline) {
           this.checkRebootCompletionFromLiveState();
         }
 
-        this.applyDevicesRegistryFromState(d, hubIsOnline);
+        this.applyDevicesRegistryFromState(d, hubIsOnline, effectiveRxMs);
 
         esp32WifiService.notifyExternal();
         this.syncSelectedToCache(hubId);

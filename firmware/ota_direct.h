@@ -107,7 +107,7 @@ static const unsigned long OTA_DIRECT_INITIAL_DELAY_MS  = 60UL * 1000UL;        
 // 0 = auto (Wi-Fi direct when available, else ESP-NOW mesh fallback)
 // 1 = direct-only (Wi-Fi direct only, never mesh)
 // 2 = mesh-only (Hub ESP-NOW mesh only, legacy behavior)
-inline uint8_t otaMode = OTA_MODE_AUTO;
+// (otaMode is declared inline in GLOBAL_STATE.h so espnow_mesh.h can read it)
 inline bool otaDirectNtpStarted = false;
 inline unsigned long otaDirectLastCheckMs = 0;
 inline unsigned long otaDirectLastFailMs = 0;
@@ -597,7 +597,6 @@ inline void handleOtaDirect() {
 
 #else
 // Non-Node builds (Hub / Repeater)
-inline uint8_t otaMode = OTA_MODE_AUTO;
 inline void loadOtaDirectConfig() {}
 inline bool saveOtaDirectConfig(uint8_t mode) { (void)mode; return false; }
 inline bool otaDirectFailedRecently() { return false; }
