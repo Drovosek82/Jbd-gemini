@@ -1317,6 +1317,7 @@ class MqttCloudService {
       const filters = [
         `${prefix}/hubs/+/presence`,
         `${prefix}/hubs/+/state`,
+        `${prefix}/hubs/+/nodes`,
         `${prefix}/hubs/+/ota/status`,
         `${prefix}/hubs/+/ota/node`,
         `${prefix}/hubs/+/ota/available`,
@@ -1330,7 +1331,7 @@ class MqttCloudService {
       if (this.selectedHubId) {
         filters.push(`${prefix}/hubs/${this.selectedHubId}/ota/status`);
       }
-      this.subscribedFilter = `${prefix}/hubs/+/{presence,state,ota/status,ota/node,ota/available,ota,audit,result} + ${prefix}/nodes/+/ota/status + ${prefix}/{status,state}`;
+      this.subscribedFilter = `${prefix}/hubs/+/{presence,state,nodes,ota/status,ota/node,ota/available,ota,audit,result} + ${prefix}/nodes/+/ota/status + ${prefix}/{status,state}`;
       this.warnedDropTopics.clear();
       this.warnedDeletedHubs.clear();
       this.clearLegacyDetectTimer();
@@ -1529,6 +1530,7 @@ class MqttCloudService {
     const filters = [
       `${prefix}/hubs/+/presence`,
       `${prefix}/hubs/+/state`,
+      `${prefix}/hubs/+/nodes`,
       `${prefix}/hubs/+/ota/status`,
       `${prefix}/hubs/+/ota/node`,
       `${prefix}/hubs/+/ota/available`,
@@ -1856,16 +1858,16 @@ class MqttCloudService {
           lastReceivedAt,
           online: effectiveOnline,
           self: role === 3,
-          bound: typeof dev.bound === 'boolean' ? dev.bound : undefined,
-          hasHubBoundInfo: typeof dev.hasHubBoundInfo === 'boolean' ? dev.hasHubBoundInfo : undefined,
-          nodeHubBound: typeof dev.nodeHubBound === 'boolean' ? dev.nodeHubBound : undefined,
-          legacyAirBindUnsupported: typeof dev.legacyAirBindUnsupported === 'boolean' ? dev.legacyAirBindUnsupported : undefined,
+          bound: typeof dev.bound === 'boolean' ? dev.bound : prevDev?.bound,
+          hasHubBoundInfo: typeof dev.hasHubBoundInfo === 'boolean' ? dev.hasHubBoundInfo : prevDev?.hasHubBoundInfo,
+          nodeHubBound: typeof dev.nodeHubBound === 'boolean' ? dev.nodeHubBound : prevDev?.nodeHubBound,
+          legacyAirBindUnsupported: typeof dev.legacyAirBindUnsupported === 'boolean' ? dev.legacyAirBindUnsupported : prevDev?.legacyAirBindUnsupported,
           otaPaths:
             dev.otaPaths && typeof dev.otaPaths === 'object'
               ? { direct: Boolean(dev.otaPaths.direct), mesh: Boolean(dev.otaPaths.mesh) }
-              : undefined,
-          otaDirectReason: typeof dev.otaDirectReason === 'string' ? dev.otaDirectReason : undefined,
-          otaMeshReason: typeof dev.otaMeshReason === 'string' ? dev.otaMeshReason : undefined,
+              : prevDev?.otaPaths,
+          otaDirectReason: typeof dev.otaDirectReason === 'string' ? dev.otaDirectReason : prevDev?.otaDirectReason,
+          otaMeshReason: typeof dev.otaMeshReason === 'string' ? dev.otaMeshReason : prevDev?.otaMeshReason,
         };
       });
       const hubEntry = list.find((x) => x.role === 3 && x.ip);
@@ -2130,15 +2132,15 @@ class MqttCloudService {
           : (typeof n.mac === 'string' ? n.mac.trim().toUpperCase() : ''),
         bound: Boolean(n.bound),
         boundMac: typeof n.boundMac === 'string' ? n.boundMac.trim().toUpperCase() : '',
-        hasHubBoundInfo: typeof n.hasHubBoundInfo === 'boolean' ? n.hasHubBoundInfo : undefined,
-        nodeHubBound: typeof n.nodeHubBound === 'boolean' ? n.nodeHubBound : undefined,
-        legacyAirBindUnsupported: typeof n.legacyAirBindUnsupported === 'boolean' ? n.legacyAirBindUnsupported : undefined,
+        hasHubBoundInfo: typeof n.hasHubBoundInfo === 'boolean' ? n.hasHubBoundInfo : prevNode?.hasHubBoundInfo,
+        nodeHubBound: typeof n.nodeHubBound === 'boolean' ? n.nodeHubBound : prevNode?.nodeHubBound,
+        legacyAirBindUnsupported: typeof n.legacyAirBindUnsupported === 'boolean' ? n.legacyAirBindUnsupported : prevNode?.legacyAirBindUnsupported,
         otaPaths:
           n.otaPaths && typeof n.otaPaths === 'object'
             ? { direct: Boolean(n.otaPaths.direct), mesh: Boolean(n.otaPaths.mesh) }
-            : undefined,
-        otaDirectReason: typeof n.otaDirectReason === 'string' ? n.otaDirectReason : undefined,
-        otaMeshReason: typeof n.otaMeshReason === 'string' ? n.otaMeshReason : undefined,
+            : prevNode?.otaPaths,
+        otaDirectReason: typeof n.otaDirectReason === 'string' ? n.otaDirectReason : prevNode?.otaDirectReason,
+        otaMeshReason: typeof n.otaMeshReason === 'string' ? n.otaMeshReason : prevNode?.otaMeshReason,
         local: isLocal,
       };
     });
@@ -2873,6 +2875,71 @@ class MqttCloudService {
         // ignore malformed json
       }
       this.notify();
+      return;
+    }
+
+    if (subTopic === 'nodes') {
+      try {
+        const d = JSON.parse(text);
+        if (!isSelected) return;
+        let changed = false;
+        if (Array.isArray(d.nodes) && esp32WifiService.nodesList.length > 0) {
+          const metaById = new Map<number, any>();
+          for (const mn of d.nodes) {
+            if (mn && typeof mn.id === 'number') metaById.set(mn.id, mn);
+          }
+          esp32WifiService.nodesList = esp32WifiService.nodesList.map((n) => {
+            const m = metaById.get(n.id);
+            if (!m) return n;
+            changed = true;
+            return {
+              ...n,
+              hasHubBoundInfo: typeof m.hasHubBoundInfo === 'boolean' ? m.hasHubBoundInfo : n.hasHubBoundInfo,
+              nodeHubBound: typeof m.nodeHubBound === 'boolean' ? m.nodeHubBound : n.nodeHubBound,
+              legacyAirBindUnsupported: typeof m.legacyAirBindUnsupported === 'boolean' ? m.legacyAirBindUnsupported : n.legacyAirBindUnsupported,
+              otaPaths:
+                m.otaPaths && typeof m.otaPaths === 'object'
+                  ? { direct: Boolean(m.otaPaths.direct), mesh: Boolean(m.otaPaths.mesh) }
+                  : n.otaPaths,
+              otaDirectReason: typeof m.otaDirectReason === 'string' ? m.otaDirectReason : n.otaDirectReason,
+              otaMeshReason: typeof m.otaMeshReason === 'string' ? m.otaMeshReason : n.otaMeshReason,
+            };
+          });
+        }
+        if (Array.isArray(d.devices) && esp32WifiService.devicesRegistry.list.length > 0) {
+          const devByMac = new Map<string, any>();
+          for (const md of d.devices) {
+            if (md && typeof md.mac === 'string') devByMac.set(md.mac.trim().toUpperCase(), md);
+          }
+          esp32WifiService.devicesRegistry = {
+            ...esp32WifiService.devicesRegistry,
+            list: esp32WifiService.devicesRegistry.list.map((dev) => {
+              const m = devByMac.get((dev.mac || '').trim().toUpperCase());
+              if (!m) return dev;
+              changed = true;
+              return {
+                ...dev,
+                bound: typeof m.bound === 'boolean' ? m.bound : dev.bound,
+                hasHubBoundInfo: typeof m.hasHubBoundInfo === 'boolean' ? m.hasHubBoundInfo : dev.hasHubBoundInfo,
+                nodeHubBound: typeof m.nodeHubBound === 'boolean' ? m.nodeHubBound : dev.nodeHubBound,
+                legacyAirBindUnsupported: typeof m.legacyAirBindUnsupported === 'boolean' ? m.legacyAirBindUnsupported : dev.legacyAirBindUnsupported,
+                otaPaths:
+                  m.otaPaths && typeof m.otaPaths === 'object'
+                    ? { direct: Boolean(m.otaPaths.direct), mesh: Boolean(m.otaPaths.mesh) }
+                    : dev.otaPaths,
+                otaDirectReason: typeof m.otaDirectReason === 'string' ? m.otaDirectReason : dev.otaDirectReason,
+                otaMeshReason: typeof m.otaMeshReason === 'string' ? m.otaMeshReason : dev.otaMeshReason,
+              };
+            }),
+          };
+        }
+        if (changed) {
+          esp32WifiService.notifyExternal();
+          this.notify();
+        }
+      } catch (err) {
+        console.warn('[MQTT] Failed to parse nodes meta JSON:', err);
+      }
       return;
     }
 

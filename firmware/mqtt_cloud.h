@@ -5,6 +5,15 @@
 
 #if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
 
+// Ensure PubSubClient buffer size constant is at least 24576 bytes
+#ifndef MQTT_MAX_PACKET_SIZE
+#define MQTT_MAX_PACKET_SIZE 24576
+#elif MQTT_MAX_PACKET_SIZE < 20000
+#undef MQTT_MAX_PACKET_SIZE
+#define MQTT_MAX_PACKET_SIZE 24576
+#endif
+static const uint16_t MQTT_MIN_BUFFER_SIZE = 24576;
+
 // ─── Default EMQX Cloud Settings (used when NVS is empty) ──
 #ifndef DEFAULT_APP_URL
 #define DEFAULT_APP_URL ""
@@ -500,10 +509,15 @@ inline void mqttPublishOtaStatus(const char* state, const String& msg) {
   mqttPublishUnifiedOtaStatus(true);
 }
 
+inline void mqttPublishNodesMeta();
+
 inline void mqttPublishState() {
   if (!mqttClient.connected()) return;
+  if (mqttClient.getBufferSize() < MQTT_MIN_BUFFER_SIZE) {
+    mqttClient.setBufferSize(MQTT_MIN_BUFFER_SIZE);
+  }
 
-  PSRAM_JSON_DOC(doc, 32768);
+  PSRAM_JSON_DOC(doc, 24576);
   doc["hubId"] = getHardwareHubId();
   doc["role"] = deviceRole;
   doc["channel"] = hubChannel;
@@ -552,8 +566,7 @@ inline void mqttPublishState() {
   int offlineCnt = 0;
   int problemCnt = 0;
   int knownCnt = 0;
-  JsonArray batArr = doc.createNestedArray("batteries");
-  // Deprecated alias kept temporarily for backward compatibility; will be removed in a future release.
+  // Main state omits duplicate batteries[] array and empty slots to stay well under broker size limits.
   JsonArray legacyNodesArr = doc.createNestedArray("nodes");
 
   if (hubNodes != nullptr) {
@@ -591,6 +604,10 @@ inline void mqttPublishState() {
             voltCnt++;
           }
         }
+      }
+      // Skip empty unreserved slots in main state payload to keep JSON compact
+      if (!isReserved && !known && !online) {
+        continue;
       }
       PSRAM_JSON_DOC(batDoc, 2048);
       JsonObject o = batDoc.to<JsonObject>();
@@ -654,25 +671,7 @@ inline void mqttPublishState() {
       o["covpMv"] = st.covpMv;
       o["cuvpMv"] = st.cuvpMv;
       const HubDeviceEntry* anyDev = liveDev ? liveDev : ((!isLocalHubSlot && devMacPtr != nullptr) ? findHubDeviceByMacAny(devMacPtr) : nullptr);
-      bool hasHubBoundInfo = (anyDev != nullptr && anyDev->hasHubBoundField);
-      bool nodeHubBound = (hasHubBoundInfo && anyDev->peerHubBoundToSelf);
-      bool legacyNoAirBind = (!isLocalHubSlot && (isHubVersionLegacyNoAirBind(effVer.c_str()) || (liveDev != nullptr && hasRemoteOwner && !liveDev->hasHubBoundField)));
       o["bound"] = !isLocalHubSlot && hasRemoteOwner;
-      o["hasHubBoundInfo"] = hasHubBoundInfo;
-      o["nodeHubBound"] = nodeHubBound;
-      o["legacyAirBindUnsupported"] = legacyNoAirBind;
-      {
-        bool otaDirectOk = false, otaMeshOk = false;
-        const char* otaDirectReason = "node_offline";
-        const char* otaMeshReason = "node_offline";
-        computeHubNodeOtaPaths(isLocalHubSlot, boardOnline, effVer.c_str(), anyDev,
-                               otaDirectOk, otaMeshOk, otaDirectReason, otaMeshReason);
-        JsonObject op = o.createNestedObject("otaPaths");
-        op["direct"] = otaDirectOk;
-        op["mesh"] = otaMeshOk;
-        o["otaDirectReason"] = otaDirectReason;
-        o["otaMeshReason"] = otaMeshReason;
-      }
       if (!isLocalHubSlot && devMacPtr != nullptr) {
         char bMac[18];
         formatMacAddress(devMacPtr, bMac, sizeof(bMac));
@@ -683,18 +682,36 @@ inline void mqttPublishState() {
         formatMacAddress(st.mac, sMac, sizeof(sMac));
         o["mac"] = String(sMac);
       }
-      JsonArray tArr = o.createNestedArray("temperatures");
-      for (uint8_t t = 0; t < st.tempSensorCount && t < 6; t++) {
-        tArr.add(st.temperatures[t]);
+      if (online && bmsConn) {
+        JsonArray tArr = o.createNestedArray("temperatures");
+        for (uint8_t t = 0; t < st.tempSensorCount && t < 6; t++) {
+          tArr.add(st.temperatures[t]);
+        }
+        JsonArray cArr = o.createNestedArray("cellVoltages");
+        for (uint8_t c = 0; c < st.cellCount && c < 24; c++) {
+          cArr.add(st.cellVoltages[c]);
+        }
       }
-      JsonArray cArr = o.createNestedArray("cellVoltages");
-      for (uint8_t c = 0; c < st.cellCount && c < 24; c++) {
-        cArr.add(st.cellVoltages[c]);
-      }
-      batArr.add(batDoc.as<JsonObjectConst>());
       legacyNodesArr.add(batDoc.as<JsonObjectConst>());
 
       if (isReserved || known) {
+        // Include OTA/binding diagnostics in per-battery state topic, not main state
+        bool hasHubBoundInfo = (anyDev != nullptr && anyDev->hasHubBoundField);
+        bool nodeHubBound = (hasHubBoundInfo && anyDev->peerHubBoundToSelf);
+        bool legacyNoAirBind = (!isLocalHubSlot && (isHubVersionLegacyNoAirBind(effVer.c_str()) || (liveDev != nullptr && hasRemoteOwner && !liveDev->hasHubBoundField)));
+        o["hasHubBoundInfo"] = hasHubBoundInfo;
+        o["nodeHubBound"] = nodeHubBound;
+        o["legacyAirBindUnsupported"] = legacyNoAirBind;
+        bool otaDirectOk = false, otaMeshOk = false;
+        const char* otaDirectReason = "node_offline";
+        const char* otaMeshReason = "node_offline";
+        computeHubNodeOtaPaths(isLocalHubSlot, boardOnline, effVer.c_str(), anyDev,
+                               otaDirectOk, otaMeshOk, otaDirectReason, otaMeshReason);
+        JsonObject op = o.createNestedObject("otaPaths");
+        op["direct"] = otaDirectOk;
+        op["mesh"] = otaMeshOk;
+        o["otaDirectReason"] = otaDirectReason;
+        o["otaMeshReason"] = otaMeshReason;
         o["hubId"] = getHardwareHubId();
         o["batteryId"] = i + 1;
         o["uptimeSec"] = (unsigned long)(now / 1000UL);
@@ -707,8 +724,8 @@ inline void mqttPublishState() {
         serializeJson(batDoc, batOut);
         if (mqttEscapeAndValidateJson(batOut, "battery/state")) {
           if (!mqttClient.publish(mqttTopic(batTopic).c_str(), batOut.c_str(), true)) {
-            Serial.printf("[MQTT] Battery #%d state publish failed: len=%u, buf=%u\n",
-                          i + 1, (unsigned)batOut.length(), (unsigned)mqttClient.getBufferSize());
+            Serial.printf("[MQTT] Battery #%d state publish failed: len=%u, buf=%u, reason=%d\n",
+                          i + 1, (unsigned)batOut.length(), (unsigned)mqttClient.getBufferSize(), (int)mqttClient.state());
           }
         }
       }
@@ -803,22 +820,7 @@ inline void mqttPublishState() {
       o["batt"] = d.bmsCount;
       o["online"] = onl;
       o["bound"] = d.bound;
-      o["hasHubBoundInfo"] = d.hasHubBoundField;
-      o["nodeHubBound"] = d.peerHubBoundToSelf;
-      o["legacyAirBindUnsupported"] = (d.role == ROLE_BMS_NODE && !isSelf && (isHubVersionLegacyNoAirBind(d.fwVersion) || (d.bound && onl && !d.hasHubBoundField)));
       o["usedSlotsMask"] = d.usedSlotsMask;
-      {
-        bool otaDirectOk = false, otaMeshOk = false;
-        const char* otaDirectReason = "node_offline";
-        const char* otaMeshReason = "node_offline";
-        computeHubNodeOtaPaths(isSelf, onl, d.fwVersion, &d,
-                               otaDirectOk, otaMeshOk, otaDirectReason, otaMeshReason);
-        JsonObject op = o.createNestedObject("otaPaths");
-        op["direct"] = otaDirectOk;
-        op["mesh"] = otaMeshOk;
-        o["otaDirectReason"] = mqttSanitizeCStr(otaDirectReason, 32, "dev.otaDirectReason", (int)d.nodeId);
-        o["otaMeshReason"] = mqttSanitizeCStr(otaMeshReason, 32, "dev.otaMeshReason", (int)d.nodeId);
-      }
     }
     (void)devNow;
   }
@@ -868,16 +870,117 @@ inline void mqttPublishState() {
   }
   if (out.length() >= mqttClient.getBufferSize()) {
     diagMqttPubFail++;
-    Serial.printf("[MQTT] ERROR: state JSON exceeds buffer: len=%u, buf=%u\n",
-                  (unsigned)out.length(), (unsigned)mqttClient.getBufferSize());
+    Serial.printf("[MQTT] State publish failed: len=%u, buf=%u, reason=%d (buffer_overflow)\n",
+                  (unsigned)out.length(), (unsigned)mqttClient.getBufferSize(), (int)mqttClient.state());
     return;
   }
   if (mqttClient.publish(mqttTopic("state").c_str(), out.c_str(), true)) {
     diagMqttPubOk++;
   } else {
     diagMqttPubFail++;
-    Serial.printf("[MQTT] State publish failed: len=%u, buf=%u\n",
-                  (unsigned)out.length(), (unsigned)mqttClient.getBufferSize());
+    Serial.printf("[MQTT] State publish failed: len=%u, buf=%u, reason=%d\n",
+                  (unsigned)out.length(), (unsigned)mqttClient.getBufferSize(), (int)mqttClient.state());
+  }
+
+  // Publish OTA paths & binding metadata separately on <prefix>/hubs/<hubId>/nodes
+  mqttPublishNodesMeta();
+}
+
+inline void mqttPublishNodesMeta() {
+  if (!mqttClient.connected()) return;
+  if (mqttClient.getBufferSize() < MQTT_MIN_BUFFER_SIZE) {
+    mqttClient.setBufferSize(MQTT_MIN_BUFFER_SIZE);
+  }
+  PSRAM_JSON_DOC(doc, 8192);
+  doc["hubId"] = getHardwareHubId();
+  time_t nowSec = time(nullptr);
+  if (nowSec > NTP_MIN_VALID_EPOCH) {
+    doc["ts"] = (uint32_t)nowSec;
+  } else {
+    doc["uptimeSec"] = (unsigned long)(millis() / 1000UL);
+  }
+
+  JsonArray nArr = doc.createNestedArray("nodes");
+  if (hubNodes != nullptr) {
+    for (int i = 0; i < MESH_MAX_NODES; i++) {
+      HubNodeState& st = hubNodes[i];
+      bool isLocalHubSlot = (i == 0 && hubLocalBatEnabled);
+      bool hasRemoteOwner = st.hasOwnerMac || (i >= 1 && st.hasBoundMac);
+      bool isReserved = isLocalHubSlot || hasRemoteOwner || isHubNodeKnown(i) || isHubNodeOnline(i);
+      if (!isReserved) continue;
+      const uint8_t* devMacPtr = st.hasOwnerMac ? st.ownerMac : (st.hasBoundMac ? st.boundMac : nullptr);
+      const HubDeviceEntry* liveDev = (!isLocalHubSlot && devMacPtr != nullptr) ? findOnlineHubDeviceByMac(devMacPtr) : nullptr;
+      const HubDeviceEntry* anyDev = liveDev ? liveDev : ((!isLocalHubSlot && devMacPtr != nullptr) ? findHubDeviceByMacAny(devMacPtr) : nullptr);
+      bool online = (isLocalHubSlot || hasRemoteOwner) && isHubNodeOnline(i);
+      bool boardOnline = online || (liveDev != nullptr);
+      String effVer = (st.fwVersion[0] && strcmp(st.fwVersion, "unknown") != 0)
+        ? mqttSanitizeCStr(st.fwVersion, sizeof(st.fwVersion), "nmeta.version", i + 1)
+        : (liveDev && liveDev->fwVersion[0] ? mqttSanitizeCStr(liveDev->fwVersion, sizeof(liveDev->fwVersion), "nmeta.liveVersion", i + 1) : "");
+      bool hasHubBoundInfo = (anyDev != nullptr && anyDev->hasHubBoundField);
+      bool nodeHubBound = (hasHubBoundInfo && anyDev->peerHubBoundToSelf);
+      bool legacyNoAirBind = (!isLocalHubSlot && (isHubVersionLegacyNoAirBind(effVer.c_str()) || (liveDev != nullptr && hasRemoteOwner && !liveDev->hasHubBoundField)));
+      bool otaDirectOk = false, otaMeshOk = false;
+      const char* otaDirectReason = "node_offline";
+      const char* otaMeshReason = "node_offline";
+      computeHubNodeOtaPaths(isLocalHubSlot, boardOnline, effVer.c_str(), anyDev,
+                             otaDirectOk, otaMeshOk, otaDirectReason, otaMeshReason);
+      JsonObject no = nArr.createNestedObject();
+      no["id"] = i + 1;
+      no["bound"] = !isLocalHubSlot && hasRemoteOwner;
+      no["hasHubBoundInfo"] = hasHubBoundInfo;
+      no["nodeHubBound"] = nodeHubBound;
+      no["legacyAirBindUnsupported"] = legacyNoAirBind;
+      JsonObject op = no.createNestedObject("otaPaths");
+      op["direct"] = otaDirectOk;
+      op["mesh"] = otaMeshOk;
+      no["otaDirectReason"] = otaDirectReason;
+      no["otaMeshReason"] = otaMeshReason;
+    }
+  }
+
+  JsonArray dArr = doc.createNestedArray("devices");
+  uint8_t selfMac[6];
+  _getLocalStaMac(selfMac);
+  for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+    const HubDeviceEntry& d = hubDevices[i];
+    if (!d.used) continue;
+    char macStr[18];
+    formatMacAddress(d.mac, macStr, sizeof(macStr));
+    bool isSelf = (memcmp(d.mac, selfMac, 6) == 0);
+    bool onl = isSelf || isHubDeviceOnline(d.lastSeenMs);
+    bool otaDirectOk = false, otaMeshOk = false;
+    const char* otaDirectReason = "node_offline";
+    const char* otaMeshReason = "node_offline";
+    computeHubNodeOtaPaths(isSelf, onl, d.fwVersion, &d,
+                           otaDirectOk, otaMeshOk, otaDirectReason, otaMeshReason);
+    JsonObject dv = dArr.createNestedObject();
+    dv["mac"] = macStr;
+    dv["bound"] = d.bound;
+    dv["hasHubBoundInfo"] = d.hasHubBoundField;
+    dv["nodeHubBound"] = d.peerHubBoundToSelf;
+    dv["legacyAirBindUnsupported"] = (d.role == ROLE_BMS_NODE && !isSelf && (isHubVersionLegacyNoAirBind(d.fwVersion) || (d.bound && onl && !d.hasHubBoundField)));
+    JsonObject op = dv.createNestedObject("otaPaths");
+    op["direct"] = otaDirectOk;
+    op["mesh"] = otaMeshOk;
+    dv["otaDirectReason"] = mqttSanitizeCStr(otaDirectReason, 32, "nmeta.otaDirectReason", (int)d.nodeId);
+    dv["otaMeshReason"] = mqttSanitizeCStr(otaMeshReason, 32, "nmeta.otaMeshReason", (int)d.nodeId);
+  }
+
+  if (doc.overflowed()) {
+    Serial.println("[MQTT] ERROR: nodes meta JSON overflowed");
+    return;
+  }
+  String out;
+  serializeJson(doc, out);
+  if (!mqttEscapeAndValidateJson(out, "nodes")) return;
+  if (out.length() >= mqttClient.getBufferSize()) {
+    Serial.printf("[MQTT] Nodes meta publish failed: len=%u, buf=%u, reason=%d (buffer_overflow)\n",
+                  (unsigned)out.length(), (unsigned)mqttClient.getBufferSize(), (int)mqttClient.state());
+    return;
+  }
+  if (!mqttClient.publish(mqttTopic("nodes").c_str(), out.c_str(), true)) {
+    Serial.printf("[MQTT] Nodes meta publish failed: len=%u, buf=%u, reason=%d\n",
+                  (unsigned)out.length(), (unsigned)mqttClient.getBufferSize(), (int)mqttClient.state());
   }
 }
 
