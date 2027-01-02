@@ -5,10 +5,12 @@ import { langManager, translations } from '../lib/i18n';
 import { getFriendlyError, ErrorDomain } from '../lib/friendlyErrors';
 import { ErrorHint } from './ErrorHint';
 import {
+  DEFAULT_MQTT_ADMIN_USER,
   DEFAULT_MQTT_HOST,
   DEFAULT_MQTT_PREFIX,
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
+  MqttCloudMode,
   SUGGESTED_MQTT_WS_PORT,
   buildMqttWssUrl,
   getMissingMqttFieldsMessage,
@@ -32,6 +34,8 @@ import {
   Server,
   Zap,
   Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 
 interface BleConnectModalProps {
@@ -75,6 +79,15 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
   const [mqttPass, setMqttPass] = useState(mqttCloudService.config.password);
   const [mqttPrefix, setMqttPrefix] = useState(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
 
+  const [cloudMode, setCloudMode] = useState<MqttCloudMode>(mqttCloudService.cloudMode);
+  const [ctrlUser, setCtrlUser] = useState(
+    () => mqttCloudService.getSavedControlUsername() || DEFAULT_MQTT_ADMIN_USER
+  );
+  // Control password is NEVER persisted — always empty when modal opens
+  const [ctrlPass, setCtrlPass] = useState('');
+  const [showCtrlPass, setShowCtrlPass] = useState(false);
+  const [ctrlInlineError, setCtrlInlineError] = useState<string | null>(null);
+
   const [, setLangTick] = useState(0);
 
   useEffect(() => {
@@ -90,6 +103,11 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
       setMqttUser(mqttCloudService.config.username || DEFAULT_MQTT_READONLY_USER);
       setMqttPass(mqttCloudService.config.password);
       setMqttPrefix(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
+      setCloudMode(mqttCloudService.cloudMode);
+      setCtrlUser(mqttCloudService.getSavedControlUsername() || DEFAULT_MQTT_ADMIN_USER);
+      setCtrlPass('');
+      setShowCtrlPass(false);
+      setCtrlInlineError(null);
       if (isHashPrefill && initialNotice) {
         setPrefillBanner(initialNotice);
         setMqttValidationMsg(null);
@@ -111,9 +129,11 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
       setDiscoveredWifi([...esp32WifiService.discoveredDevices]);
       setIsScanningWifi(esp32WifiService.isScanning);
     });
+    const unsubMqtt = mqttCloudService.subscribe(() => setLangTick((t) => t + 1));
     const unsubLang = langManager.subscribe(() => setLangTick((t) => t + 1));
     return () => {
       unsubWifi();
+      unsubMqtt();
       unsubLang();
     };
   }, []);
@@ -121,6 +141,7 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
   const lang = langManager.lang;
   const uk = lang === 'uk';
   const t = translations[lang].bleModal;
+  const tMode = translations[lang].cloudMode;
 
   if (!isOpen) return null;
 
@@ -166,53 +187,124 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
     }
   };
 
+  const handleModeChange = (nextMode: MqttCloudMode) => {
+    setCloudMode(nextMode);
+    setCtrlInlineError(null);
+    mqttCloudService.setCloudMode(
+      nextMode,
+      nextMode === 'view+control' ? ctrlUser : undefined
+    );
+  };
+
   const handleConnectMqtt = async () => {
     const rawPortNum = Number(mqttPort);
     const portToUse = mqttPort.trim() === '' ? fallbackWsPort : rawPortNum;
-    const missing = getMissingMqttFieldsMessage(
-      { host: mqttHost, prefix: mqttPrefix, username: mqttUser },
-      uk
-    );
-    if (missing) {
-      setErrorInfo(null);
-      setHighlightMissing(true);
-      setMqttValidationMsg(missing.message);
-      return;
-    }
+    setCtrlInlineError(null);
+
     const hostErr = validateMqttHostInput(mqttHost, uk);
+    const prefixErr = validateMqttPrefixInput(mqttPrefix, uk);
+    const wsPortErr = validateMqttWsPort(portToUse, uk);
+
+    if (cloudMode === 'view') {
+      const missing = getMissingMqttFieldsMessage(
+        { host: mqttHost, prefix: mqttPrefix, username: mqttUser },
+        uk
+      );
+      if (missing) {
+        setErrorInfo(null);
+        setHighlightMissing(true);
+        setMqttValidationMsg(missing.message);
+        return;
+      }
+    }
+
     if (hostErr) {
       setErrorInfo(null);
       setHighlightMissing(true);
       setMqttValidationMsg(hostErr);
       return;
     }
-    const prefixErr = validateMqttPrefixInput(mqttPrefix, uk);
     if (prefixErr) {
       setErrorInfo(null);
       setHighlightMissing(true);
       setMqttValidationMsg(prefixErr);
       return;
     }
-    const wsPortErr = validateMqttWsPort(portToUse, uk);
     if (wsPortErr) {
       setErrorInfo(null);
       setHighlightMissing(true);
       setMqttValidationMsg(wsPortErr);
       return;
     }
+
+    const cleanCfg = {
+      host: sanitizeMqttHost(mqttHost),
+      wsPort: Math.floor(portToUse),
+      username: mqttUser.trim(),
+      password: mqttPass,
+      prefix: sanitizeMqttPrefix(mqttPrefix),
+    };
+
+    if (cloudMode === 'view') {
+      setIsConnecting(true);
+      setErrorInfo(null);
+      setMqttValidationMsg(null);
+      setHighlightMissing(false);
+      mqttCloudService.clearHashPrefillNotice();
+      mqttCloudService.setCloudMode('view');
+      try {
+        mqttCloudService.connect(cleanCfg);
+        onClose();
+      } catch (e: any) {
+        setErrorInfo({
+          domain: 'mqtt',
+          raw: e?.message || t.cloudConnectError,
+          retry: handleConnectMqtt,
+        });
+      } finally {
+        setIsConnecting(false);
+      }
+      return;
+    }
+
+    const cleanCtrlUser = ctrlUser.trim();
+    if (!cleanCtrlUser) {
+      setCtrlInlineError(tMode.ctrlUserRequired);
+      return;
+    }
+    if (!ctrlPass) {
+      setCtrlInlineError(tMode.ctrlPassHint);
+      return;
+    }
+
     setIsConnecting(true);
     setErrorInfo(null);
     setMqttValidationMsg(null);
     setHighlightMissing(false);
     mqttCloudService.clearHashPrefillNotice();
+    mqttCloudService.saveConfig(cleanCfg);
+    mqttCloudService.setCloudMode('view+control', cleanCtrlUser);
+    mqttCloudService.manuallyDisconnected = false;
+    mqttCloudService.autoConnectEnabled = true;
+
     try {
-      mqttCloudService.connect({
-        host: sanitizeMqttHost(mqttHost),
-        wsPort: Math.floor(portToUse),
-        username: mqttUser.trim(),
-        password: mqttPass,
-        prefix: sanitizeMqttPrefix(mqttPrefix),
+      const enteredCtrlPass = ctrlPass;
+      const res = await mqttCloudService.connectControl(cleanCtrlUser, enteredCtrlPass, {
+        remember: false,
+        ensureReader: true,
+        trySingleSession: true,
       });
+      if (!res.ok) {
+        setCtrlInlineError(
+          res.error || (uk ? 'Не вдалося підключити акаунт керування.' : 'Could not connect control account.')
+        );
+        return;
+      }
+      setCtrlPass('');
+      if (res.readerError) {
+        setCtrlInlineError(res.readerError);
+        return;
+      }
       onClose();
     } catch (e: any) {
       setErrorInfo({
@@ -489,16 +581,111 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
           const cleanHost = !liveHostErr ? sanitizeMqttHost(mqttHost) : '';
           const invalidBorder = { borderColor: '#f43f5e', boxShadow: '0 0 0 2px rgba(244,63,94,0.22)' };
           const prefillRing = { borderColor: '#06b6d4', boxShadow: '0 0 0 2px rgba(6,182,212,0.20)' };
+          const isReadConn = mqttCloudService.connectionState === 'connected';
+          const isReadErr = mqttCloudService.connectionState === 'error' || mqttCloudService.authFailed;
+          const isReadConnecting = mqttCloudService.connectionState === 'connecting';
+          const readBadgeCls = isReadConn
+            ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+            : isReadConnecting
+            ? 'border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400'
+            : isReadErr
+            ? 'border-rose-500/40 bg-rose-500/12 text-rose-600 dark:text-rose-400'
+            : 'border-slate-500/30 bg-slate-500/10 opacity-80';
+          const readBadgeText = isReadConn
+            ? tMode.statusConnected
+            : isReadConnecting
+            ? tMode.statusConnecting
+            : isReadErr
+            ? tMode.statusError
+            : tMode.statusDisconnected;
+
+          const isCtrlConn = mqttCloudService.ctrlState === 'connected';
+          const isCtrlConnecting = mqttCloudService.ctrlState === 'connecting' || (isConnecting && cloudMode === 'view+control');
+          const isCtrlErr = mqttCloudService.ctrlState === 'error';
+          const ctrlBadgeCls = isCtrlConn
+            ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+            : isCtrlConnecting
+            ? 'border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400'
+            : isCtrlErr
+            ? 'border-rose-500/40 bg-rose-500/12 text-rose-600 dark:text-rose-400'
+            : 'border-slate-500/30 bg-slate-500/10 opacity-80';
+          const ctrlBadgeText = isCtrlConn
+            ? tMode.statusConnected
+            : isCtrlConnecting
+            ? tMode.statusConnecting
+            : isCtrlErr
+            ? tMode.statusError
+            : tMode.statusDisconnected;
+
           return (
           <div className="space-y-4">
             <div className="jbd-card-alt rounded-2xl p-4 space-y-3">
-              <div className="flex items-center space-x-2 text-cyan-600 dark:text-cyan-400 text-sm font-semibold">
-                <Cloud className="w-4 h-4" aria-hidden="true" />
-                <span>{t.cloudHeading}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center space-x-2 text-cyan-600 dark:text-cyan-400 text-sm font-semibold">
+                  <Cloud className="w-4 h-4" aria-hidden="true" />
+                  <span>{t.cloudHeading}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${readBadgeCls}`}>
+                    {tMode.readLabel}: {readBadgeText}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${ctrlBadgeCls}`}>
+                    {tMode.controlLabel}: {ctrlBadgeText}
+                  </span>
+                  {mqttCloudService.singleSessionActive && isReadConn && isCtrlConn && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border border-cyan-500/40 bg-cyan-500/12 text-cyan-600 dark:text-cyan-400">
+                      {tMode.singleSessionBadge}
+                    </span>
+                  )}
+                </div>
               </div>
               <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                 {t.cloudDescPrefix}{fallbackWsPort}{t.cloudDescSuffix}
               </p>
+
+              {/* Connection mode segmented switch */}
+              <div className="space-y-1.5 pt-0.5">
+                <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {tMode.label}
+                </div>
+                <div
+                  role="group"
+                  aria-label={tMode.label}
+                  className="grid grid-cols-2 rounded-xl border p-1 gap-1"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-card)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={cloudMode === 'view'}
+                    onClick={() => handleModeChange('view')}
+                    className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      cloudMode === 'view'
+                        ? 'bg-cyan-600 text-white shadow-sm'
+                        : 'hover:bg-slate-500/10'
+                    }`}
+                    style={cloudMode === 'view' ? undefined : { color: 'var(--text-muted)' }}
+                  >
+                    {tMode.viewOnly}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={cloudMode === 'view+control'}
+                    onClick={() => handleModeChange('view+control')}
+                    className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      cloudMode === 'view+control'
+                        ? 'bg-amber-600 text-white shadow-sm'
+                        : 'hover:bg-slate-500/10'
+                    }`}
+                    style={cloudMode === 'view+control' ? undefined : { color: 'var(--text-muted)' }}
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{tMode.viewAndControl}</span>
+                  </button>
+                </div>
+              </div>
 
               {prefillBanner && (
                 <div role="status" className="p-3 bg-cyan-500/12 border border-cyan-500/40 rounded-xl flex items-start space-x-2 text-cyan-900 dark:text-cyan-200 text-xs font-medium">
@@ -625,6 +812,89 @@ export const BleConnectModal: React.FC<BleConnectModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {cloudMode === 'view+control' && (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/8 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                      <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{tMode.viewAndControl}</span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
+                        {tMode.ctrlUserLabel}
+                      </label>
+                      <input
+                        type="text"
+                        autoComplete="off"
+                        value={ctrlUser}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCtrlUser(val);
+                          if (ctrlInlineError) setCtrlInlineError(null);
+                          mqttCloudService.saveControlUsernameForMode(val);
+                        }}
+                        placeholder={DEFAULT_MQTT_ADMIN_USER || 'admin_user'}
+                        className={inputCls}
+                        style={{
+                          backgroundColor: 'var(--bg-card)',
+                          borderColor: 'var(--border-card)',
+                          color: 'var(--text-primary)',
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
+                        {tMode.ctrlPassLabel}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showCtrlPass ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={ctrlPass}
+                          onChange={(e) => {
+                            setCtrlPass(e.target.value);
+                            if (ctrlInlineError) setCtrlInlineError(null);
+                          }}
+                          placeholder={tMode.ctrlPassPlaceholder}
+                          className={`${inputCls} pr-10`}
+                          style={{
+                            backgroundColor: 'var(--bg-card)',
+                            borderColor: 'var(--border-card)',
+                            color: 'var(--text-primary)',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowCtrlPass((v) => !v)}
+                          className="absolute right-2.5 top-3 opacity-65 hover:opacity-100 cursor-pointer"
+                          style={{ color: 'var(--text-muted)' }}
+                          aria-label={uk ? 'Показати пароль керування' : 'Toggle control password'}
+                        >
+                          {showCtrlPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      {!ctrlPass && !isCtrlConn && (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium mt-1">
+                          {tMode.ctrlPassHint}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  {ctrlInlineError && (
+                    <div role="alert" className="p-2.5 bg-rose-500/12 border border-rose-500/45 rounded-lg flex items-start space-x-2 text-rose-700 dark:text-rose-300 text-xs font-medium">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" aria-hidden="true" />
+                      <span>{ctrlInlineError}</span>
+                    </div>
+                  )}
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    {tMode.ctrlNotStoredNote}
+                  </p>
+                </div>
+              )}
+
               <div>
                 <label className="text-xs font-semibold block mb-1" style={{ color: 'var(--text-primary)' }}>
                   {t.cloudPrefixLabel}
