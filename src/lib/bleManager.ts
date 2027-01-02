@@ -19,6 +19,11 @@ import {
   safeSetItem,
 } from './storageManager';
 import {
+  extractSocCurveFromParams,
+  isValidSocCurve,
+  parseSocCurveArray,
+} from './batteryChemistry';
+import {
   JBD_SERVICE_UUID,
   JBD_NOTIFY_CHAR_UUID,
   JBD_WRITE_CHAR_UUID,
@@ -231,6 +236,16 @@ export const DEFAULT_PARAMETERS: BmsParameters = {
   error_counts_obj: { ...DEFAULT_ERROR_COUNTS },
 };
 
+function getDemoSocCurve(chemistry: 'LiFePO4' | 'Li-ion' | 'LTO' = 'LiFePO4'): number[] {
+  if (chemistry === 'Li-ion') {
+    return [3000, 3300, 3300, 3580, 3600, 3750, 3800, 3890, 4000, 4030, 4100];
+  }
+  if (chemistry === 'LTO') {
+    return [1500, 1750, 1900, 2000, 2100, 2200, 2300, 2380, 2460, 2550, 2650];
+  }
+  return [2500, 2950, 3100, 3180, 3220, 3250, 3280, 3300, 3320, 3350, 3500];
+}
+
 // Initial Mock BMS State for Demo/Simulation
 export function createMockBmsData(cellCount = 16, chemistry: 'LiFePO4' | 'Li-ion' | 'LTO' = 'LiFePO4'): BmsData {
   const baseV = chemistry === 'LiFePO4' ? 3.315 : chemistry === 'Li-ion' ? 3.820 : 2.410;
@@ -293,6 +308,8 @@ export function createMockBmsData(cellCount = 16, chemistry: 'LiFePO4' | 'Li-ion
     chem: chemistry.toLowerCase(),
     covpMv: chemistry === 'LiFePO4' ? 3650 : chemistry === 'Li-ion' ? 4200 : 2800,
     cuvpMv: chemistry === 'LiFePO4' ? 2500 : chemistry === 'Li-ion' ? 3000 : 1500,
+    socCurveMv: getDemoSocCurve(chemistry),
+    socCurveRead: true,
     lastUpdated: new Date(),
   };
 }
@@ -334,6 +351,8 @@ export function createEmptyBmsData(): BmsData {
     deltaVoltage: 0,
     hardwareName: langManager.lang === 'uk' ? 'Не підключено' : 'Disconnected',
     softwareVersion: '—',
+    socCurveMv: undefined,
+    socCurveRead: false,
     lastUpdated: new Date(),
   };
 }
@@ -373,6 +392,9 @@ export class BmsBleManager {
   private lastAlertTimeMap: Map<string, number> = new Map();
   private handleDisconnectBound = this.handleDisconnect.bind(this);
   private isEepromBusy = false;
+  private lastBleDeviceKey: string = '';
+  private lastBleDisconnectAtMs: number = 0;
+  private eepromCurveInitialReadDone: boolean = false;
   private lastBlePacketMs: number = 0;
   private lastExternalSource: 'wifi' | 'mqtt' | null = null;
   private lastExternalUpdateMs: number = 0;
@@ -391,6 +413,7 @@ export class BmsBleManager {
   private static readonly MAX_NOTIFICATION_AGE_MS = 30 * 24 * 60 * 60 * 1000;
   private static readonly MAX_HISTORY_POINTS = 5000;
   private static readonly MAX_HISTORY_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+  private static readonly BMS_LONG_ABSENCE_MS = 300000;
 
   constructor() {
     this.bmsData = createEmptyBmsData();
@@ -417,6 +440,22 @@ export class BmsBleManager {
       this.offlineWatchTimer = window.setInterval(() => {
         if (this.wasLiveSourceActive && !this.hasAnyLiveSource()) {
           this.handleSourceOffline();
+        }
+        if (
+          !this.isSimulationMode &&
+          this.connectionState !== 'connected' &&
+          this.lastBleDisconnectAtMs > 0 &&
+          Date.now() - this.lastBleDisconnectAtMs >= BmsBleManager.BMS_LONG_ABSENCE_MS &&
+          (this.bmsData.socCurveRead || this.eepromCurveInitialReadDone)
+        ) {
+          this.bmsData = {
+            ...this.bmsData,
+            socCurveRead: false,
+            socCurveMv: undefined,
+          };
+          this.eepromCurveInitialReadDone = false;
+          this.hasLoadedEeprom = false;
+          this.notify();
         }
       }, 5000);
     }
@@ -825,7 +864,22 @@ export class BmsBleManager {
 
       this.connectionState = 'connected';
       this.isSimulationMode = false;
-      this.hasLoadedEeprom = false;
+      const devKey = this.device.id || this.device.name || 'jbd-ble';
+      const devChanged = Boolean(this.lastBleDeviceKey && this.lastBleDeviceKey !== devKey);
+      const longAbsence =
+        this.lastBleDisconnectAtMs > 0 &&
+        Date.now() - this.lastBleDisconnectAtMs >= BmsBleManager.BMS_LONG_ABSENCE_MS;
+      if (devChanged || longAbsence || !isValidSocCurve(this.bmsData.socCurveMv)) {
+        this.bmsData = {
+          ...this.bmsData,
+          socCurveRead: false,
+          socCurveMv: undefined,
+        };
+        this.hasLoadedEeprom = false;
+        this.eepromCurveInitialReadDone = false;
+      }
+      this.lastBleDeviceKey = devKey;
+      this.lastBleDisconnectAtMs = 0;
       this.stopSimulation();
       this.addLog(
         'info',
@@ -840,6 +894,9 @@ export class BmsBleManager {
         JBD_COMMANDS.READ_HARDWARE_NAME,
         uk ? 'Зчитування імені пристрою' : 'Reading device hardware name'
       );
+
+      // One-shot EEPROM SoC curve + COVP/CUVP read on BMS connection
+      await this.readEepromMetaAndCurve();
 
       // Start polling
       this.startPolling();
@@ -892,6 +949,7 @@ export class BmsBleManager {
     this.gattServer = null;
     this.writeChar = null;
     this.notifyChar = null;
+    this.lastBleDisconnectAtMs = Date.now();
     this.hasLoadedEeprom = false;
 
     if (this.isUserInitiatedDisconnect || !this.autoReconnectEnabled) {
@@ -996,6 +1054,18 @@ export class BmsBleManager {
         this.isSimulationMode = false;
         const attemptsUsed = this.autoReconnectAttempts;
         this.autoReconnectAttempts = 0;
+        const longAbsence =
+          this.lastBleDisconnectAtMs > 0 &&
+          Date.now() - this.lastBleDisconnectAtMs >= BmsBleManager.BMS_LONG_ABSENCE_MS;
+        this.lastBleDisconnectAtMs = 0;
+        if (longAbsence || !this.eepromCurveInitialReadDone || !isValidSocCurve(this.bmsData.socCurveMv)) {
+          this.bmsData = {
+            ...this.bmsData,
+            socCurveRead: false,
+            socCurveMv: undefined,
+          };
+          this.eepromCurveInitialReadDone = false;
+        }
 
         this.addLog(
           'info',
@@ -1023,6 +1093,9 @@ export class BmsBleManager {
           JBD_COMMANDS.READ_HARDWARE_NAME,
           uk ? 'Зчитування імені пристрою' : 'Reading device hardware name'
         );
+        if (!this.eepromCurveInitialReadDone || !isValidSocCurve(this.bmsData.socCurveMv)) {
+          await this.readEepromMetaAndCurve();
+        }
         this.startPolling();
         this.notify();
         return;
@@ -1112,6 +1185,8 @@ export class BmsBleManager {
     capacityTotal: number;
     temperatures?: number[];
     cellVoltages?: number[];
+    socCurveMv?: number[];
+    socCurveRead?: boolean;
   }) {
     const rawCells = node.cellVoltages && node.cellVoltages.length > 0
       ? node.cellVoltages
@@ -1123,6 +1198,7 @@ export class BmsBleManager {
     }));
     const maxV = Math.max(...rawCells);
     const minV = Math.min(...rawCells);
+    const demoCurve = isValidSocCurve(node.socCurveMv) ? node.socCurveMv : getDemoSocCurve('LiFePO4');
     this.isSimulationMode = true;
     this.connectionState = 'connected';
     this.bmsData = {
@@ -1143,6 +1219,8 @@ export class BmsBleManager {
       deltaVoltage: Math.round((maxV - minV) * 1000),
       hardwareName: node.name,
       softwareVersion: 'v2.5 (DEMO)',
+      socCurveMv: demoCurve,
+      socCurveRead: true,
       lastUpdated: new Date(),
     };
     this.seedDemoHistory();
@@ -1226,6 +1304,8 @@ export class BmsBleManager {
     chem?: string;
     covpMv?: number;
     cuvpMv?: number;
+    socCurveMv?: number[];
+    socCurveRead?: boolean;
   }) {
     // If real Web Bluetooth hardware is connected, do not overwrite live BLE telemetry
     if (this.connectionState === 'connected' && !this.isSimulationMode) {
@@ -1281,6 +1361,17 @@ export class BmsBleManager {
     if (minV === 99) minV = 0;
     const deltaVoltage = cellCount > 0 ? Math.round((maxV - minV) * 1000) : 0;
 
+    const parsedCurve = parseSocCurveArray(rec.socCurveMv);
+    const hasExplicitCurveState = typeof rec.socCurveRead === 'boolean';
+    const nextCurveRead = hasExplicitCurveState
+      ? Boolean(rec.socCurveRead) && isValidSocCurve(parsedCurve)
+      : this.bmsData.socCurveRead;
+    const nextCurveMv = hasExplicitCurveState
+      ? nextCurveRead
+        ? parsedCurve
+        : undefined
+      : this.bmsData.socCurveMv;
+
     this.bmsData = {
       ...this.bmsData,
       totalVoltage: rec.total_voltage || 0,
@@ -1316,6 +1407,8 @@ export class BmsBleManager {
       chem: rec.chem,
       covpMv: rec.covpMv,
       cuvpMv: rec.cuvpMv,
+      socCurveMv: nextCurveMv,
+      socCurveRead: nextCurveRead,
       lastUpdated: new Date(tsMs),
     };
 
@@ -2372,6 +2465,127 @@ export class BmsBleManager {
     );
   }
 
+  public applyExternalEepromCurve(regsOrParams: Record<string, any>) {
+    if (this.connectionState === 'connected' && !this.isSimulationMode) {
+      return;
+    }
+    const curve = extractSocCurveFromParams(regsOrParams);
+    if (isValidSocCurve(curve)) {
+      this.bmsData = {
+        ...this.bmsData,
+        socCurveMv: curve,
+        socCurveRead: true,
+      };
+      this.notify();
+    }
+  }
+
+  /**
+   * One-shot read-only EEPROM query on direct Web BLE connect / long-absence reconnect:
+   * fetches COVP (0x24), CUVP (0x26), END_OF_VOLTAGE (0x13), and CAP_10..CAP_100.
+   */
+  public async readEepromMetaAndCurve(): Promise<void> {
+    if (this.isSimulationMode || !this.writeChar || this.connectionState !== 'connected' || this.isEepromBusy) {
+      return;
+    }
+    const uk = langManager.lang === 'uk';
+    this.isEepromBusy = true;
+    try {
+      await this.enterFactoryMode();
+      const readSafe = async (reg: number, fallback = 0): Promise<number> => {
+        try {
+          return await this.readEEPROMReg(reg);
+        } catch {
+          return fallback;
+        }
+      };
+
+      const covp = await readSafe(EEPROM_REGS.COVP);
+      const cuvp = await readSafe(EEPROM_REGS.CUVP);
+      const end_of_voltage = await readSafe(EEPROM_REGS.END_OF_VOLTAGE);
+      const cap_10 = await readSafe(EEPROM_REGS.CAP_10);
+      const cap_20 = await readSafe(EEPROM_REGS.CAP_20);
+      const cap_30 = await readSafe(EEPROM_REGS.CAP_30);
+      const cap_40 = await readSafe(EEPROM_REGS.CAP_40);
+      const cap_50 = await readSafe(EEPROM_REGS.CAP_50);
+      const cap_60 = await readSafe(EEPROM_REGS.CAP_60);
+      const cap_70 = await readSafe(EEPROM_REGS.CAP_70);
+      const cap_80 = await readSafe(EEPROM_REGS.CAP_80);
+      const cap_90 = await readSafe(EEPROM_REGS.CAP_90);
+      const cap_100 = await readSafe(EEPROM_REGS.CAP_100);
+
+      const curve = extractSocCurveFromParams({
+        end_of_voltage,
+        cap_10,
+        cap_20,
+        cap_30,
+        cap_40,
+        cap_50,
+        cap_60,
+        cap_70,
+        cap_80,
+        cap_90,
+        cap_100,
+      });
+      const curveValid = isValidSocCurve(curve);
+
+      const p: BmsParameters = {
+        ...this.parameters,
+        ...(covp > 0 ? { covp, cellOverVoltage: covp / 1000 } : {}),
+        ...(cuvp > 0 ? { cuvp, cellUnderVoltage: cuvp / 1000 } : {}),
+        end_of_voltage: end_of_voltage || this.parameters.end_of_voltage,
+        cap_10,
+        cap_20,
+        cap_30,
+        cap_40,
+        cap_50,
+        cap_60,
+        cap_70,
+        cap_80,
+        cap_90,
+        cap_100,
+      };
+      if (covp >= 3950) p.chemistry = 'Li-ion';
+      else if (covp >= 3350 && covp <= 3850) p.chemistry = 'LiFePO4';
+      else if (covp > 0 && covp <= 3000) p.chemistry = 'LTO';
+      this.parameters = p;
+
+      this.bmsData = {
+        ...this.bmsData,
+        covpMv: covp > 0 ? covp : this.bmsData.covpMv,
+        cuvpMv: cuvp > 0 ? cuvp : this.bmsData.cuvpMv,
+        chem:
+          p.chemistry && p.chemistry !== 'Custom' && p.chemistry !== 'unknown'
+            ? p.chemistry.toLowerCase()
+            : this.bmsData.chem,
+        socCurveMv: curveValid ? curve : this.bmsData.socCurveMv,
+        socCurveRead: curveValid || Boolean(this.bmsData.socCurveRead),
+      };
+      if (curveValid) {
+        this.eepromCurveInitialReadDone = true;
+      }
+      this.addLog(
+        'rx',
+        '',
+        uk
+          ? `Зчитано криву заряду EEPROM BMS (${curveValid ? 'OK' : 'порожня/неповна'})`
+          : `Read BMS EEPROM SoC curve (${curveValid ? 'OK' : 'incomplete'})`
+      );
+      this.notify();
+    } catch (e: any) {
+      this.addLog(
+        'error',
+        '',
+        uk
+          ? `Не вдалося зчитати криву EEPROM BMS: ${e?.message || e}`
+          : `Failed to read BMS EEPROM SoC curve: ${e?.message || e}`
+      );
+    } finally {
+      await this.exitFactoryModeWithoutSave();
+      this.isEepromBusy = false;
+    }
+  }
+
   /**
    * Read ALL 52 EEPROM configuration registers + 11 error counters (0xAA)
    * Supports Mode A (ESP32 HTTP GET /api/bms/eeprom) and Mode B (Direct BLE Factory Mode)
@@ -2630,6 +2844,11 @@ export class BmsBleManager {
 
     this.hasLoadedEeprom = true;
     this.parameters = p;
+    const socCurve = extractSocCurveFromParams(p);
+    const socCurveValid = isValidSocCurve(socCurve);
+    if (socCurveValid) {
+      this.eepromCurveInitialReadDone = true;
+    }
     this.bmsData = {
       ...this.bmsData,
       covpMv: covpMv > 0 ? covpMv : this.bmsData.covpMv,
@@ -2638,6 +2857,8 @@ export class BmsBleManager {
         p.chemistry && p.chemistry !== 'Custom'
           ? p.chemistry.toLowerCase()
           : this.bmsData.chem,
+      socCurveMv: socCurveValid ? socCurve : this.bmsData.socCurveMv,
+      socCurveRead: socCurveValid || Boolean(this.bmsData.socCurveRead),
     };
   }
 
@@ -2755,6 +2976,7 @@ export class BmsBleManager {
       if (!res.ok || data.error) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
+      esp32WifiService.applyEepromCurveForNode(nodeId, payload);
       this.addLog(
         'rx',
         `200 OK (/api/bms/eeprom?node=${nodeId})`,

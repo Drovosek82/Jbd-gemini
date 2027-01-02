@@ -1202,22 +1202,30 @@ static void _renderNodeDashboard() {
     int16_t barW = 10;
     int16_t gap = (SCRW - 28 - (numBars * barW)) / (numBars > 1 ? (numBars - 1) : 1);
     if (gap < 2) gap = 2;
-    float mnV = mnMv / 1000.0f;
-    float mxV = mxMv / 1000.0f;
-    float rng = (mxV - mnV) > 0.01f ? (mxV - mnV) : 0.05f;
+    bool hasCurve = conn && d.socCurveRead && isValidSocCurve(d.socCurveMv);
 
     if (yOff + 290 >= 0 && yOff + 260 < SPRITE_H) {
       for (uint8_t i = 0; i < numBars; i++) {
         float cv = d.cellVoltages[i];
         int16_t bx = 14 + i * (barW + gap);
         bool isBal = (i < 16) ? (((d.balanceStatus >> i) & 1) != 0) : false;
-        float pct = _clampVal((cv - (mnV - 0.02f)) / (rng + 0.04f), 0.12f, 1.0f);
-        int16_t bh = (int16_t)(22 * pct);
-        uint16_t bCol = isBal ? COLOR_YELLOW : _cellDevColor(fabsf(cv - meanV) * 1000.0f);
-        _spr->fillRect(bx, 262 + yOff + (22 - bh), barW, bh, bCol);
+        _spr->fillRect(bx, 262 + yOff, barW, 22, COLOR_BG);
+        if (hasCurve && cv > 0.1f) {
+          float cellSoc = computeCellSocFromCurve(cv, d.socCurveMv);
+          if (cellSoc >= 0.0f) {
+            float pct = _clampVal(cellSoc / 100.0f, 0.0f, 1.0f);
+            int16_t bh = (int16_t)lroundf(22.0f * pct);
+            if (bh > 0) {
+              uint16_t bCol = isBal ? COLOR_YELLOW : _cellDevColor(fabsf(cv - meanV) * 1000.0f);
+              _spr->fillRect(bx, 262 + yOff + (22 - bh), barW, bh, bCol);
+            }
+          }
+        }
       }
     }
-    _sprTextUi(yOff, 14, 285, STR_LBL_CELLS_DEV, COLOR_MUTED, TL_DATUM, UI_FONT_SM);
+    char cellLblClip[64];
+    _utf8TruncateWidth(hasCurve ? STR_LBL_CELLS_CHARGE : STR_WAIT_EEPROM_BMS, UI_FONT_SM, SCRW - 28, cellLblClip, sizeof(cellLblClip));
+    _sprTextUi(yOff, 14, 285, cellLblClip, hasCurve ? COLOR_MUTED : COLOR_YELLOW, TL_DATUM, UI_FONT_SM);
 
     _sprTextAscii(yOff, 10, 310, chBuf, COLOR_MUTED, ML_DATUM, &fonts::Font0);
     _drawPageDots(yOff, 0, 3, SCRW - 10, 310);
@@ -1247,7 +1255,7 @@ static void _renderNodeCells() {
   }
   float meanV = activeCnt > 0 ? (sumV / activeCnt) : 0.0f;
   float deltaMv = (activeCnt > 0 && mxV >= mnV) ? ((mxV - mnV) * 1000.0f) : 0.0f;
-  float span = (mxV - mnV) > 0.01f ? (mxV - mnV) : 0.04f;
+  bool hasCurve = sl.connected && d.socCurveRead && isValidSocCurve(d.socCurveMv);
 
   char hdrBuf[28];
   if (sl.virtualNodeId >= 2) {
@@ -1313,11 +1321,20 @@ static void _renderNodeCells() {
       int16_t barY = cellY + 18 + yOff;
       int16_t barW = cellW - 10;
       _spr->fillRoundRect(barX, barY, barW, 12, 3, COLOR_BG);
-      if (cv > 0.0f) {
-        float pct = _clampVal((cv - (mnV - 0.005f)) / (span + 0.01f), 0.2f, 1.0f);
-        int16_t fillW = (int16_t)(barW * pct);
-        if (fillW < 4) fillW = 4;
-        _spr->fillRoundRect(barX, barY, fillW, 12, 3, barCol);
+      if (cv > 0.1f && hasCurve) {
+        float cellSoc = computeCellSocFromCurve(cv, d.socCurveMv);
+        if (cellSoc >= 0.0f) {
+          float pct = _clampVal(cellSoc / 100.0f, 0.0f, 1.0f);
+          int16_t fillW = (int16_t)lroundf(barW * pct);
+          if (fillW > 0) {
+            if (fillW < 3) fillW = 3;
+            _spr->fillRoundRect(barX, barY, fillW, 12, 3, barCol);
+          }
+        } else {
+          _sprTextAscii(yOff, cellX + cellW / 2, cellY + 24, STR_CELL_WAIT_DASH, COLOR_MUTED, MC_DATUM, &fonts::Font0);
+        }
+      } else {
+        _sprTextAscii(yOff, cellX + cellW / 2, cellY + 24, STR_CELL_WAIT_DASH, COLOR_MUTED, MC_DATUM, &fonts::Font0);
       }
 
       char vStr[8];
@@ -1326,7 +1343,13 @@ static void _renderNodeCells() {
     }
 
     if (s == 3) {
-      _sprTextUi(yOff, 10, 310, avgBuf, COLOR_MUTED, ML_DATUM, UI_FONT_SM);
+      if (hasCurve) {
+        _sprTextUi(yOff, 10, 310, avgBuf, COLOR_MUTED, ML_DATUM, UI_FONT_SM);
+      } else {
+        char waitClip[64];
+        _utf8TruncateWidth(STR_WAIT_EEPROM_BMS, UI_FONT_SM, SCRW - 58, waitClip, sizeof(waitClip));
+        _sprTextUi(yOff, 10, 310, waitClip, COLOR_YELLOW, ML_DATUM, UI_FONT_SM);
+      }
       _drawPageDots(yOff, 1, 3, SCRW - 10, 310);
     }
 

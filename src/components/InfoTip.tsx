@@ -5,6 +5,7 @@ import { themeManager } from '../lib/themeManager';
 
 export type GlossaryKey =
   | 'soc'
+  | 'cellCharge'
   | 'deltaV'
   | 'balance'
   | 'eeprom'
@@ -18,6 +19,10 @@ const GLOSSARY: Record<'uk' | 'en', Record<GlossaryKey, { title: string; body: s
     soc: {
       title: 'SOC (рівень заряду)',
       body: 'Показує, скільки енергії залишилося в батареї у відсотках від її повної ємності (0% — розряджена, 100% — повна).',
+    },
+    cellCharge: {
+      title: 'Заряд комірки vs Дельта',
+      body: '«Заряд комірки» показує рівень кожної комірки виключно за таблицею напруг із EEPROM BMS (крива SoC). «Дельта» (ΔV) — це різниця між найвищою і найнижчою коміркою, яка відображає балансування.',
     },
     deltaV: {
       title: 'ΔV (різниця комірок)',
@@ -52,6 +57,10 @@ const GLOSSARY: Record<'uk' | 'en', Record<GlossaryKey, { title: string; body: s
     soc: {
       title: 'SOC (state of charge)',
       body: 'Shows how much energy remains in the battery as a percentage of full capacity (0% empty, 100% full).',
+    },
+    cellCharge: {
+      title: 'Cell charge vs Delta',
+      body: '"Cell charge" maps each cell strictly against the SoC voltage curve stored in BMS EEPROM. "Delta" (ΔV) is the spread between highest and lowest cells, showing balance health.',
     },
     deltaV: {
       title: 'ΔV (cell voltage spread)',

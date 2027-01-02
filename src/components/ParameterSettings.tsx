@@ -419,6 +419,7 @@ export const ParameterSettings: React.FC = () => {
           const merged = mergeRegsIntoParams(params, res.regs);
           setParams(merged);
           setBaselineParams(merged);
+          esp32WifiService.applyEepromCurveForNode(effectiveRemoteNode, res.regs);
           setStatusMsg(t.readSuccess);
           setTimeout(() => setStatusMsg(''), 4000);
         } catch (e: any) {
@@ -440,6 +441,9 @@ export const ParameterSettings: React.FC = () => {
       const snap = { ...loaded };
       setParams(snap);
       setBaselineParams(snap);
+      if (esp32WifiService.isConnected()) {
+        esp32WifiService.applyEepromCurveForNode(esp32WifiService.selectedNodeId, loaded as any);
+      }
       setStatusMsg(t.readSuccess);
       setTimeout(() => setStatusMsg(''), 4000);
     } catch (e: any) {
@@ -553,6 +557,7 @@ export const ParameterSettings: React.FC = () => {
         setParams(verifiedParams);
         setBaselineParams(verifiedParams);
         if (allMatch && writeRes.verified !== false) {
+          esp32WifiService.applyEepromCurveForNode(effectiveRemoteNode, verifyRes.regs);
           setRemoteExecPhase('verified');
           setRemoteExecMsg(tRemote.verifiedOk);
           setStatusMsg(tRemote.verifiedOk);

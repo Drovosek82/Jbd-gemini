@@ -152,8 +152,10 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 .cell.bal{border-color:var(--warn);background:rgba(251,191,36,.12);animation:pu 1.2s infinite}
 .cnum{font-size:10px;color:var(--mut);margin-bottom:2px}
 .cv{font-size:12px;font-weight:700;color:var(--txt)}
-.cbar{height:3px;background:var(--brd);border-radius:2px;margin-top:5px;overflow:hidden}
-.cbf{height:100%;background:var(--ac2);border-radius:2px}
+.cbar{height:4px;background:var(--brd);border-radius:2px;margin-top:5px;overflow:hidden;position:relative}
+.cbar.wait{height:12px;display:flex;align-items:center;justify-content:center}
+.cwait{font-size:9px;line-height:1;color:var(--mut);font-weight:700}
+.cbf{height:100%;background:var(--ac2);border-radius:2px;transition:width .25s ease}
 .cell.lo .cbf,.cell.bal .cbf{background:var(--warn)}
 .bal-icon{font-size:9px;color:var(--warn);float:right}
 .trow{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
@@ -773,8 +775,12 @@ function gNav(id, el) {
   </div>
 
   <div class="box" style="margin-bottom:14px">
-    <div class="stitle"><span>{{Комірки||Cells}}</span></div>
-    <div class="cell-mm num" id="cellStats">{{Мін||Min}}: <b>--</b> · {{Макс||Max}}: <b>--</b> · {{Дельта||Delta}}: <b>--</b></div>
+    <div class="stitle">
+      <span>{{Комірки||Cells}}</span>
+      <span class="ssub" id="cellBarLegend" title="{{Смужка під коміркою показує заряд комірки за кривою з EEPROM BMS; «Дельта» показує різницю між найбільшою і найменшою напругою||The bar below each cell shows cell charge from the BMS EEPROM curve; 'Delta' shows the voltage spread between highest and lowest cell}}">{{Заряд комірки (EEPROM) · Дельта = макс−мін||Cell charge (EEPROM) · Delta = max−min}}</span>
+    </div>
+    <div class="cell-mm num" id="cellStats" title="{{Найменша, найбільша напруга та Дельта (різниця між ними для контролю балансування)||Lowest and highest cell voltage and Delta (spread between them for balancing check)}}">{{Мін||Min}}: <b>--</b> · {{Макс||Max}}: <b>--</b> · {{Дельта||Delta}}: <b>--</b></div>
+    <div id="cellCurveWait" style="display:none;margin-bottom:8px;font-size:11px;color:var(--warn)" title="{{Очікування даних з EEPROM BMS||Waiting for BMS EEPROM data}}">⏳ {{Очікування даних з EEPROM BMS||Waiting for BMS EEPROM data}}</div>
     <div class="cgrid" id="cellGrid">
       <div style="color:var(--mut);font-size:11px;grid-column:1/-1">{{BMS не підключено||BMS not connected}}</div>
     </div>
@@ -3842,11 +3848,63 @@ function selectNode(n) {
   pollData();
 }
 
-function renderCells(cvs, balLow, balHigh, cellCount) {
+let localSocCurveMap = {};
+function getCurrentCurveTargetKey() {
+  return currentRole === 1 ? ('s' + selectedNodeSlot) : ('n' + selectedNode);
+}
+function eepromObjToCurve(d) {
+  if (!d) return null;
+  const n = k => {
+    const v = Number(d[k]);
+    return (Number.isFinite(v) && v >= 1000 && v <= 5000) ? Math.round(v) : 0;
+  };
+  const c10 = n('cap_10');
+  const rawEnd = n('end_of_voltage');
+  const c0 = (rawEnd >= 1000 && rawEnd <= 4500 && (c10 < 1000 || rawEnd <= c10)) ? rawEnd : 0;
+  return [c0, c10, n('cap_20'), n('cap_30'), n('cap_40'), n('cap_50'), n('cap_60'), n('cap_70'), n('cap_80'), n('cap_90'), n('cap_100')];
+}
+function isValidSocCurve(arr) {
+  if (!Array.isArray(arr) || arr.length < 11) return false;
+  let cnt = 0, mn = 99999, mx = 0;
+  for (let i = 0; i < 11; i++) {
+    const v = Number(arr[i]);
+    if (Number.isFinite(v) && v >= 1000 && v <= 5000) {
+      cnt++;
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+    }
+  }
+  return cnt >= 2 && (mx - mn) >= 10;
+}
+function computeCellSocPct(cellV, curve) {
+  if (!Number.isFinite(cellV) || cellV <= 0.1 || cellV > 5.5 || !isValidSocCurve(curve)) return null;
+  const pts = [];
+  for (let i = 0; i < 11; i++) {
+    const mv = Number(curve[i]);
+    if (Number.isFinite(mv) && mv >= 1000 && mv <= 5000) pts.push({ pct: i * 10, mv });
+  }
+  if (pts.length < 2) return null;
+  pts.sort((a, b) => a.mv !== b.mv ? (a.mv - b.mv) : (a.pct - b.pct));
+  if (pts[pts.length - 1].mv - pts[0].mv < 10) return null;
+  const mv = cellV * 1000;
+  if (mv <= pts[0].mv) return pts[0].pct;
+  if (mv >= pts[pts.length - 1].mv) return pts[pts.length - 1].pct;
+  for (let k = 0; k < pts.length - 1; k++) {
+    if (mv >= pts[k].mv && mv <= pts[k + 1].mv) {
+      const dv = pts[k + 1].mv - pts[k].mv;
+      if (dv < 0.5) return pts[k].pct;
+      const pct = pts[k].pct + ((mv - pts[k].mv) / dv) * (pts[k + 1].pct - pts[k].pct);
+      return Math.max(0, Math.min(100, pct));
+    }
+  }
+  return pts[pts.length - 1].pct;
+}
+
+function renderCells(cvs, balLow, balHigh, cellCount, socCurve, socCurveReady) {
   const g = document.getElementById('cellGrid');
   if (!g) return;
   const n = cellCount || cvs.length;
-  const mn = Math.min(...cvs), mx = Math.max(...cvs), rng = mx - mn || .001;
+  const mn = Math.min(...cvs), mx = Math.max(...cvs);
   const dMv = ((mx - mn) * 1000).toFixed(0);
   const cc = document.getElementById('cellChip');
   if (cc) cc.textContent = n + ' {{клітин||cells}} · Δ ' + dMv + ' {{мВ||mV}}';
@@ -3855,17 +3913,47 @@ function renderCells(cvs, balLow, balHigh, cellCount) {
   if (vd && onlineAggCnt <= 1) vd.textContent = 'Δ: ' + dMv + ' {{мВ||mV}}';
   const cs = document.getElementById('cellStats');
   if (cs) cs.innerHTML = '{{Мін||Min}}: <b>' + mn.toFixed(3) + ' V</b> · {{Макс||Max}}: <b>' + mx.toFixed(3) + ' V</b> · {{Дельта||Delta}}: <b>' + dMv + ' {{мВ||mV}}</b>';
+  const hasCurve = !!(socCurveReady && isValidSocCurve(socCurve));
+  const waitEl = document.getElementById('cellCurveWait');
+  if (waitEl) waitEl.style.display = hasCurve ? 'none' : 'block';
   const balAny = (balLow > 0 || balHigh > 0);
   const bi = document.getElementById('balInd');
   if (bi) bi.style.display = balAny ? '' : 'none';
   if (g.children.length !== cvs.length) {
-    g.innerHTML = cvs.map((_,i) => `<div class="cell" id="cl${i}"><div class="cnum">C${i+1} <span class="bal-icon" id="bi${i}" style="display:none">⚡</span></div><div class="cv" id="cv${i}">--</div><div class="cbar"><div class="cbf" id="cb${i}" style="width:0%"></div></div></div>`).join('');
+    g.innerHTML = cvs.map((_,i) => `<div class="cell" id="cl${i}"><div class="cnum">C${i+1} <span class="bal-icon" id="bi${i}" style="display:none">⚡</span></div><div class="cv" id="cv${i}">--</div><div class="cbar" id="cbar${i}"><div class="cbf" id="cb${i}" style="width:0%"></div><span class="cwait" id="cw${i}" style="display:none">—</span></div></div>`).join('');
   }
   cvs.forEach((v, i) => {
     const isBal = i < 16 ? ((balLow >> i) & 1) : ((balHigh >> (i-16)) & 1);
     document.getElementById('cl' + i).className = 'cell' + (isBal ? ' bal' : v===mx ? ' hi' : v===mn ? ' lo' : '');
     document.getElementById('cv'+i).textContent = v.toFixed(3);
-    document.getElementById('cb'+i).style.width = (((v-mn)/rng)*100).toFixed(1) + '%';
+    const barWrap = document.getElementById('cbar' + i);
+    const barFill = document.getElementById('cb' + i);
+    const waitDash = document.getElementById('cw' + i);
+    const cellPct = hasCurve ? computeCellSocPct(v, socCurve) : null;
+    if (cellPct !== null) {
+      if (barWrap) {
+        barWrap.className = 'cbar';
+        barWrap.title = '{{Заряд комірки||Cell charge}}: ' + Math.round(cellPct) + '% ({{за кривою EEPROM BMS||from BMS EEPROM curve}})';
+      }
+      if (barFill) {
+        barFill.style.display = '';
+        barFill.style.width = cellPct.toFixed(1) + '%';
+      }
+      if (waitDash) waitDash.style.display = 'none';
+    } else {
+      if (barWrap) {
+        barWrap.className = 'cbar wait';
+        barWrap.title = '{{Очікування даних з EEPROM BMS||Waiting for BMS EEPROM data}}';
+      }
+      if (barFill) {
+        barFill.style.width = '0%';
+        barFill.style.display = 'none';
+      }
+      if (waitDash) {
+        waitDash.textContent = '—';
+        waitDash.style.display = '';
+      }
+    }
     const biEl = document.getElementById('bi'+i);
     if (biEl) biEl.style.display = isBal ? '' : 'none';
   });
@@ -4727,6 +4815,11 @@ function loadEEPROM() {
       }
       dismissEepromErr();
       applyEEPROMToUI(d);
+      const readCurve = eepromObjToCurve(d);
+      if (isValidSocCurve(readCurve)) {
+        localSocCurveMap[getCurrentCurveTargetKey()] = readCurve;
+      }
+      setTimeout(pollData, 150);
       toast('✓ {{EEPROM зчитано успішно||EEPROM read OK}}', 'ok');
     })
     .catch(err => {
@@ -4766,6 +4859,11 @@ function saveEEPROM() {
         return;
       }
       dismissEepromErr();
+      const savedCurve = eepromObjToCurve(payload);
+      if (isValidSocCurve(savedCurve)) {
+        localSocCurveMap[getCurrentCurveTargetKey()] = savedCurve;
+      }
+      setTimeout(pollData, 150);
       toast('✓ {{EEPROM успішно записано!||EEPROM saved successfully!}}', 'ok');
     })
     .catch(err => {
@@ -5064,11 +5162,20 @@ function render(d) {
   }
   const tCnt = bmsOk ? (d.tempSensorCount !== undefined ? Number(d.tempSensorCount) : (Array.isArray(d.temperatures) ? d.temperatures.length : 0)) : 0;
   renderTemps(bmsOk ? d.temperatures : [], tCnt);
+  const curveKey = getCurrentCurveTargetKey();
+  if (!bmsOk) delete localSocCurveMap[curveKey];
+  if (bmsOk && d.socCurveRead && isValidSocCurve(d.socCurveMv)) {
+    localSocCurveMap[curveKey] = d.socCurveMv;
+  }
+  const activeCurve = (d.socCurveRead && isValidSocCurve(d.socCurveMv)) ? d.socCurveMv : localSocCurveMap[curveKey];
+  const activeCurveReady = !!(bmsOk && isValidSocCurve(activeCurve));
   if (bmsOk && d.cellVoltages && d.cellVoltages.length) {
-    renderCells(d.cellVoltages, d.balanceStatus??0, d.balanceStatusHigh??0, d.cellCount??d.cellVoltages.length);
+    renderCells(d.cellVoltages, d.balanceStatus??0, d.balanceStatusHigh??0, d.cellCount??d.cellVoltages.length, activeCurve, activeCurveReady);
   } else {
     const cg = document.getElementById('cellGrid');
     if (cg) cg.innerHTML = '<div style="color:var(--mut);font-size:11px;grid-column:1/-1">{{BMS не підключено||BMS not connected}}</div>';
+    const waitEl = document.getElementById('cellCurveWait');
+    if (waitEl) waitEl.style.display = 'none';
     const cc = document.getElementById('cellChip'); if (cc) cc.textContent = '-- {{клітин||cells}}';
     const cs = document.getElementById('cellStats'); if (cs) cs.innerHTML = '{{Мін||Min}}: <b>--</b> · {{Макс||Max}}: <b>--</b> · {{Дельта||Delta}}: <b>--</b>';
   }

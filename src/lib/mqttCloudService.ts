@@ -12,6 +12,7 @@ import {
   normalizeUnifiedOtaPhase,
 } from './esp32WifiService';
 import { bleManager } from './bleManager';
+import { isValidSocCurve, parseSocCurveArray } from './batteryChemistry';
 import { langManager, translations } from './i18n';
 import {
   LS_KEYS,
@@ -2160,6 +2161,17 @@ class MqttCloudService {
         chem: typeof n.chem === 'string' ? n.chem.trim() : undefined,
         covpMv: typeof n.covpMv === 'number' ? Number(n.covpMv) : undefined,
         cuvpMv: typeof n.cuvpMv === 'number' ? Number(n.cuvpMv) : undefined,
+        ...(() => {
+          const rawCurve = parseSocCurveArray(n.socCurveMv);
+          const hasFlag = typeof n.socCurveRead === 'boolean';
+          const ready = hasFlag
+            ? Boolean(n.socCurveRead) && isValidSocCurve(rawCurve)
+            : prevNode?.socCurveRead;
+          return {
+            socCurveRead: ready,
+            socCurveMv: ready ? (rawCurve || prevNode?.socCurveMv) : undefined,
+          };
+        })(),
         mac: isExplicitlyUnboundEmptyRemote
           ? ''
           : (typeof n.boundMac === 'string' && n.boundMac.trim())
@@ -2220,6 +2232,8 @@ class MqttCloudService {
           chem: active.chem,
           covpMv: active.covpMv,
           cuvpMv: active.cuvpMv,
+          socCurveRead: active.socCurveRead,
+          socCurveMv: active.socCurveMv,
         });
       } else if (!isDirectBle) {
         bleManager.resetToZero(

@@ -200,3 +200,115 @@ export function resolveCellChemistry(input: {
     isUnknown: true,
   };
 }
+
+export const SOC_CURVE_PERCENTAGES = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100] as const;
+
+export function extractSocCurveFromParams(
+  params?: Partial<{
+    end_of_voltage: number;
+    cap_10: number;
+    cap_20: number;
+    cap_30: number;
+    cap_40: number;
+    cap_50: number;
+    cap_60: number;
+    cap_70: number;
+    cap_80: number;
+    cap_90: number;
+    cap_100: number;
+  }> | null
+): number[] | undefined {
+  if (!params) return undefined;
+  const normMv = (v: unknown): number => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 1000 && n <= 5000 ? Math.round(n) : 0;
+  };
+  const cap10 = normMv(params.cap_10);
+  const rawEnd = normMv(params.end_of_voltage);
+  // Register 0x13 (end_of_voltage) can be pack-level on some JBD models (e.g. 40000 mV).
+  // Use it as 0% cell point only when it is in single-cell range and <= cap_10.
+  const p0 = rawEnd >= 1000 && rawEnd <= 4500 && (cap10 < 1000 || rawEnd <= cap10) ? rawEnd : 0;
+  return [
+    p0,
+    cap10,
+    normMv(params.cap_20),
+    normMv(params.cap_30),
+    normMv(params.cap_40),
+    normMv(params.cap_50),
+    normMv(params.cap_60),
+    normMv(params.cap_70),
+    normMv(params.cap_80),
+    normMv(params.cap_90),
+    normMv(params.cap_100),
+  ];
+}
+
+export function parseSocCurveArray(raw: unknown): number[] | undefined {
+  if (!Array.isArray(raw) || raw.length < 11) return undefined;
+  const out: number[] = [];
+  for (let i = 0; i < 11; i++) {
+    const n = Number(raw[i]);
+    out.push(Number.isFinite(n) && n >= 1000 && n <= 5000 ? Math.round(n) : 0);
+  }
+  return out;
+}
+
+export function isValidSocCurve(curve?: number[] | null): boolean {
+  if (!Array.isArray(curve) || curve.length < 11) return false;
+  let validCnt = 0;
+  let minV = Number.POSITIVE_INFINITY;
+  let maxV = 0;
+  for (let i = 0; i < 11; i++) {
+    const v = Number(curve[i]);
+    if (Number.isFinite(v) && v >= 1000 && v <= 5000) {
+      validCnt++;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+  }
+  return validCnt >= 2 && maxV - minV >= 10;
+}
+
+export function getSocCurveBoundsMv(curve?: number[] | null): { minMv: number; maxMv: number } | null {
+  if (!isValidSocCurve(curve)) return null;
+  let minMv = Number.POSITIVE_INFINITY;
+  let maxMv = 0;
+  for (let i = 0; i < 11; i++) {
+    const v = Number(curve![i]);
+    if (Number.isFinite(v) && v >= 1000 && v <= 5000) {
+      if (v < minMv) minMv = v;
+      if (v > maxMv) maxMv = v;
+    }
+  }
+  return Number.isFinite(minMv) && maxMv > minMv ? { minMv, maxMv } : null;
+}
+
+export function computeCellSocFromCurve(cellVoltageV: number, curve?: number[] | null): number | null {
+  if (!Number.isFinite(cellVoltageV) || cellVoltageV <= 0.1 || cellVoltageV > 5.5) return null;
+  if (!isValidSocCurve(curve)) return null;
+  const pts: { pct: number; mv: number }[] = [];
+  for (let i = 0; i < 11; i++) {
+    const mv = Number(curve![i]);
+    if (Number.isFinite(mv) && mv >= 1000 && mv <= 5000) {
+      pts.push({ pct: SOC_CURVE_PERCENTAGES[i], mv });
+    }
+  }
+  if (pts.length < 2) return null;
+  pts.sort((a, b) => (a.mv !== b.mv ? a.mv - b.mv : a.pct - b.pct));
+  if (pts[pts.length - 1].mv - pts[0].mv < 10) return null;
+
+  const mv = cellVoltageV * 1000;
+  if (mv <= pts[0].mv) return pts[0].pct;
+  if (mv >= pts[pts.length - 1].mv) return pts[pts.length - 1].pct;
+
+  for (let k = 0; k < pts.length - 1; k++) {
+    if (mv >= pts[k].mv && mv <= pts[k + 1].mv) {
+      const dv = pts[k + 1].mv - pts[k].mv;
+      if (dv < 0.5) return pts[k].pct;
+      const pct = pts[k].pct + ((mv - pts[k].mv) / dv) * (pts[k + 1].pct - pts[k].pct);
+      return Math.max(0, Math.min(100, pct));
+    }
+  }
+  return pts[pts.length - 1].pct;
+}
+

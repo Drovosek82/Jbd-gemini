@@ -134,6 +134,9 @@ inline bool readLocalEeprom(int slotIdx, int logNodeId, uint16_t regs[MESH_EEPRO
     sl.data.chemCode = resolveEffectiveChemistry(regs[20], regs[22], sl.data.cellVoltages, sl.data.cellCount);
     sl.data.eepromRead = true;
   }
+  extractSocCurveFromRegs(regs, sl.data.socCurveMv);
+  sl.data.socCurveRead = isValidSocCurve(sl.data.socCurveMv);
+  sl.eepromPending = false;
 
   eepromGuard.commitAndExit(false);
   outStatus = 0;
@@ -217,6 +220,24 @@ inline bool writeLocalEeprom(int slotIdx, int logNodeId, const uint16_t regs[MES
                                                    sl.data.cellVoltages, sl.data.cellCount);
       sl.data.eepromRead = true;
     }
+    if ((writeMask >> 52) & 1ULL) sl.data.socCurveMv[1]  = regs[52];
+    if ((writeMask >> 37) & 1ULL) sl.data.socCurveMv[2]  = regs[37];
+    if ((writeMask >> 51) & 1ULL) sl.data.socCurveMv[3]  = regs[51];
+    if ((writeMask >> 36) & 1ULL) sl.data.socCurveMv[4]  = regs[36];
+    if ((writeMask >> 50) & 1ULL) sl.data.socCurveMv[5]  = regs[50];
+    if ((writeMask >> 35) & 1ULL) sl.data.socCurveMv[6]  = regs[35];
+    if ((writeMask >> 49) & 1ULL) sl.data.socCurveMv[7]  = regs[49];
+    if ((writeMask >> 34) & 1ULL) sl.data.socCurveMv[8]  = regs[34];
+    if ((writeMask >> 48) & 1ULL) sl.data.socCurveMv[9]  = regs[48];
+    if ((writeMask >> 53) & 1ULL) sl.data.socCurveMv[10] = regs[53];
+    if ((writeMask >> 3)  & 1ULL) {
+      uint16_t endV = regs[3];
+      uint16_t cap10 = sl.data.socCurveMv[1];
+      sl.data.socCurveMv[0] = (endV >= 1000 && endV <= 4500 && (cap10 < 1000 || endV <= cap10)) ? endV : 0;
+    }
+    sl.data.socCurveRead = isValidSocCurve(sl.data.socCurveMv);
+    // Schedule one-shot verify read on next idle poll cycle to confirm persisted BMS EEPROM
+    sl.eepromPending = true;
     eepromGuard.commitAndExit(true);
     lastBmsWriteTimeMs = millis();
     outStatus = 0;
@@ -281,6 +302,8 @@ struct MeshBasicInfoPayload {
   uint16_t covpMv;      // EEPROM REG_COVP (0x24) in mV, 0 = unread
   uint16_t cuvpMv;      // EEPROM REG_CUVP (0x26) in mV, 0 = unread
   uint8_t  chemCode;    // 0=unknown, 1=li-ion, 2=lifepo4, 3=lto
+  uint16_t socCurveMv[SOC_CURVE_POINTS]; // [0]=0% (end_of_voltage if cell-level), [1..10]=10%..100% mV
+  uint8_t  socCurveRead; // 1 = valid BMS EEPROM SoC voltage curve
 };
 static_assert(sizeof(MeshHeader) + sizeof(MeshBasicInfoPayload) <= 250, "MeshBasicInfoPayload exceeds ESP-NOW 250B limit");
 
@@ -589,6 +612,9 @@ struct HubNodeState {
   uint16_t covpMv;
   uint16_t cuvpMv;
   uint8_t  chemCode;
+  uint16_t socCurveMv[SOC_CURVE_POINTS];
+  bool     socCurveRead;
+  unsigned long bmsOfflineSinceMs;
 };
 
 #define HUB_HISTORY_CAP 720 // 6 hours @ 30s per node
@@ -800,6 +826,12 @@ inline bool forgetHubNode(uint8_t nodeId) {
     hubNodes[idx].hasData = false;
     hubNodes[idx].bmsConnected = false;
     hubNodes[idx].lastSeenMs = 0;
+    hubNodes[idx].bmsOfflineSinceMs = 0;
+    hubNodes[idx].covpMv = 0;
+    hubNodes[idx].cuvpMv = 0;
+    hubNodes[idx].chemCode = CHEM_UNKNOWN;
+    memset(hubNodes[idx].socCurveMv, 0, sizeof(hubNodes[idx].socCurveMv));
+    hubNodes[idx].socCurveRead = false;
     hubNodes[idx].bmsName[0] = '\0';
     snprintf(hubNodes[idx].name, sizeof(hubNodes[idx].name), "Node-%d", (int)nodeId);
   }
@@ -824,6 +856,60 @@ inline bool forgetHubNode(uint8_t nodeId) {
   clearHubSlotConflictsForNode(nodeId);
   Serial.printf("[Hub] Node #%u forgotten (mask=0x%03X)\n", (unsigned)nodeId, (unsigned)hubKnownMask);
   return true;
+}
+
+inline void updateHubNodeEepromFromRegs(uint8_t targetNode, const uint16_t regs[MESH_EEPROM_REGS], uint64_t writeMask = ~0ULL) {
+  if (hubNodes == nullptr || targetNode < 1 || targetNode > MESH_MAX_NODES || !regs) return;
+  HubNodeState& st = hubNodes[targetNode - 1];
+  if ((writeMask >> 20) & 1ULL) st.covpMv = regs[20];
+  if ((writeMask >> 22) & 1ULL) st.cuvpMv = regs[22];
+  st.chemCode = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
+  if (writeMask == ~0ULL) {
+    extractSocCurveFromRegs(regs, st.socCurveMv);
+  } else {
+    if ((writeMask >> 52) & 1ULL) st.socCurveMv[1]  = regs[52];
+    if ((writeMask >> 37) & 1ULL) st.socCurveMv[2]  = regs[37];
+    if ((writeMask >> 51) & 1ULL) st.socCurveMv[3]  = regs[51];
+    if ((writeMask >> 36) & 1ULL) st.socCurveMv[4]  = regs[36];
+    if ((writeMask >> 50) & 1ULL) st.socCurveMv[5]  = regs[50];
+    if ((writeMask >> 35) & 1ULL) st.socCurveMv[6]  = regs[35];
+    if ((writeMask >> 49) & 1ULL) st.socCurveMv[7]  = regs[49];
+    if ((writeMask >> 34) & 1ULL) st.socCurveMv[8]  = regs[34];
+    if ((writeMask >> 48) & 1ULL) st.socCurveMv[9]  = regs[48];
+    if ((writeMask >> 53) & 1ULL) st.socCurveMv[10] = regs[53];
+    if ((writeMask >> 3)  & 1ULL) {
+      uint16_t endV = regs[3];
+      uint16_t cap10 = st.socCurveMv[1];
+      st.socCurveMv[0] = (endV >= 1000 && endV <= 4500 && (cap10 < 1000 || endV <= cap10)) ? endV : 0;
+    }
+  }
+  st.socCurveRead = isValidSocCurve(st.socCurveMv);
+}
+
+inline void checkHubNodesBmsAbsence(unsigned long nowMs) {
+  if (hubNodes == nullptr) return;
+  for (int i = 0; i < MESH_MAX_NODES; i++) {
+    HubNodeState& st = hubNodes[i];
+    bool nodeOnline = isHubNodeOnline((uint8_t)i);
+    bool bmsActive = nodeOnline && st.bmsConnected;
+    if (bmsActive) {
+      st.bmsOfflineSinceMs = 0;
+      continue;
+    }
+    if (st.bmsOfflineSinceMs == 0) {
+      if (st.hasData || st.socCurveRead) {
+        st.bmsOfflineSinceMs = (st.lastSeenMs > 0 && !nodeOnline) ? st.lastSeenMs : nowMs;
+      }
+    } else if ((nowMs - st.bmsOfflineSinceMs) >= BMS_LONG_ABSENCE_MS) {
+      if (st.socCurveRead || st.covpMv != 0 || st.cuvpMv != 0) {
+        st.covpMv = 0;
+        st.cuvpMv = 0;
+        st.chemCode = CHEM_UNKNOWN;
+        memset(st.socCurveMv, 0, sizeof(st.socCurveMv));
+        st.socCurveRead = false;
+      }
+    }
+  }
 }
 
 // ─── Hub Network ESP32 Device Registry (up to 16 entries, keyed by MAC) ───
@@ -3001,6 +3087,20 @@ inline void _onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
     } else {
       st.chemCode = CHEM_UNKNOWN;
     }
+    if (st.bmsConnected) {
+      st.bmsOfflineSinceMs = 0;
+    } else if (st.bmsOfflineSinceMs == 0) {
+      st.bmsOfflineSinceMs = millis();
+    }
+    if (payloadLen >= offsetof(MeshBasicInfoPayload, socCurveRead) + sizeof(uint8_t)) {
+      if (p.socCurveRead != 0 && isValidSocCurve(p.socCurveMv)) {
+        memcpy(st.socCurveMv, p.socCurveMv, sizeof(st.socCurveMv));
+        st.socCurveRead = true;
+      } else if (st.bmsConnected || (st.bmsOfflineSinceMs > 0 && (millis() - st.bmsOfflineSinceMs) >= BMS_LONG_ABSENCE_MS)) {
+        memset(st.socCurveMv, 0, sizeof(st.socCurveMv));
+        st.socCurveRead = false;
+      }
+    }
     st.chemCode = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
     // Mark battery slot known so if BMS disconnects (while slot stays enabled), Hub warns the user
     markHubNodeKnown(hdr.nodeId);
@@ -3211,6 +3311,8 @@ inline void meshBroadcastTelemetry(int slotIdx) {
     info.covpMv = d.covpMv;
     info.cuvpMv = d.cuvpMv;
     info.chemCode = resolveEffectiveChemistry(d.covpMv, d.cuvpMv, d.cellVoltages, d.cellCount);
+    memcpy(info.socCurveMv, d.socCurveMv, sizeof(info.socCurveMv));
+    info.socCurveRead = d.socCurveRead ? 1 : 0;
     xSemaphoreGive(bmsDataMutex);
   }
 
@@ -3716,11 +3818,17 @@ inline void processPendingNodeCommand() {
       ack.hasEeprom = ok ? 1 : 0;
       sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack,
                      ok ? sizeof(MeshAckPayload) : 5);
+      if (ok && sl.connected) {
+        meshBroadcastTelemetry(slotIdx);
+      }
     } else {
       bool ok = writeLocalEeprom(slotIdx, (int)replyId, cmd.regs, cmd.writeMask, st);
       ack.status = st;
       ack.hasEeprom = 0;
       sendMeshPacket(MSG_ACK_RESP, replyId, MESH_MAX_TTL, &ack, 5);
+      if (ok && sl.connected) {
+        meshBroadcastTelemetry(slotIdx);
+      }
     }
   }
 }
@@ -3836,6 +3944,7 @@ inline bool sendMeshEepromReadAndWait(uint8_t targetNode, uint16_t outRegs[MESH_
       if (outStatus == 0 && hubAckData.hasEeprom) {
         memcpy(outRegs, hubAckData.regs, sizeof(uint16_t) * MESH_EEPROM_REGS);
         memcpy(outErrors, hubAckData.errorCounts, sizeof(uint16_t) * MESH_ERROR_CNTS);
+        updateHubNodeEepromFromRegs(targetNode, outRegs, ~0ULL);
         unsigned long dur = millis() - t0;
         Serial.printf("[EEPROM] READ node=%u slot=-1 ok dur=%lums regs=%d\n",
                       (unsigned)targetNode, dur, MESH_EEPROM_REGS);
@@ -3914,6 +4023,7 @@ inline bool sendMeshEepromWriteAndWait(uint8_t targetNode, const uint16_t inRegs
       bool ok = (outStatus == 0);
       unsigned long dur = millis() - t0;
       if (ok) {
+        updateHubNodeEepromFromRegs(targetNode, inRegs, writeMask);
         Serial.printf("[EEPROM] WRITE node=%u slot=-1 ok dur=%lums regs=%u\n",
                       (unsigned)targetNode, dur, (unsigned)targetRegsCnt);
         diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "EEPROM W n=%u ok r=%u %lums",
@@ -4273,6 +4383,7 @@ inline void handleMesh() {
   static unsigned long lastHb = 0;
   if (now - lastHb >= HUB_HEARTBEAT_INTERVAL) {
     lastHb = now;
+    checkHubNodesBmsAbsence(now);
     sendHubHeartbeatDual(now, hasHubUnconfirmedBoundOrLegacyNode());
   }
 
@@ -4317,6 +4428,12 @@ inline void handleMesh() {
       bmsData.softwareVersion = st.softwareVersion;
       bmsData.tempSensorCount = st.tempSensorCount;
       bmsData.productionDate = String(st.prodDate);
+      bmsData.covpMv = st.covpMv;
+      bmsData.cuvpMv = st.cuvpMv;
+      bmsData.chemCode = st.chemCode;
+      bmsData.eepromRead = (st.covpMv > 0);
+      memcpy(bmsData.socCurveMv, st.socCurveMv, sizeof(bmsData.socCurveMv));
+      bmsData.socCurveRead = st.socCurveRead;
       memcpy(bmsData.cellVoltages, st.cellVoltages, sizeof(bmsData.cellVoltages));
       memcpy(bmsData.temperatures, st.temperatures, sizeof(bmsData.temperatures));
       xSemaphoreGive(bmsDataMutex);

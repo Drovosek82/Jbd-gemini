@@ -517,7 +517,7 @@ inline void mqttPublishState() {
     mqttClient.setBufferSize(MQTT_MIN_BUFFER_SIZE);
   }
 
-  PSRAM_JSON_DOC(doc, 24576);
+  PSRAM_JSON_DOC(doc, 32768);
   doc["hubId"] = getHardwareHubId();
   doc["role"] = deviceRole;
   doc["channel"] = hubChannel;
@@ -609,7 +609,7 @@ inline void mqttPublishState() {
       if (!isReserved && !known && !online) {
         continue;
       }
-      PSRAM_JSON_DOC(batDoc, 2048);
+      PSRAM_JSON_DOC(batDoc, 3072);
       JsonObject o = batDoc.to<JsonObject>();
       o["id"] = i + 1;
       if (isLocalHubSlot) o["local"] = true;
@@ -670,6 +670,11 @@ inline void mqttPublishState() {
       o["chem"] = chemCodeToStr(effChem);
       o["covpMv"] = st.covpMv;
       o["cuvpMv"] = st.cuvpMv;
+      o["socCurveRead"] = st.socCurveRead;
+      if (st.socCurveRead) {
+        JsonArray scArr = o.createNestedArray("socCurveMv");
+        for (int ci = 0; ci < SOC_CURVE_POINTS; ci++) scArr.add(st.socCurveMv[ci]);
+      }
       const HubDeviceEntry* anyDev = liveDev ? liveDev : ((!isLocalHubSlot && devMacPtr != nullptr) ? findHubDeviceByMacAny(devMacPtr) : nullptr);
       o["bound"] = !isLocalHubSlot && hasRemoteOwner;
       if (!isLocalHubSlot && devMacPtr != nullptr) {
@@ -3128,6 +3133,9 @@ inline void processPendingMqttCommand() {
         mqttPublishCmdResult(cmdId, "eeprom_read", n, false, false, mapEepromErr(status, "espnow_timeout"));
         return;
       }
+      if (n == 1 && hubLocalBatEnabled) {
+        updateHubNodeEepromFromRegs(1, regs, ~0ULL);
+      }
       StaticJsonDocument<2560> regsDoc;
       eepromRegsToJson(regs, errs, regsDoc);
       mqttPublishCmdResult(cmdId, "eeprom_read", n, true, true, "", &regsDoc);
@@ -3333,6 +3341,10 @@ inline void processPendingMqttCommand() {
       }
       if (allMatch) {
         Serial.println("[EEPROM] Verification passed");
+        updateHubNodeEepromFromRegs((uint8_t)n, verifyRegs, ~0ULL);
+        if (n == 1 && hubLocalBatEnabled) {
+          bmsSlots[0].eepromPending = false;
+        }
         mqttPublishCmdResult(cmdId, "eeprom_write", n, true, true, "",
                              nullptr, &oldValuesDoc, &newValuesDoc, auditParams);
       } else {

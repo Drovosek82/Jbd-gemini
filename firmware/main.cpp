@@ -178,11 +178,14 @@ static void syncLocalBmsToHubSlot0() {
                   bmsSlots[0].loadWarnSinceMs, bmsSlots[0].loadCritSinceMs, millis());
   st.limitA = bmsSlots[0].limitA;
   st.loadState = bmsSlots[0].loadState;
-  st.covpMv = sl.connected ? d.covpMv : 0;
-  st.cuvpMv = sl.connected ? d.cuvpMv : 0;
+  st.covpMv = d.covpMv;
+  st.cuvpMv = d.cuvpMv;
   st.chemCode = sl.connected
     ? resolveEffectiveChemistry(d.covpMv, d.cuvpMv, d.cellVoltages, d.cellCount)
-    : CHEM_UNKNOWN;
+    : (d.covpMv > 0 ? detectChemistryFromThresholds(d.covpMv, d.cuvpMv) : CHEM_UNKNOWN);
+  memcpy(st.socCurveMv, d.socCurveMv, sizeof(st.socCurveMv));
+  st.socCurveRead = d.socCurveRead;
+  st.bmsOfflineSinceMs = sl.connected ? 0UL : sl.lastDisconnectMs;
   if (sl.bmsName.length() > 0) {
     updateHubNodeBmsName(1, sl.bmsName.c_str());
   }
@@ -227,6 +230,8 @@ void loop() {
   if (hubLocalBatEnabled && !nodeOtaInProgress && (millis() - lastBMSUpdate > BMS_UPDATE_INTERVAL)) {
     if (bmsSlots[0].connected && autoPolling && !bmsSlots[0].isBusy) {
       updateBMSData(0);
+    } else if (!bmsSlots[0].connected) {
+      checkBmsSlotLongAbsence(0);
     }
     syncLocalBmsToHubSlot0();
     lastBMSUpdate = millis();
@@ -262,6 +267,8 @@ void loop() {
       if ((activeConnected || configuredOffline) && (nowMs - sl.lastPollMs >= BMS_UPDATE_INTERVAL)) {
         if (activeConnected && autoPolling) {
           updateBMSData(s);
+        } else if (!sl.connected) {
+          checkBmsSlotLongAbsence(s);
         }
         sl.lastPollMs = millis();
         updateLoadState(sl.connected ? fabsf(sl.data.current) : 0.0f,

@@ -3,11 +3,9 @@ import { bleManager } from '../lib/bleManager';
 import { esp32WifiService, isNodeVisibleInFleet } from '../lib/esp32WifiService';
 import { mqttCloudService } from '../lib/mqttCloudService';
 import {
-  formatThresholdV,
-  getBatteryChemKey,
-  getChemSourceLabel,
-  getManualBatteryChemistry,
-  resolveCellChemistry,
+  computeCellSocFromCurve,
+  getSocCurveBoundsMv,
+  isValidSocCurve,
 } from '../lib/batteryChemistry';
 import { langManager, translations } from '../lib/i18n';
 import { Layers, Zap, Scale, Award, Info } from 'lucide-react';
@@ -32,7 +30,6 @@ export const CellVoltages: React.FC = () => {
   const bms = bleManager.bmsData;
   const params = bleManager.parameters;
   const lang = langManager.lang;
-  const uk = lang === 'uk';
   const t = translations[lang].cellsPage;
 
   const isDirectBle = bleManager.connectionState === 'connected' && !bleManager.isSimulationMode;
@@ -44,35 +41,17 @@ export const CellVoltages: React.FC = () => {
         (n) => n.id === esp32WifiService.selectedNodeId && isNodeVisibleInFleet(n, isHubBacked)
       )
     : undefined;
-  const batteryChemKey = getBatteryChemKey({
-    isDirectBle,
-    hardwareName: bms.hardwareName,
-    hubId: mqttCloudService.selectedHubId,
-    nodeId: esp32WifiService.selectedNodeId,
-    boundMac: activeNode?.boundMac,
-    mac: activeNode?.mac,
-  });
-  const manualChem = getManualBatteryChemistry(batteryChemKey);
-  const directBleEepromCovp =
-    isDirectBle && bleManager.hasLoadedEeprom && params.covp > 0 ? params.covp : undefined;
-  const directBleEepromCuvp =
-    isDirectBle && bleManager.hasLoadedEeprom && params.cuvp > 0 ? params.cuvp : undefined;
 
-  const resolvedChem = resolveCellChemistry({
-    manualChem,
-    eepromChem: bms.chem || activeNode?.chem,
-    covpMv: bms.covpMv || activeNode?.covpMv || directBleEepromCovp,
-    cuvpMv: bms.cuvpMv || activeNode?.cuvpMv || directBleEepromCuvp,
-    cellVoltages: bms.cells.map((c) => c.voltage),
-  });
-
-  const isChemUnknown = resolvedChem.isUnknown;
-  const validVoltages = bms.cells.map((c) => c.voltage).filter((v) => v > 0);
-  const obsMin = validVoltages.length > 0 ? Math.min(...validVoltages) : 0;
-  const obsMax = validVoltages.length > 0 ? Math.max(...validVoltages) : 0;
-  const minThreshold = isChemUnknown ? obsMin : resolvedChem.minV;
-  const maxThreshold = isChemUnknown ? obsMax : resolvedChem.maxV;
-  const range = maxThreshold - minThreshold;
+  const isCurveReady =
+    (Boolean(bms.socCurveRead) && isValidSocCurve(bms.socCurveMv)) ||
+    (!isDirectBle && Boolean(activeNode?.socCurveRead) && isValidSocCurve(activeNode?.socCurveMv));
+  const activeCurve =
+    bms.socCurveRead && isValidSocCurve(bms.socCurveMv)
+      ? bms.socCurveMv
+      : !isDirectBle && activeNode?.socCurveRead && isValidSocCurve(activeNode?.socCurveMv)
+      ? activeNode.socCurveMv
+      : undefined;
+  const curveBounds = isCurveReady ? getSocCurveBoundsMv(activeCurve) : null;
 
   const balancingCells = bms.cells.filter((c) => c.isBalancing);
 
@@ -169,33 +148,29 @@ export const CellVoltages: React.FC = () => {
               <Layers className="w-5 h-5 text-cyan-400" />
               <span>{t.gridTitle} ({bms.cellCount}S)</span>
             </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              {t.gridSubtitle}
+            <p className="text-xs text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+              <span>{t.cellChargeLegend}</span>
+              <InfoTip term="cellCharge" />
             </p>
           </div>
 
           <div
+            title={!curveBounds ? t.waitingEeprom : t.cellChargeTooltip}
             className={`flex items-center space-x-2 text-xs px-3 py-1.5 rounded-xl border ${
-              isChemUnknown
+              !curveBounds
                 ? 'text-amber-300 bg-amber-500/10 border-amber-500/30'
                 : 'text-slate-400 bg-slate-950/60 border-slate-800'
             }`}
           >
-            <Info className={`w-3.5 h-3.5 shrink-0 ${isChemUnknown ? 'text-amber-400' : 'text-cyan-400'}`} />
-            {isChemUnknown ? (
-              <span>
-                {t.chemistry}{' '}
-                <strong className="text-amber-300">{uk ? 'невизначена' : 'unknown'}</strong>
-                {' · '}
-                <span className="text-amber-200/80">
-                  {uk ? 'Прочитайте EEPROM або виберіть тип вручну' : 'Read EEPROM or choose chemistry manually'}
-                </span>
-              </span>
+            <Info className={`w-3.5 h-3.5 shrink-0 ${!curveBounds ? 'text-amber-400' : 'text-cyan-400'}`} />
+            {!curveBounds ? (
+              <span className="text-amber-300 font-medium">{t.waitingEeprom}</span>
             ) : (
               <span>
-                {t.chemistry} <strong className="text-cyan-300">{resolvedChem.label}</strong>{' '}
-                <span className="text-slate-500">({getChemSourceLabel(resolvedChem.source, lang)})</span>
-                {' · '}({t.minLabel} {formatThresholdV(minThreshold)}V, {t.maxLabel} {formatThresholdV(maxThreshold)}V)
+                {t.eepromCurveLabel}{' '}
+                <strong className="text-cyan-300 font-mono">
+                  {(curveBounds.minMv / 1000).toFixed(3)}{t.voltUnit} – {(curveBounds.maxMv / 1000).toFixed(3)}{t.voltUnit}
+                </strong>
               </span>
             )}
           </div>
@@ -209,91 +184,116 @@ export const CellVoltages: React.FC = () => {
             </div>
           ) : (
             bms.cells.map((cell) => {
-            const isMax = cell.id === bms.maxCellIndex;
-            const isMin = cell.id === bms.minCellIndex;
+              const isMax = cell.id === bms.maxCellIndex;
+              const isMin = cell.id === bms.minCellIndex;
 
-            // Calculate progress bar percentage (when unknown chemistry, scale purely across observed min..max without threshold warnings)
-            const pct = isChemUnknown
-              ? range > 0.001
-                ? Math.max(8, Math.min(100, ((cell.voltage - minThreshold) / range) * 100))
-                : 50
-              : Math.max(0, Math.min(100, ((cell.voltage - minThreshold) / Math.max(0.1, range)) * 100));
+              // Cell bar level strictly from BMS EEPROM SoC voltage curve (no hardcoded/guessed fallback)
+              const cellSoc =
+                curveBounds && activeCurve
+                  ? computeCellSocFromCurve(cell.voltage, activeCurve)
+                  : null;
+              const isWaitingCurve = cellSoc === null;
+              const barPct = cellSoc !== null ? Math.max(0, Math.min(100, cellSoc)) : 0;
+              const barTooltip = isWaitingCurve ? t.waitingEeprom : t.cellChargeTooltip;
 
-            return (
-              <div
-                key={cell.id}
-                className={`bg-slate-950/70 border rounded-xl p-4 transition-all relative overflow-hidden ${
-                  isMax
-                    ? 'border-purple-500/60 ring-1 ring-purple-500/40 shadow-purple-900/20 shadow-lg'
-                    : isMin
-                    ? 'border-amber-500/60 ring-1 ring-amber-500/40 shadow-amber-900/20 shadow-lg'
-                    : 'border-slate-800 hover:border-slate-700'
-                }`}
-              >
-                {/* Header */}
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center space-x-1.5">
-                    <span className="text-xs font-bold text-slate-300">{t.cellLabel} #{cell.id}</span>
-                    {isMax && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                        MAX
-                      </span>
-                    )}
-                    {isMin && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                        MIN
+              return (
+                <div
+                  key={cell.id}
+                  className={`bg-slate-950/70 border rounded-xl p-4 transition-all relative overflow-hidden ${
+                    isMax
+                      ? 'border-purple-500/60 ring-1 ring-purple-500/40 shadow-purple-900/20 shadow-lg'
+                      : isMin
+                      ? 'border-amber-500/60 ring-1 ring-amber-500/40 shadow-amber-900/20 shadow-lg'
+                      : 'border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  {/* Header */}
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center space-x-1.5">
+                      <span className="text-xs font-bold text-slate-300">{t.cellLabel} #{cell.id}</span>
+                      {isMax && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                          MAX
+                        </span>
+                      )}
+                      {isMin && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                          MIN
+                        </span>
+                      )}
+                    </div>
+
+                    {cell.isBalancing && (
+                      <span className="flex items-center text-[10px] font-semibold text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/30 animate-pulse">
+                        <Zap className="w-3 h-3 mr-0.5" /> {t.balancingBadge}
                       </span>
                     )}
                   </div>
 
-                  {cell.isBalancing && (
-                    <span className="flex items-center text-[10px] font-semibold text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/30 animate-pulse">
-                      <Zap className="w-3 h-3 mr-0.5" /> {t.balancingBadge}
+                  {/* Voltage Value */}
+                  <div className="my-2 flex items-baseline justify-between">
+                    <span
+                      className={`text-2xl font-extrabold font-mono tracking-tight ${
+                        isMax ? 'text-purple-300' : isMin ? 'text-amber-300' : 'text-white'
+                      }`}
+                    >
+                      {cell.voltage.toFixed(3)}
                     </span>
-                  )}
-                </div>
+                    <span className="text-xs font-medium text-slate-400">{t.voltUnit}</span>
+                  </div>
 
-                {/* Voltage Value */}
-                <div className="my-2 flex items-baseline justify-between">
-                  <span
-                    className={`text-2xl font-extrabold font-mono tracking-tight ${
-                      isMax ? 'text-purple-300' : isMin ? 'text-amber-300' : 'text-white'
-                    }`}
-                  >
-                    {cell.voltage.toFixed(3)}
-                  </span>
-                  <span className="text-xs font-medium text-slate-400">{t.voltUnit}</span>
-                </div>
-
-                {/* Progress bar */}
-                <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden mt-1">
+                  {/* Cell Charge Label & Progress Bar (EEPROM SoC curve) */}
                   <div
-                    className={`h-full rounded-full transition-all duration-500 ${
-                      isMax
-                        ? 'bg-purple-500'
-                        : isMin
-                        ? 'bg-amber-500'
-                        : !isChemUnknown && (cell.voltage < minThreshold || cell.voltage > maxThreshold)
-                        ? 'bg-rose-500'
-                        : 'bg-cyan-500'
-                    }`}
-                    style={{ width: `${pct}%` }}
-                  ></div>
-                </div>
+                    className="flex items-center justify-between text-[11px] mb-1"
+                    title={barTooltip}
+                  >
+                    <span className="text-slate-400">{t.cellChargeLabel}</span>
+                    <span
+                      className={`font-mono font-semibold ${
+                        isWaitingCurve ? 'text-amber-400' : 'text-cyan-300'
+                      }`}
+                    >
+                      {cellSoc !== null ? `${Math.round(cellSoc)}%` : '—'}
+                    </span>
+                  </div>
+                  <div
+                    className="w-full bg-slate-800 h-2 rounded-full overflow-hidden"
+                    title={barTooltip}
+                  >
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        isWaitingCurve
+                          ? 'bg-transparent'
+                          : isMax
+                          ? 'bg-purple-500'
+                          : isMin
+                          ? 'bg-amber-500'
+                          : cell.voltage * 1000 < curveBounds!.minMv ||
+                            cell.voltage * 1000 > curveBounds!.maxMv
+                          ? 'bg-rose-500'
+                          : 'bg-cyan-500'
+                      }`}
+                      style={{ width: `${barPct}%` }}
+                    ></div>
+                  </div>
 
-                {/* Deviation from average */}
-                <div className="mt-2 text-[11px] text-slate-500 flex justify-between">
-                  <span>{t.deviation}</span>
-                  <span className="font-mono text-slate-400">
-                    {((cell.voltage - bms.totalVoltage / bms.cellCount) * 1000).toFixed(0)} {t.mvUnit}
-                  </span>
+                  {/* Deviation from average */}
+                  <div className="mt-2 text-[11px] text-slate-500 flex justify-between">
+                    <span>{t.deviation}</span>
+                    <span className="font-mono text-slate-400">
+                      {bms.cellCount > 0
+                        ? ((cell.voltage - bms.totalVoltage / bms.cellCount) * 1000).toFixed(0)
+                        : '0'}{' '}
+                      {t.mvUnit}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            );
-          })
-        )}
+              );
+            })
+          )}
         </div>
       </div>
     </div>
   );
 };
+

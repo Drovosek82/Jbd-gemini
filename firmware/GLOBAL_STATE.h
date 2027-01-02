@@ -139,6 +139,8 @@ struct SpiRamAllocator {
 #define MESH_DEFAULT_CH   6
 #define MESH_EEPROM_REGS  54
 #define MESH_ERROR_CNTS   11
+#define SOC_CURVE_POINTS  11
+#define BMS_LONG_ABSENCE_MS 300000UL // 5 min offline/disconnected invalidates cached EEPROM SoC curve
 
 // ─── Local BMS Slot Limits ────────────────────────────────
 #define MAX_NODE_BMS      3
@@ -199,6 +201,8 @@ struct BMSData {
   uint16_t cuvpMv;      // EEPROM REG_CUVP (0x26) in mV (0 = unread)
   uint8_t  chemCode;    // 0=unknown, 1=li-ion, 2=lifepo4, 3=lto
   bool     eepromRead;  // true once EEPROM COVP/CUVP read succeeded on this connection
+  uint16_t socCurveMv[SOC_CURVE_POINTS]; // [0]=0% (end_of_voltage if cell-level else 0), [1..10]=10%..100% mV
+  bool     socCurveRead; // true once BMS EEPROM SoC voltage curve has been read
 };
 
 #define CHEM_UNKNOWN 0
@@ -243,6 +247,84 @@ inline uint8_t resolveEffectiveChemistry(uint16_t covpMv, uint16_t cuvpMv,
   uint8_t fromEeprom = detectChemistryFromThresholds(covpMv, cuvpMv);
   if (fromEeprom != CHEM_UNKNOWN) return fromEeprom;
   return detectChemistryFromCells(cellVoltages, cellCount);
+}
+
+// Extract [0%=end_of_voltage (cell-level only), 10%..100%] curve in mV from 54-register EEPROM array
+inline void extractSocCurveFromRegs(const uint16_t regs[MESH_EEPROM_REGS], uint16_t outCurve[SOC_CURVE_POINTS]) {
+  if (!regs || !outCurve) return;
+  uint16_t cap10 = regs[52];
+  uint16_t endV  = regs[3];
+  outCurve[0]  = (endV >= 1000 && endV <= 4500 && (cap10 < 1000 || endV <= cap10)) ? endV : 0;
+  outCurve[1]  = cap10;    // REG_CAP_10  (0x46)
+  outCurve[2]  = regs[37]; // REG_CAP_20  (0x35)
+  outCurve[3]  = regs[51]; // REG_CAP_30  (0x45)
+  outCurve[4]  = regs[36]; // REG_CAP_40  (0x34)
+  outCurve[5]  = regs[50]; // REG_CAP_50  (0x44)
+  outCurve[6]  = regs[35]; // REG_CAP_60  (0x33)
+  outCurve[7]  = regs[49]; // REG_CAP_70  (0x43)
+  outCurve[8]  = regs[34]; // REG_CAP_80  (0x32)
+  outCurve[9]  = regs[48]; // REG_CAP_90  (0x42)
+  outCurve[10] = regs[53]; // REG_CAP_100 (0x47)
+}
+
+inline bool isValidSocCurve(const uint16_t curve[SOC_CURVE_POINTS]) {
+  if (!curve) return false;
+  uint8_t validCnt = 0;
+  uint16_t minV = 0xFFFF;
+  uint16_t maxV = 0;
+  for (int i = 0; i < SOC_CURVE_POINTS; i++) {
+    uint16_t v = curve[i];
+    if (v >= 1000 && v <= 5000) {
+      validCnt++;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+  }
+  return (validCnt >= 2 && maxV > minV && (maxV - minV) >= 10);
+}
+
+// Piecewise-linear interpolation strictly against BMS EEPROM SoC curve (returns -1 if unavailable)
+inline float computeCellSocFromCurve(float cellVoltageV, const uint16_t curve[SOC_CURVE_POINTS]) {
+  if (!curve || cellVoltageV <= 0.1f || cellVoltageV > 5.5f) return -1.0f;
+  struct Pt { float pct; float mv; };
+  Pt pts[SOC_CURVE_POINTS];
+  int n = 0;
+  for (int i = 0; i < SOC_CURVE_POINTS; i++) {
+    uint16_t v = curve[i];
+    if (v >= 1000 && v <= 5000) {
+      pts[n].pct = (float)(i * 10);
+      pts[n].mv  = (float)v;
+      n++;
+    }
+  }
+  if (n < 2) return -1.0f;
+  // Insertion sort by mv ascending, tie-break pct ascending
+  for (int i = 1; i < n; i++) {
+    Pt key = pts[i];
+    int j = i - 1;
+    while (j >= 0 && (pts[j].mv > key.mv || (pts[j].mv == key.mv && pts[j].pct > key.pct))) {
+      pts[j + 1] = pts[j];
+      j--;
+    }
+    pts[j + 1] = key;
+  }
+  if ((pts[n - 1].mv - pts[0].mv) < 10.0f) return -1.0f;
+
+  float mv = cellVoltageV * 1000.0f;
+  if (mv <= pts[0].mv) return pts[0].pct;
+  if (mv >= pts[n - 1].mv) return pts[n - 1].pct;
+
+  for (int k = 0; k < n - 1; k++) {
+    if (mv >= pts[k].mv && mv <= pts[k + 1].mv) {
+      float dv = pts[k + 1].mv - pts[k].mv;
+      if (dv < 0.5f) return pts[k].pct;
+      float soc = pts[k].pct + ((mv - pts[k].mv) / dv) * (pts[k + 1].pct - pts[k].pct);
+      if (soc < 0.0f) soc = 0.0f;
+      if (soc > 100.0f) soc = 100.0f;
+      return soc;
+    }
+  }
+  return pts[n - 1].pct;
 }
 
 inline const char* safeCStr(const char* s, const char* fallback = "") {
@@ -354,6 +436,7 @@ struct BmsSlot {
   bool basicInfoReadOnce;
   unsigned long lastPollMs;
   unsigned long lastReconnectMs;
+  unsigned long lastDisconnectMs;
   unsigned long connectedSinceMs;
   uint32_t reconnectCount;
   uint32_t parseErrorCount;
@@ -403,6 +486,8 @@ inline void resetBMSDataStruct(BMSData& d) {
   d.cuvpMv = 0;
   d.chemCode = CHEM_UNKNOWN;
   d.eepromRead = false;
+  memset(d.socCurveMv, 0, sizeof(d.socCurveMv));
+  d.socCurveRead = false;
 }
 
 inline void resetBMSData() {

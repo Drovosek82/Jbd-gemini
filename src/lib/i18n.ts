@@ -330,7 +330,7 @@ export const translations = {
         openPortTitle: 'Не вдалося відкрити USB-порт плати.',
         openPortOsLabelPrefix: 'Поради для вашої системи:',
         openPortTipsCommon: [
-          'Закрийте програми, які можуть займати порт (Arduino IDE, Монітор порту, PlatformIO, PuTTY або інші вкладки браузера).',
+          'Закрийте програми, які можуть займати порт (Arduino IDE, Монітор порту, PlatformIO, PuTTY, 3D-слайсери Cura / PrusaSlicer / OrcaSlicer — у Cura можна вимкнути плагін USB Printing, або інші вкладки браузера).',
           'Сайт сам НЕ натискає кнопки на платі — переведіть ESP32-S3 у режим прошивки вручну: затисніть BOOT, коротко натисніть і відпустіть RESET, відпустіть BOOT — і знову натисніть «Прошити».',
           'Підключіть плату напряму до USB-порту ПК (без хаба) кабелем із передачею даних (не лише для зарядки).',
         ],
@@ -617,6 +617,11 @@ export const translations = {
       cellLabel: 'Осередок',
       balancingBadge: 'Баланс',
       deviation: 'Відхилення:',
+      cellChargeLabel: 'Заряд комірки:',
+      cellChargeTooltip: 'Рівень заряду комірки (0–100%) за таблицею напруг з EEPROM BMS (крива SoC). Дельта — різниця між найвищою і найнижчою коміркою.',
+      cellChargeLegend: 'Смужка — заряд комірки (з EEPROM BMS) · Дельта — різниця макс−мін',
+      waitingEeprom: 'Очікування даних з EEPROM BMS',
+      eepromCurveLabel: 'Крива SoC з EEPROM BMS:',
     },
 
     chartsPage: {
@@ -1391,7 +1396,7 @@ export const translations = {
         openPortTitle: 'Could not open the board USB port.',
         openPortOsLabelPrefix: 'Tips for your OS:',
         openPortTipsCommon: [
-          'Close other apps that may be using the port (Arduino IDE, Serial Monitor, PlatformIO, PuTTY, or other browser tabs).',
+          'Close other apps that may be using the port (Arduino IDE, Serial Monitor, PlatformIO, PuTTY, 3D slicers like Cura / PrusaSlicer / OrcaSlicer — in Cura you can disable the USB Printing plugin, or other browser tabs).',
           'This website CANNOT press buttons on the board — put ESP32-S3 into bootloader mode manually: hold BOOT, briefly press and release RESET, release BOOT — then click "Flash" again.',
           'Connect the board directly to a PC USB port (no hub) using a data-capable USB cable (not charge-only).',
         ],
@@ -1678,6 +1683,11 @@ export const translations = {
       cellLabel: 'Cell',
       balancingBadge: 'Balancing',
       deviation: 'Deviation:',
+      cellChargeLabel: 'Cell charge:',
+      cellChargeTooltip: 'Individual cell charge level (0–100%) mapped from the BMS EEPROM SoC voltage curve. Delta is the spread between highest and lowest cells.',
+      cellChargeLegend: 'Bar: cell charge (from BMS EEPROM) · Delta: max−min spread',
+      waitingEeprom: 'Waiting for BMS EEPROM data',
+      eepromCurveLabel: 'BMS EEPROM SoC curve:',
     },
 
     chartsPage: {

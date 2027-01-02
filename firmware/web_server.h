@@ -458,7 +458,7 @@ inline void handleApiNodes() {
   markWebActivity();
   sendCorsHeaders();
 
-  PSRAM_JSON_DOC(doc, 6144);
+  PSRAM_JSON_DOC(doc, 10240);
   doc["role"] = deviceRole;
   doc["lang"] = STR_LANG_CODE;
   doc["channel"] = hubChannel;
@@ -556,6 +556,11 @@ inline void handleApiNodes() {
       o["chem"] = chemCodeToStr(effChem);
       o["covpMv"] = st.covpMv;
       o["cuvpMv"] = st.cuvpMv;
+      o["socCurveRead"] = st.socCurveRead;
+      if (st.socCurveRead) {
+        JsonArray scArr = o.createNestedArray("socCurveMv");
+        for (int ci = 0; ci < SOC_CURVE_POINTS; ci++) scArr.add(st.socCurveMv[ci]);
+      }
       const HubDeviceEntry* anyDev = liveDev ? liveDev : ((!isLocalHubSlot && devMacPtr != nullptr) ? findHubDeviceByMacAny(devMacPtr) : nullptr);
       bool hasHubBoundInfo = (anyDev != nullptr && anyDev->hasHubBoundField);
       bool nodeHubBound = (hasHubBoundInfo && anyDev->peerHubBoundToSelf);
@@ -686,6 +691,15 @@ inline void handleApiNodes() {
     o["version"] = FW_VERSION;
     o["chip"] = FW_BOARD_CODE;
     o["ip"] = wifiConnected ? localIP.toString() : "";
+    uint8_t nChem = resolveEffectiveChemistry(sl.data.covpMv, sl.data.cuvpMv, sl.data.cellVoltages, sl.data.cellCount);
+    o["chem"] = chemCodeToStr(nChem);
+    o["covpMv"] = sl.data.covpMv;
+    o["cuvpMv"] = sl.data.cuvpMv;
+    o["socCurveRead"] = sl.data.socCurveRead;
+    if (sl.data.socCurveRead) {
+      JsonArray scArr = o.createNestedArray("socCurveMv");
+      for (int ci = 0; ci < SOC_CURVE_POINTS; ci++) scArr.add(sl.data.socCurveMv[ci]);
+    }
     if (sl.connected) {
       totPwr += pwr;
       totCap += sl.data.capacityTotal;
@@ -1204,7 +1218,7 @@ inline void handleData() {
     }
   }
 
-  StaticJsonDocument<4096> doc;
+  StaticJsonDocument<5120> doc;
   doc["role"] = deviceRole;
   doc["lang"] = STR_LANG_CODE;
   doc["channel"] = hubChannel;
@@ -1314,6 +1328,11 @@ inline void handleData() {
     doc["chem"] = chemCodeToStr(effChem);
     doc["covpMv"] = st.covpMv;
     doc["cuvpMv"] = st.cuvpMv;
+    doc["socCurveRead"] = st.socCurveRead;
+    if (st.socCurveRead) {
+      JsonArray scArr = doc.createNestedArray("socCurveMv");
+      for (int ci = 0; ci < SOC_CURVE_POINTS; ci++) scArr.add(st.socCurveMv[ci]);
+    }
 
     if (bmsOk && st.tempSensorCount > 0) {
       JsonArray temps = doc.createNestedArray("temperatures");
@@ -1419,6 +1438,11 @@ inline void handleData() {
       doc["protectionDecoded"] = "BMS DISCONNECTED";
       doc["softwareVersion"] = "0";
       doc["productionDate"] = "";
+      doc["socCurveRead"] = d.socCurveRead;
+      if (d.socCurveRead) {
+        JsonArray scArr = doc.createNestedArray("socCurveMv");
+        for (int ci = 0; ci < SOC_CURVE_POINTS; ci++) scArr.add(d.socCurveMv[ci]);
+      }
     } else {
       doc["voltage"] = d.totalVoltage;
       doc["current"] = d.current;
@@ -1442,6 +1466,11 @@ inline void handleData() {
       doc["chem"] = chemCodeToStr(effChem);
       doc["covpMv"] = d.covpMv;
       doc["cuvpMv"] = d.cuvpMv;
+      doc["socCurveRead"] = d.socCurveRead;
+      if (d.socCurveRead) {
+        JsonArray scArr = doc.createNestedArray("socCurveMv");
+        for (int ci = 0; ci < SOC_CURVE_POINTS; ci++) scArr.add(d.socCurveMv[ci]);
+      }
 
       if (d.tempSensorCount > 0) {
         JsonArray temps = doc.createNestedArray("temperatures");
@@ -2812,6 +2841,7 @@ inline void handleBMSGetEEPROM() {
       server.send(eepromErrorHttpStatus(status, true), "application/json", jsonErr(eepromErrorMsg(status)));
       return;
     }
+    updateHubNodeEepromFromRegs(1, regs, ~0ULL);
   } else {
     if (!sendMeshEepromReadAndWait((uint8_t)n, regs, errs, status)) {
       server.send(eepromErrorHttpStatus(status, false), "application/json", jsonErr(eepromErrorMsg(status)));
@@ -2940,6 +2970,7 @@ inline void handleBMSPostEEPROM() {
       server.send(eepromErrorHttpStatus(status, true), "application/json", jsonErr(eepromErrorMsg(status)));
       return;
     }
+    updateHubNodeEepromFromRegs(1, regs, writeMask);
     if (doc.containsKey("manufacturer") || doc.containsKey("device_name") || doc.containsKey("barcode")) {
       enterFactoryMode(0);
       if (doc.containsKey("manufacturer")) {

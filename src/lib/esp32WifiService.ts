@@ -2,6 +2,7 @@ import { bleManager } from './bleManager';
 import { langManager } from './i18n';
 import { LS_KEYS, onStorageCategoryReset, safeGetItem, safeSetItem } from './storageManager';
 import { otaAttemptHistory } from './otaAttemptHistory';
+import { extractSocCurveFromParams, isValidSocCurve, parseSocCurveArray } from './batteryChemistry';
 
 export interface MeshNodeInfo {
   id: number;
@@ -43,6 +44,8 @@ export interface MeshNodeInfo {
   chem?: string;
   covpMv?: number;
   cuvpMv?: number;
+  socCurveMv?: number[];
+  socCurveRead?: boolean;
   reserved?: boolean;
   reserveReason?: string;
 }
@@ -630,6 +633,8 @@ class Esp32WifiService {
         chem: 'lifepo4',
         covpMv: 3650,
         cuvpMv: 2500,
+        socCurveMv: [2500, 2950, 3100, 3180, 3220, 3250, 3280, 3300, 3320, 3350, 3500],
+        socCurveRead: true,
       };
     });
     this.hasHubSnapshot = true;
@@ -707,6 +712,23 @@ class Esp32WifiService {
     this.notify();
     // Immediate fetch for new active node
     this.fetchActiveNodeTelemetry();
+  }
+
+  public applyEepromCurveForNode(nodeId: number, regsOrParams: Record<string, any>) {
+    const curve = extractSocCurveFromParams(regsOrParams);
+    if (!isValidSocCurve(curve)) return;
+    const idx = nodeId - 1;
+    if (idx >= 0 && idx < this.nodesList.length) {
+      this.nodesList[idx] = {
+        ...this.nodesList[idx],
+        socCurveMv: curve,
+        socCurveRead: true,
+      };
+    }
+    if (this.selectedNodeId === nodeId) {
+      bleManager.applyExternalEepromCurve(regsOrParams);
+    }
+    this.notify();
   }
 
   /**
@@ -1678,6 +1700,17 @@ class Esp32WifiService {
                     chem: typeof n.chem === 'string' ? n.chem.trim() : undefined,
                     covpMv: typeof n.covpMv === 'number' ? Number(n.covpMv) : undefined,
                     cuvpMv: typeof n.cuvpMv === 'number' ? Number(n.cuvpMv) : undefined,
+                    ...(() => {
+                      const rawCurve = parseSocCurveArray(n.socCurveMv);
+                      const hasFlag = typeof n.socCurveRead === 'boolean';
+                      const ready = hasFlag
+                        ? Boolean(n.socCurveRead) && isValidSocCurve(rawCurve)
+                        : prevNode?.socCurveRead;
+                      return {
+                        socCurveRead: ready,
+                        socCurveMv: ready ? (rawCurve || prevNode?.socCurveMv) : undefined,
+                      };
+                    })(),
                     mac: isExplicitlyUnboundEmptyRemote
                       ? ''
                       : (typeof n.boundMac === 'string' && n.boundMac.trim())
@@ -1885,6 +1918,14 @@ class Esp32WifiService {
         return true;
       }
 
+      const parsedCurve = parseSocCurveArray(payload.socCurveMv);
+      const hasCurveFlag = typeof payload.socCurveRead === 'boolean';
+      const prevActiveNode = this.nodesList[this.selectedNodeId - 1];
+      const activeCurveRead = hasCurveFlag
+        ? Boolean(payload.socCurveRead) && isValidSocCurve(parsedCurve)
+        : prevActiveNode?.socCurveRead;
+      const activeCurveMv = activeCurveRead ? (parsedCurve || prevActiveNode?.socCurveMv) : undefined;
+
       // Update active BMS data in bleManager
       bleManager.updateFromExternalTelemetry({
         device_name: deviceName,
@@ -1906,6 +1947,8 @@ class Esp32WifiService {
         chem: typeof payload.chem === 'string' ? payload.chem.trim() : undefined,
         covpMv: typeof payload.covpMv === 'number' ? Number(payload.covpMv) : undefined,
         cuvpMv: typeof payload.cuvpMv === 'number' ? Number(payload.cuvpMv) : undefined,
+        socCurveRead: activeCurveRead,
+        socCurveMv: activeCurveMv,
       });
 
       // Also update matching slot in nodesList
@@ -1935,6 +1978,8 @@ class Esp32WifiService {
           chem: typeof payload.chem === 'string' ? payload.chem.trim() : this.nodesList[nodeIdx].chem,
           covpMv: typeof payload.covpMv === 'number' ? Number(payload.covpMv) : this.nodesList[nodeIdx].covpMv,
           cuvpMv: typeof payload.cuvpMv === 'number' ? Number(payload.cuvpMv) : this.nodesList[nodeIdx].cuvpMv,
+          socCurveRead: activeCurveRead,
+          socCurveMv: activeCurveMv,
         };
         if (typeof payload.breakerTotalA === 'number') this.breakerTotalA = Number(payload.breakerTotalA || 0);
         if (typeof payload.totalLoadState === 'number') this.totalLoadState = Number(payload.totalLoadState || 0);

@@ -47,6 +47,8 @@ export interface BmsData {
   chem?: string;
   covpMv?: number;
   cuvpMv?: number;
+  socCurveMv?: number[];
+  socCurveRead?: boolean;
   lastUpdated: Date;
 }
 

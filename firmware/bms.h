@@ -235,6 +235,7 @@ class MyClientCallback : public NimBLEClientCallbacks {
       BmsSlot& sl = bmsSlots[slotIdx];
       sl.connected = false;
       sl.connectedSinceMs = 0;
+      sl.lastDisconnectMs = millis();
       sl.lastDisconnectCode = lastErr;
       if (sl.lastDisconnectReason[0] == '\0') {
         snprintf(sl.lastDisconnectReason, sizeof(sl.lastDisconnectReason), "link_lost");
@@ -1021,7 +1022,7 @@ inline bool exitFactoryModeWithoutSave(int slotIdx) {
   return (sl.bmsResponseLength >= 6 && sl.bmsResponse[1] == 0x01 && sl.bmsResponse[2] == 0x00);
 }
 
-// One-shot EEPROM chemistry read on connect (no write: always exits without save)
+// One-shot EEPROM chemistry + SoC voltage curve read on connect (no write: always exits without save)
 inline bool readEepromChemistryOnConnect(int slotIdx) {
   if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return false;
   BmsSlot& sl = bmsSlots[slotIdx];
@@ -1030,53 +1031,94 @@ inline bool readEepromChemistryOnConnect(int slotIdx) {
   sl.isBusy = true;
   uint16_t covpMv = 0;
   uint16_t cuvpMv = 0;
+  uint16_t endVoltMv = 0;
+  uint16_t curve[SOC_CURVE_POINTS] = {0};
+  static const uint8_t curveRegs[10] = {
+    REG_CAP_10, REG_CAP_20, REG_CAP_30, REG_CAP_40, REG_CAP_50,
+    REG_CAP_60, REG_CAP_70, REG_CAP_80, REG_CAP_90, REG_CAP_100
+  };
   uint8_t failStep = REG_COVP;
-  bool ok = false;
+  bool protOk = false;
+  bool anyCurveRead = false;
 
   if (!enterFactoryMode(slotIdx)) {
     failStep = 0x00;
   } else {
-    delay(60);
+    delay(45);
     yield();
     if (!readEEPROMReg(REG_COVP, covpMv, slotIdx)) {
       failStep = REG_COVP;
     } else {
-      delay(60);
+      delay(45);
       yield();
       if (!readEEPROMReg(REG_CUVP, cuvpMv, slotIdx)) {
         failStep = REG_CUVP;
       } else {
-        ok = true;
+        protOk = true;
       }
     }
-    delay(60);
+
+    // Read SoC voltage curve points (10%..100%) + cell-level 0% (0x13) if supported
+    delay(40);
     yield();
-    if (!exitFactoryModeWithoutSave(slotIdx) && ok) {
+    if (readEEPROMReg(REG_END_OF_VOLTAGE, endVoltMv, slotIdx)) {
+      anyCurveRead = true;
+    }
+    for (int i = 0; i < 10; i++) {
+      delay(40);
+      yield();
+      uint16_t v = 0;
+      if (readEEPROMReg(curveRegs[i], v, slotIdx)) {
+        curve[i + 1] = v;
+        anyCurveRead = true;
+      }
+    }
+    curve[0] = (endVoltMv >= 1000 && endVoltMv <= 4500 && (curve[1] < 1000 || endVoltMv <= curve[1])) ? endVoltMv : 0;
+
+    delay(45);
+    yield();
+    if (!exitFactoryModeWithoutSave(slotIdx) && protOk) {
       failStep = 0x01;
-      ok = false;
+      protOk = false;
     }
   }
 
   sl.isBusy = false;
   sl.eepromPending = false;
+  bool curveOk = anyCurveRead && isValidSocCurve(curve);
 
-  if (ok && covpMv > 0) {
+  if (protOk && covpMv > 0) {
     uint8_t chem = resolveEffectiveChemistry(covpMv, cuvpMv, sl.data.cellVoltages, sl.data.cellCount);
     if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
       sl.data.covpMv = covpMv;
       sl.data.cuvpMv = cuvpMv;
       sl.data.chemCode = chem;
       sl.data.eepromRead = true;
+      if (curveOk) {
+        memcpy(sl.data.socCurveMv, curve, sizeof(sl.data.socCurveMv));
+        sl.data.socCurveRead = true;
+      } else {
+        memset(sl.data.socCurveMv, 0, sizeof(sl.data.socCurveMv));
+        sl.data.socCurveRead = false;
+      }
       xSemaphoreGive(bmsDataMutex);
     } else {
       sl.data.covpMv = covpMv;
       sl.data.cuvpMv = cuvpMv;
       sl.data.chemCode = chem;
       sl.data.eepromRead = true;
+      if (curveOk) {
+        memcpy(sl.data.socCurveMv, curve, sizeof(sl.data.socCurveMv));
+        sl.data.socCurveRead = true;
+      } else {
+        memset(sl.data.socCurveMv, 0, sizeof(sl.data.socCurveMv));
+        sl.data.socCurveRead = false;
+      }
     }
-    Serial.printf("[BMS][S%d/N%u] EEPROM read OK: COVP=%umV CUVP=%umV chem=%s\n",
+    Serial.printf("[BMS][S%d/N%u] EEPROM read OK: COVP=%umV CUVP=%umV chem=%s curve=%s\n",
                   slotIdx, (unsigned)sl.virtualNodeId,
-                  (unsigned)covpMv, (unsigned)cuvpMv, chemCodeToStr(chem));
+                  (unsigned)covpMv, (unsigned)cuvpMv, chemCodeToStr(chem),
+                  curveOk ? "ok" : "invalid");
     return true;
   }
 
@@ -1084,14 +1126,29 @@ inline bool readEepromChemistryOnConnect(int slotIdx) {
   if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
     sl.data.chemCode = fallbackChem;
     sl.data.eepromRead = false;
+    if (curveOk) {
+      memcpy(sl.data.socCurveMv, curve, sizeof(sl.data.socCurveMv));
+      sl.data.socCurveRead = true;
+    } else {
+      memset(sl.data.socCurveMv, 0, sizeof(sl.data.socCurveMv));
+      sl.data.socCurveRead = false;
+    }
     xSemaphoreGive(bmsDataMutex);
   } else {
     sl.data.chemCode = fallbackChem;
     sl.data.eepromRead = false;
+    if (curveOk) {
+      memcpy(sl.data.socCurveMv, curve, sizeof(sl.data.socCurveMv));
+      sl.data.socCurveRead = true;
+    } else {
+      memset(sl.data.socCurveMv, 0, sizeof(sl.data.socCurveMv));
+      sl.data.socCurveRead = false;
+    }
   }
-  Serial.printf("[BMS][S%d/N%u] EEPROM read failed (step=0x%02X)\n",
-                slotIdx, (unsigned)sl.virtualNodeId, (unsigned)failStep);
-  return false;
+  Serial.printf("[BMS][S%d/N%u] EEPROM read failed (step=0x%02X, curve=%s)\n",
+                slotIdx, (unsigned)sl.virtualNodeId, (unsigned)failStep,
+                curveOk ? "ok" : "none");
+  return curveOk;
 }
 
 // ──────────────────────────────────────────────────────────────────
@@ -1114,6 +1171,7 @@ inline void initBMS() {
     bmsSlots[i].basicInfoReadOnce = false;
     bmsSlots[i].lastPollMs = 0;
     bmsSlots[i].lastReconnectMs = 0;
+    bmsSlots[i].lastDisconnectMs = 0;
     bmsSlots[i].connectedSinceMs = 0;
     bmsSlots[i].reconnectCount = 0;
     bmsSlots[i].parseErrorCount = 0;
@@ -1253,11 +1311,16 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
   sl.lastBleChunkLen = 0;
   sl.lastBleChunkMs = 0;
 
+  bool macChanged = (sl.mac.length() > 0 && !sl.mac.equalsIgnoreCase(mac));
+  bool longAbsence = (sl.lastDisconnectMs > 0 && (millis() - sl.lastDisconnectMs) >= BMS_LONG_ABSENCE_MS);
+  bool needEepromRead = (!sl.data.socCurveRead || !sl.data.eepromRead || macChanged || longAbsence);
+
   sl.connected = true;
   sl.mac = mac;
   sl.name = name.length() > 0 ? name : String("JBD-BMS");
   sl.addrType = usedType;
   sl.connectedSinceMs = millis();
+  sl.lastDisconnectMs = 0;
   sl.lastDisconnectReason[0] = '\0';
   sl.lastRssi = (sl.pClient && sl.pClient->isConnected()) ? sl.pClient->getRssi() : 0;
   if (diagBleEverConnected[slotIdx]) {
@@ -1267,11 +1330,17 @@ inline bool connectToBMS(int slotIdx, const String& mac, const String& name, int
   }
   diagLogEventf(DIAG_EVT_BLE, DIAG_LVL_INFO, "BLE S%d conn (%d dBm)", slotIdx, sl.lastRssi);
 
-  sl.data.covpMv = 0;
-  sl.data.cuvpMv = 0;
-  sl.data.chemCode = CHEM_UNKNOWN;
-  sl.data.eepromRead = false;
-  sl.eepromPending = true;
+  if (needEepromRead) {
+    sl.data.covpMv = 0;
+    sl.data.cuvpMv = 0;
+    sl.data.chemCode = CHEM_UNKNOWN;
+    sl.data.eepromRead = false;
+    memset(sl.data.socCurveMv, 0, sizeof(sl.data.socCurveMv));
+    sl.data.socCurveRead = false;
+    sl.eepromPending = true;
+  } else {
+    sl.eepromPending = false;
+  }
   sl.basicInfoReadOnce = false;
 
   // Read BMS hardware/device name once after each successful BLE connection
@@ -1311,10 +1380,38 @@ inline void disconnectBMS(int slotIdx = 0) {
   }
   sl.connected = false;
   sl.connectedSinceMs = 0;
+  sl.lastDisconnectMs = millis();
   sl.bleRxLen = 0;
   sl.newDataReceived = false;
   sl.eepromPending = false;
   sl.basicInfoReadOnce = false;
+}
+
+inline void checkBmsSlotLongAbsence(int slotIdx) {
+  if (slotIdx < 0 || slotIdx >= MAX_LOCAL_BMS) return;
+  BmsSlot& sl = bmsSlots[slotIdx];
+  if (sl.connected) return;
+  if ((sl.data.socCurveRead || sl.data.eepromRead) &&
+      sl.lastDisconnectMs > 0 && (millis() - sl.lastDisconnectMs) >= BMS_LONG_ABSENCE_MS) {
+    if (bmsDataMutex != nullptr && xSemaphoreTake(bmsDataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+      sl.data.covpMv = 0;
+      sl.data.cuvpMv = 0;
+      sl.data.chemCode = CHEM_UNKNOWN;
+      sl.data.eepromRead = false;
+      memset(sl.data.socCurveMv, 0, sizeof(sl.data.socCurveMv));
+      sl.data.socCurveRead = false;
+      xSemaphoreGive(bmsDataMutex);
+    } else {
+      sl.data.covpMv = 0;
+      sl.data.cuvpMv = 0;
+      sl.data.chemCode = CHEM_UNKNOWN;
+      sl.data.eepromRead = false;
+      memset(sl.data.socCurveMv, 0, sizeof(sl.data.socCurveMv));
+      sl.data.socCurveRead = false;
+    }
+    Serial.printf("[BMS][S%d/N%u] Cleared cached EEPROM SoC curve after long absence\n",
+                  slotIdx, (unsigned)sl.virtualNodeId);
+  }
 }
 
 inline bool updateBMSData(int slotIdx = 0) {
