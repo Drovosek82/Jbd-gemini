@@ -222,12 +222,27 @@ export function isSerialOpenPortError(rawError: string): boolean {
   );
 }
 
+export function isEspressifNativeUsbPort(port: SerialPort | null | undefined): boolean {
+  if (!port || typeof port.getInfo !== 'function') return false;
+  try {
+    const info = port.getInfo();
+    return info?.usbVendorId === 0x303a && info?.usbProductId === 0x1001;
+  } catch {
+    return false;
+  }
+}
+
 export function getOpenPortTipsForOs(
   lang: 'uk' | 'en' = langManager.lang,
-  os: SerialUserOs = detectUserOs()
+  os: SerialUserOs = detectUserOs(),
+  options?: { isNativeUsb?: boolean }
 ): string[] {
   const errs = translations[lang].flasherPage.errors;
-  return [...errs.openPortTipsCommon, ...errs.openPortTipsByOs[os]];
+  const osTips =
+    os === 'windows' && options?.isNativeUsb
+      ? errs.openPortNativeUsbWindowsTips
+      : errs.openPortTipsByOs[os];
+  return [...errs.openPortTipsCommon, ...osTips];
 }
 
 export interface DownloadProgress {
@@ -442,7 +457,13 @@ class EspWebFlasherService {
       return;
     }
     const translated = this.translateEsptoolText(clean);
-    if (this.logs.length === 0) {
+    if (
+      this.logs.length > 0 &&
+      (clean.startsWith('Connecting...') || translated.startsWith('Підключення...')) &&
+      this.logs[this.logs.length - 1].length > 0
+    ) {
+      this.logs.push(translated);
+    } else if (this.logs.length === 0) {
       this.logs.push(translated);
     } else {
       this.logs[this.logs.length - 1] += translated;
@@ -724,25 +745,42 @@ class EspWebFlasherService {
     }
   }
 
-  private async ensurePortClosed(port: SerialPort | null): Promise<void> {
-    if (!port) return;
-    if (port.readable || port.writable) {
-      try {
-        if (port.readable?.locked) {
-          const reader = port.readable.getReader();
-          await reader.cancel();
-          reader.releaseLock();
-        }
-      } catch {
-        // ignore reader unlock errors
+  private async ensurePortClosed(port: SerialPort | null): Promise<boolean> {
+    if (!port) return true;
+    if (!port.readable && !port.writable) return true;
+
+    // Wait briefly if another reader/writer is still finishing release instead of calling getReader() on a locked stream
+    const lockWaitDeadline = Date.now() + 600;
+    while ((port.readable?.locked || port.writable?.locked) && Date.now() < lockWaitDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (port.readable?.locked || port.writable?.locked) {
+      console.warn('[WebSerial] Port streams are still locked before close', {
+        readableLocked: Boolean(port.readable?.locked),
+        writableLocked: Boolean(port.writable?.locked),
+      });
+    }
+
+    let closed = false;
+    for (let attempt = 0; attempt < 2 && !closed; attempt++) {
+      if (!port.readable && !port.writable) {
+        closed = true;
+        break;
       }
       try {
         await port.close();
-      } catch {
-        // ignore close errors
+        closed = true;
+      } catch (err) {
+        console.warn(`[WebSerial] port.close() attempt ${attempt + 1} failed:`, err);
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
       }
-      await new Promise((resolve) => setTimeout(resolve, 200));
     }
+
+    // Give Windows usbser.sys a short window to finish releasing the COM handle
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return closed || (!port.readable && !port.writable);
   }
 
   /**
@@ -957,6 +995,14 @@ class EspWebFlasherService {
             ? '[WebSerial] Повторна спроба відкрити порт через 500 мс...'
             : '[WebSerial] Retrying port open in 500 ms...'
         );
+        if (transport) {
+          try {
+            await transport.disconnect();
+          } catch {
+            // ignore disconnect errors before retry
+          }
+          transport = null;
+        }
         await this.ensurePortClosed(port);
         await new Promise((resolve) => setTimeout(resolve, 450));
 
@@ -1267,7 +1313,9 @@ class EspWebFlasherService {
       if (isSerialOpenPortError(msg)) {
         const os = detectUserOs();
         const osLabel = getSerialUserOsLabel(os);
-        const tips = getOpenPortTipsForOs(uk ? 'uk' : 'en', os);
+        const tips = getOpenPortTipsForOs(uk ? 'uk' : 'en', os, {
+          isNativeUsb: isEspressifNativeUsbPort(port),
+        });
         const numbered = tips.map((t, idx) => `${idx + 1}) ${t}`).join(' ');
         this.appendLog(
           uk
@@ -1296,11 +1344,7 @@ class EspWebFlasherService {
         }
       }
       if (port && (port.readable || port.writable)) {
-        try {
-          await port.close();
-        } catch {
-          // ignore if already closed by transport
-        }
+        await this.ensurePortClosed(port);
       }
       this.isBusy = false;
     }
@@ -1405,6 +1449,14 @@ class EspWebFlasherService {
             ? '[WebSerial] Повторна спроба відкрити порт через 500 мс...'
             : '[WebSerial] Retrying port open in 500 ms...'
         );
+        if (transport) {
+          try {
+            await transport.disconnect();
+          } catch {
+            // ignore disconnect errors before retry
+          }
+          transport = null;
+        }
         await this.ensurePortClosed(port);
         await new Promise((resolve) => setTimeout(resolve, 450));
 
@@ -1497,7 +1549,9 @@ class EspWebFlasherService {
       if (isSerialOpenPortError(msg)) {
         const os = detectUserOs();
         const osLabel = getSerialUserOsLabel(os);
-        const tips = getOpenPortTipsForOs(uk ? 'uk' : 'en', os);
+        const tips = getOpenPortTipsForOs(uk ? 'uk' : 'en', os, {
+          isNativeUsb: isEspressifNativeUsbPort(port),
+        });
         const numbered = tips.map((t, idx) => `${idx + 1}) ${t}`).join(' ');
         this.appendLog(
           uk
@@ -1526,11 +1580,7 @@ class EspWebFlasherService {
         }
       }
       if (port && (port.readable || port.writable)) {
-        try {
-          await port.close();
-        } catch {
-          // ignore if already closed
-        }
+        await this.ensurePortClosed(port);
       }
       this.isBusy = false;
     }
@@ -1569,6 +1619,9 @@ class EspWebFlasherService {
     }
 
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let activeWriter: WritableStreamDefaultWriter<Uint8Array> | null = null;
+    let inFlightPing: Promise<void> | null = null;
+    let readLoop: Promise<void> | null = null;
     let stopped = false;
 
     try {
@@ -1609,7 +1662,7 @@ class EspWebFlasherService {
         }
       };
 
-      const readLoop = (async () => {
+      readLoop = (async () => {
         try {
           while (!stopped && reader) {
             const { value, done } = await reader.read();
@@ -1626,35 +1679,41 @@ class EspWebFlasherService {
         }
       })();
 
-      const sendPing = async () => {
-        if (stopped || !port.writable) return;
-        const writer = port.writable.getWriter();
-        try {
-          await writer.write(encoder.encode('{"cmd":"ping"}\n'));
-        } catch {
-          // ignore transient write error while board boots
-        } finally {
+      const sendPing = () => {
+        if (stopped || inFlightPing || !port.writable || port.writable.locked) return;
+        inFlightPing = (async () => {
+          let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
           try {
-            writer.releaseLock();
+            writer = port.writable!.getWriter();
+            activeWriter = writer;
+            await writer.write(encoder.encode('{"cmd":"ping"}\n'));
           } catch {
-            // ignore
+            // ignore transient write error while board boots
+          } finally {
+            if (writer) {
+              try {
+                writer.releaseLock();
+              } catch {
+                // ignore
+              }
+            }
+            if (activeWriter === writer) activeWriter = null;
           }
-        }
+        })().finally(() => {
+          inFlightPing = null;
+        });
       };
 
       let pingTimer: ReturnType<typeof setInterval> | null = null;
       let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
       try {
         const remaining = Math.max(1000, deadline - Date.now());
-        void sendPing();
-        pingTimer = setInterval(() => {
-          void sendPing();
-        }, 800);
+        sendPing();
+        pingTimer = setInterval(sendPing, 800);
         const result = await new Promise<BootPongInfo | null>((resolve) => {
           pongPromise.then(resolve);
           timeoutTimer = setTimeout(() => resolve(null), remaining);
         });
-        void readLoop;
         return result;
       } finally {
         if (pingTimer) clearInterval(pingTimer);
@@ -1667,11 +1726,36 @@ class EspWebFlasherService {
       return null;
     } finally {
       stopped = true;
+      if (inFlightPing) {
+        await Promise.race([
+          inFlightPing,
+          new Promise<void>((resolve) => setTimeout(resolve, 400)),
+        ]);
+      }
+      if (activeWriter) {
+        try {
+          await activeWriter.abort();
+        } catch {
+          // ignore
+        }
+        try {
+          activeWriter.releaseLock();
+        } catch {
+          // ignore
+        }
+        activeWriter = null;
+      }
       if (reader) {
         try {
           await reader.cancel();
         } catch {
           // ignore
+        }
+        if (readLoop) {
+          await Promise.race([
+            readLoop,
+            new Promise<void>((resolve) => setTimeout(resolve, 400)),
+          ]);
         }
         try {
           reader.releaseLock();
@@ -1797,6 +1881,9 @@ class EspWebFlasherService {
 
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeWriter: WritableStreamDefaultWriter<Uint8Array> | null = null;
+    let inFlightPing: Promise<void> | null = null;
+    let readLoop: Promise<void> | null = null;
 
     try {
       reader = port.readable.getReader();
@@ -1804,7 +1891,7 @@ class EspWebFlasherService {
       const encoder = new TextEncoder();
       let lineBuffer = '';
 
-      const readLoop = (async () => {
+      readLoop = (async () => {
         try {
           while (!stopped && reader) {
             const { value, done } = await reader.read();
@@ -1821,32 +1908,38 @@ class EspWebFlasherService {
         }
       })();
 
-      const sendPing = async () => {
-        if (stopped || !port.writable) return;
-        const writer = port.writable.getWriter();
-        try {
-          await writer.write(encoder.encode('{"cmd":"ping"}\n'));
-        } catch {
-          // ignore transient write errors
-        } finally {
+      const sendPing = () => {
+        if (stopped || inFlightPing || !port.writable || port.writable.locked) return;
+        inFlightPing = (async () => {
+          let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
           try {
-            writer.releaseLock();
+            writer = port.writable!.getWriter();
+            activeWriter = writer;
+            await writer.write(encoder.encode('{"cmd":"ping"}\n'));
           } catch {
-            // ignore
+            // ignore transient write errors
+          } finally {
+            if (writer) {
+              try {
+                writer.releaseLock();
+              } catch {
+                // ignore
+              }
+            }
+            if (activeWriter === writer) activeWriter = null;
           }
-        }
+        })().finally(() => {
+          inFlightPing = null;
+        });
       };
 
-      void sendPing();
-      pingTimer = setInterval(() => {
-        void sendPing();
-      }, 650);
+      sendPing();
+      pingTimer = setInterval(sendPing, 650);
 
       await new Promise<void>((resolve) => {
         donePromise.then(resolve);
         timeoutTimer = setTimeout(resolve, Math.max(800, timeoutMs));
       });
-      void readLoop;
       return result;
     } catch {
       return result;
@@ -1854,11 +1947,36 @@ class EspWebFlasherService {
       stopped = true;
       if (pingTimer) clearInterval(pingTimer);
       if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (inFlightPing) {
+        await Promise.race([
+          inFlightPing,
+          new Promise<void>((resolve) => setTimeout(resolve, 400)),
+        ]);
+      }
+      if (activeWriter) {
+        try {
+          await activeWriter.abort();
+        } catch {
+          // ignore
+        }
+        try {
+          activeWriter.releaseLock();
+        } catch {
+          // ignore
+        }
+        activeWriter = null;
+      }
       if (reader) {
         try {
           await reader.cancel();
         } catch {
           // ignore
+        }
+        if (readLoop) {
+          await Promise.race([
+            readLoop,
+            new Promise<void>((resolve) => setTimeout(resolve, 400)),
+          ]);
         }
         try {
           reader.releaseLock();

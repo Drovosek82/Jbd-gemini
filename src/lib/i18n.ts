@@ -351,6 +351,10 @@ export const translations = {
             'Перевірте наявність драйвера USB-Serial (CP210x або CH340/CH9102) та переконайтесь, що жоден термінал не тримає порт відкритим.',
           ],
         },
+        openPortNativeUsbWindowsTips: [
+          'Windows (вбудований USB 0x303a:0x1001): драйвери Silicon Labs CP210x або WCH CH340/CH9102 НЕ потрібні — ця плата використовує вбудований драйвер Windows (usbser.sys) і відображається як «USB JTAG/serial debug unit» у «Диспетчері пристроїв» → «Порти (COM і LPT)».',
+          'Windows: якщо раніше використовувався Zadig (WinUSB/libusb), поверніть стандартний драйвер usbser.sys / «USB Serial Device» у «Диспетчері пристроїв», перевірте, що жоден монітор COM-порту не тримає порт, і спробуйте інший USB-порт ПК.',
+        ],
         noResponseTitle: 'Плата не відповідає на запит завантажувача.',
         noResponseTips: [
           'Сайт сам НЕ може натиснути фізичні кнопки BOOT і RESET на платі — зробіть це вручну: затисніть кнопку BOOT, коротко натисніть і відпустіть RESET, потім відпустіть BOOT і натисніть «Прошити» ще раз.',
@@ -1408,6 +1412,10 @@ export const translations = {
             'Verify that the USB-to-Serial driver (CP210x or CH340/CH9102) is installed and no terminal app is holding the port open.',
           ],
         },
+        openPortNativeUsbWindowsTips: [
+          'Windows (native USB 0x303a:0x1001): Silicon Labs CP210x or WCH CH340/CH9102 drivers are NOT needed — this board uses the built-in Windows driver (usbser.sys) and appears as "USB JTAG/serial debug unit" under Device Manager → "Ports (COM & LPT)".',
+          'Windows: if Zadig (WinUSB/libusb) was ever installed for this device, restore the standard usbser.sys / "USB Serial Device" driver in Device Manager, make sure no serial monitor is holding the COM port, and try a different USB port on your PC.',
+        ],
         noResponseTitle: 'The board is not responding to the bootloader.',
         noResponseTips: [
           'This website CANNOT press the physical BOOT and RESET buttons for you — do it manually: hold BOOT, briefly press and release RESET, then release BOOT and click "Flash" again.',

@@ -46,6 +46,7 @@ import {
   espWebFlasher,
   getFirmwareTarget,
   getGitHubReleaseAppUrl,
+  isSerialOpenPortError,
   isWebSerialSupported,
 } from '../lib/espWebFlasher';
 import {
@@ -1517,6 +1518,19 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
       });
       port = null;
 
+      if (!flashOk) {
+        const errMsg = espWebFlasher.state.error || '';
+        if (isSerialOpenPortError(errMsg)) {
+          // Reset saved port handle so after manual BOOT+RESET re-enumeration the next click picks the fresh COM port
+          setUsbPort(null);
+          setFlashUiError(
+            uk
+              ? 'Порт не вдалося відкрити, тому збережений USB-порт скинуто. Переведіть плату в режим прошивки (BOOT + RESET) і натисніть «Запустити прошивку по USB» ще раз, щоб вибрати порт наново.'
+              : 'Could not open the port, so the saved USB port reference was cleared. Enter bootloader mode (BOOT + RESET) and click "Start USB flashing" again to pick the port fresh.'
+          );
+        }
+      }
+
       if (flashOk && (!customFile || overrideTarget)) {
         firmwareUpdates.recordLocalDevice({
           imageKey: activeTarget.key,
@@ -1544,7 +1558,11 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
           // ignore close cleanup
         }
       }
-      setFlashUiError(err?.message || String(err));
+      const errMsg = err?.message || String(err);
+      if (isSerialOpenPortError(errMsg)) {
+        setUsbPort(null);
+      }
+      setFlashUiError(errMsg);
     }
   };
 
