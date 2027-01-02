@@ -31,6 +31,10 @@ import {
 import {
   espWebFlasher,
   isWebSerialSupported,
+  detectUserOs,
+  getOpenPortTipsForOs,
+  getSerialUserOsLabel,
+  isSerialOpenPortError,
   DownloadProgress,
   FlashState,
   FirmwareBoard,
@@ -108,6 +112,7 @@ function normalizeBoardUrl(rawAddress: string): string {
 interface FormattedError {
   title: string;
   tips?: string[];
+  osLabel?: string;
 }
 
 function formatErrorMessage(rawError: string | null, lang: 'uk' | 'en'): FormattedError | null {
@@ -127,18 +132,12 @@ function formatErrorMessage(rawError: string | null, lang: 'uk' | 'en'): Formatt
     };
   }
 
-  if (
-    lower.includes('failed to open serial port') ||
-    lower.includes('не вдалося відкрити послідовний порт') ||
-    lower.includes('serialport') ||
-    lower.includes('already open') ||
-    lower.includes('invalidstateerror') ||
-    lower.includes('in use') ||
-    lower.includes('access')
-  ) {
+  if (isSerialOpenPortError(rawError)) {
+    const os = detectUserOs();
     return {
       title: errs.openPortTitle,
-      tips: errs.openPortTips,
+      tips: getOpenPortTipsForOs(lang, os),
+      osLabel: getSerialUserOsLabel(os) || undefined,
     };
   }
 
@@ -987,6 +986,9 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                   </>
                 )}
               </p>
+              <p className={`text-xs leading-relaxed ${isDark ? 'text-amber-300/90' : 'text-amber-800'}`}>
+                {t.manualButtonsNotice}
+              </p>
             </div>
 
             <button
@@ -1160,7 +1162,20 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
               >
                 <AlertTriangle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
                 <div className="flex-1 text-xs sm:text-sm leading-relaxed space-y-2">
-                  <p className="font-bold">{displayedError.title}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-bold">{displayedError.title}</p>
+                    {displayedError.osLabel && (
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                          isDark
+                            ? 'border-red-500/40 bg-red-500/15 text-red-100'
+                            : 'border-red-300 bg-red-100 text-red-900'
+                        }`}
+                      >
+                        {t.errors.openPortOsLabelPrefix} {displayedError.osLabel}
+                      </span>
+                    )}
+                  </div>
                   {displayedError.tips && displayedError.tips.length > 0 && (
                     <ul className="list-disc pl-4 space-y-1 opacity-95">
                       {displayedError.tips.map((tip, idx) => (
@@ -1423,7 +1438,20 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
                     >
                       <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
                       <div className="flex-1 space-y-1.5">
-                        <p className="font-bold">{displayedError.title}</p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-bold">{displayedError.title}</p>
+                          {displayedError.osLabel && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                isDark
+                                  ? 'border-red-500/40 bg-red-500/15 text-red-100'
+                                  : 'border-red-300 bg-red-200/70 text-red-900'
+                              }`}
+                            >
+                              {t.errors.openPortOsLabelPrefix} {displayedError.osLabel}
+                            </span>
+                          )}
+                        </div>
                         {displayedError.tips && displayedError.tips.length > 0 && (
                           <ul className="list-disc pl-4 mt-1 space-y-0.5">
                             {displayedError.tips.map((tip, idx) => (

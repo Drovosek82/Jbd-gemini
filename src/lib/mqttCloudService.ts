@@ -780,6 +780,12 @@ class MqttCloudService {
           cmd: 'clear_ota',
           node: prevTarget?.nodeId || 0,
         });
+        console.log('[MQTT] Sending command via ctrlClient', {
+          cmd: 'clear_ota',
+          node: prevTarget?.nodeId || 0,
+          topic: cmdTopic,
+          singleSession: this.singleSessionActive,
+        });
         this.ctrlClient.publish(cmdTopic, body, { qos: 1, retain: false });
       }
     }
@@ -3752,6 +3758,22 @@ class MqttCloudService {
           : 'cmd'
       );
       if (!publisher) {
+        console.warn('[MQTT] Command blocked: control_not_connected (no fallback to read client)', {
+          cmd: cmdLabel,
+          node: Number(payload.node || 0),
+        });
+        if (!this.ctrlAuthModalOpen) {
+          const uk = langManager.lang === 'uk';
+          const label =
+            cmdLabel === 'mosfet'
+              ? (uk ? 'Керування ключами заряду/розряду' : 'Charge/discharge switch control')
+              : cmdLabel.startsWith('eeprom_')
+              ? (uk ? 'Робота з параметрами EEPROM' : 'EEPROM parameter operation')
+              : cmdLabel === 'ota' || cmdLabel === 'ota_node'
+              ? (uk ? 'Оновлення прошивки (OTA)' : 'Firmware update (OTA)')
+              : (uk ? 'Віддалена команда MQTT' : 'Remote MQTT command');
+          this.openControlAuthModal(undefined, label);
+        }
         resolve({
           id,
           cmd: cmdLabel,
@@ -3813,6 +3835,13 @@ class MqttCloudService {
         id,
         ts: Math.floor(Date.now() / 1000),
       });
+      console.log('[MQTT] Sending command via ctrlClient', {
+        id,
+        cmd: cmdLabel,
+        node: Number(payload.node || 0),
+        topic: cmdTopic,
+        singleSession: this.singleSessionActive,
+      });
       publisher.publish(cmdTopic, body, { qos: 1 }, (err) => {
         if (err) {
           clearTimeout(timer);
@@ -3839,7 +3868,9 @@ class MqttCloudService {
       node,
       mosfet: { mask },
     }, 12000).finally(() => {
-      this.disconnectControl({ manual: false });
+      if (!this.singleSessionActive) {
+        this.disconnectControl({ manual: false });
+      }
     });
   }
 
@@ -3866,7 +3897,9 @@ class MqttCloudService {
       return req;
     }
     return req.finally(() => {
-      this.disconnectControl({ manual: false });
+      if (!this.singleSessionActive) {
+        this.disconnectControl({ manual: false });
+      }
     });
   }
 
@@ -4042,21 +4075,59 @@ class MqttCloudService {
   }
 
   public publishMosfet(node: number, mask: number): boolean {
-    const pub = this.ctrlClient?.connected ? this.ctrlClient : (this.client?.connected ? this.client : null);
-    if (!pub || !this.allowMosfet || this.getCommandTargetBlockError()) return false;
+    const publisher = this.ctrlClient?.connected ? this.ctrlClient : null;
+    if (!publisher) {
+      console.warn('[MQTT] Command blocked: control_not_connected (no fallback to read client)', {
+        cmd: 'mosfet',
+        node,
+      });
+      if (!this.ctrlAuthModalOpen) {
+        this.openControlAuthModal(
+          undefined,
+          langManager.lang === 'uk'
+            ? 'Керування ключами заряду/розряду'
+            : 'Charge/discharge switch control'
+        );
+      }
+      return false;
+    }
+    if (!this.allowMosfet || this.getCommandTargetBlockError()) return false;
     if (node < 1 || node > 10 || mask < 0 || mask > 3) return false;
     const cmdTopic = this.getSelectedCmdTopic(sanitizeMqttPrefix(this.config.prefix));
     if (!cmdTopic) return false;
-    pub.publish(
+    const id = this.nextCmdId('mos');
+    console.log('[MQTT] Sending command via ctrlClient', {
+      id,
+      cmd: 'mosfet',
+      node,
+      mask,
+      topic: cmdTopic,
+      singleSession: this.singleSessionActive,
+    });
+    publisher.publish(
       cmdTopic,
-      JSON.stringify({ id: this.nextCmdId('mos'), ts: Math.floor(Date.now() / 1000), node, mosfet: { mask } })
+      JSON.stringify({ id, ts: Math.floor(Date.now() / 1000), node, mosfet: { mask } })
     );
     return true;
   }
 
   public publishOtaUpdate(cmdId?: string): boolean {
-    const pub = this.ctrlClient?.connected ? this.ctrlClient : null;
-    if (!pub || !this.allowOta || this.getCommandTargetBlockError()) return false;
+    const publisher = this.ctrlClient?.connected ? this.ctrlClient : null;
+    if (!publisher) {
+      console.warn('[MQTT] Command blocked: control_not_connected (no fallback to read client)', {
+        cmd: 'ota_update',
+      });
+      if (!this.ctrlAuthModalOpen) {
+        this.openControlAuthModal(
+          undefined,
+          langManager.lang === 'uk'
+            ? 'Оновлення прошивки хаба'
+            : 'Hub firmware update'
+        );
+      }
+      return false;
+    }
+    if (!this.allowOta || this.getCommandTargetBlockError()) return false;
     const cmdTopic = this.getSelectedCmdTopic(sanitizeMqttPrefix(this.config.prefix));
     if (!cmdTopic) return false;
     const id = cmdId || this.nextCmdId('ota');
@@ -4067,7 +4138,13 @@ class MqttCloudService {
     ) {
       this.unifiedOtaStatus = { ...this.unifiedOtaStatus, cmdId: id };
     }
-    pub.publish(
+    console.log('[MQTT] Sending command via ctrlClient', {
+      id,
+      cmd: 'ota_update',
+      topic: cmdTopic,
+      singleSession: this.singleSessionActive,
+    });
+    publisher.publish(
       cmdTopic,
       JSON.stringify({ id, ts: Math.floor(Date.now() / 1000), ota: 'update' })
     );

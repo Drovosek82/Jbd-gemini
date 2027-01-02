@@ -1,5 +1,5 @@
 import { ESPLoader, Transport, IEspLoaderTerminal } from 'esptool-js';
-import { langManager } from './i18n';
+import { langManager, translations } from './i18n';
 import { md5FilledFF, md5Uint8Array } from './md5';
 
 export type FlashStatus =
@@ -166,6 +166,68 @@ export interface FlashBinaryOptions {
 
 export function isWebSerialSupported(): boolean {
   return typeof navigator !== 'undefined' && 'serial' in navigator;
+}
+
+export type SerialUserOs = 'windows' | 'macos' | 'linux' | 'unknown';
+
+export function detectUserOs(): SerialUserOs {
+  if (typeof navigator === 'undefined') return 'unknown';
+  const navAny = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const hintPlatform = String(navAny.userAgentData?.platform || '').toLowerCase();
+  const platform = String(navigator.platform || '').toLowerCase();
+  const ua = String(navigator.userAgent || '').toLowerCase();
+  const combined = `${hintPlatform} ${platform} ${ua}`;
+
+  if (hintPlatform.includes('win') || platform.includes('win') || ua.includes('windows')) {
+    return 'windows';
+  }
+  if (
+    hintPlatform.includes('mac') ||
+    platform.includes('mac') ||
+    (ua.includes('macintosh') && !ua.includes('iphone') && !ua.includes('ipad'))
+  ) {
+    return 'macos';
+  }
+  // Exclude Android devices so they never receive desktop Linux dialout instructions
+  if (
+    !ua.includes('android') &&
+    (hintPlatform.includes('linux') ||
+      platform.includes('linux') ||
+      combined.includes('x11') ||
+      ua.includes('linux'))
+  ) {
+    return 'linux';
+  }
+  return 'unknown';
+}
+
+export function getSerialUserOsLabel(os: SerialUserOs = detectUserOs()): string {
+  if (os === 'windows') return 'Windows';
+  if (os === 'macos') return 'macOS';
+  if (os === 'linux') return 'Linux';
+  return '';
+}
+
+export function isSerialOpenPortError(rawError: string): boolean {
+  const lower = rawError.toLowerCase();
+  return (
+    lower.includes("failed to execute 'open' on 'serialport'") ||
+    lower.includes('failed to open serial port') ||
+    lower.includes('не вдалося відкрити послідовний порт') ||
+    lower.includes('serialport') ||
+    lower.includes('already open') ||
+    lower.includes('invalidstateerror') ||
+    lower.includes('in use') ||
+    lower.includes('access')
+  );
+}
+
+export function getOpenPortTipsForOs(
+  lang: 'uk' | 'en' = langManager.lang,
+  os: SerialUserOs = detectUserOs()
+): string[] {
+  const errs = translations[lang].flasherPage.errors;
+  return [...errs.openPortTipsCommon, ...errs.openPortTipsByOs[os]];
 }
 
 export interface DownloadProgress {
@@ -1202,16 +1264,15 @@ class EspWebFlasherService {
       this.state.error = msg;
       this.appendLog(uk ? `[ПОМИЛКА] ❌ ${msg}` : `[ERROR] ❌ ${msg}`);
 
-      if (
-        lower.includes('failed to open serial port') ||
-        lower.includes('serialport') ||
-        lower.includes('access') ||
-        lower.includes('in use')
-      ) {
+      if (isSerialOpenPortError(msg)) {
+        const os = detectUserOs();
+        const osLabel = getSerialUserOsLabel(os);
+        const tips = getOpenPortTipsForOs(uk ? 'uk' : 'en', os);
+        const numbered = tips.map((t, idx) => `${idx + 1}) ${t}`).join(' ');
         this.appendLog(
           uk
-            ? '[ПІДКАЗКА] Порт зайнятий або плата перезавантажується: 1) Закрийте Arduino IDE, монітор порту чи інші вкладки з цим портом. 2) Переведіть ESP32-S3 у режим прошивки вручну: затисніть BOOT → натисніть і відпустіть RESET → відпустіть BOOT → знову натисніть «Прошити». 3) Якщо ви на Linux, додайте права: sudo usermod -aG dialout $USER.'
-            : '[HINT] Port is busy or board is rebooting: 1) Close Arduino IDE, Serial Monitor, or other tabs using this port. 2) Enter bootloader mode manually: hold BOOT → press & release RESET → release BOOT → click "Flash" again. 3) On Linux, add permission: sudo usermod -aG dialout $USER.'
+            ? `[ПІДКАЗКА${osLabel ? ` · ${osLabel}` : ''}] ${numbered}`
+            : `[HINT${osLabel ? ` · ${osLabel}` : ''}] ${numbered}`
         );
       } else if (
         lower.includes('failed to connect') ||
@@ -1220,8 +1281,8 @@ class EspWebFlasherService {
       ) {
         this.appendLog(
           uk
-            ? '[ПІДКАЗКА] Для ESP32-S3 Super Mini: затисніть кнопку BOOT, натисніть і відпустіть RESET, потім відпустіть BOOT і спробуйте ще раз.'
-            : '[HINT] For ESP32-S3 Super Mini: hold the BOOT button, press and release RESET, then release BOOT and try again.'
+            ? '[ПІДКАЗКА] Сайт сам не натискає кнопки на платі — переведіть ESP32-S3 у режим прошивки вручну: затисніть кнопку BOOT, коротко натисніть і відпустіть RESET, потім відпустіть BOOT і спробуйте ще раз.'
+            : '[HINT] This website cannot press buttons on the board — enter bootloader mode manually: hold BOOT, briefly press and release RESET, then release BOOT and try again.'
         );
       }
       this.notify();
@@ -1429,9 +1490,31 @@ class EspWebFlasherService {
     } catch (err: any) {
       const uk = langManager.lang === 'uk';
       const msg = err?.message || String(err);
+      const lower = msg.toLowerCase();
       this.state.status = 'error';
       this.state.error = msg;
       this.appendLog(uk ? `[ПОМИЛКА] ❌ ${msg}` : `[ERROR] ❌ ${msg}`);
+      if (isSerialOpenPortError(msg)) {
+        const os = detectUserOs();
+        const osLabel = getSerialUserOsLabel(os);
+        const tips = getOpenPortTipsForOs(uk ? 'uk' : 'en', os);
+        const numbered = tips.map((t, idx) => `${idx + 1}) ${t}`).join(' ');
+        this.appendLog(
+          uk
+            ? `[ПІДКАЗКА${osLabel ? ` · ${osLabel}` : ''}] ${numbered}`
+            : `[HINT${osLabel ? ` · ${osLabel}` : ''}] ${numbered}`
+        );
+      } else if (
+        lower.includes('failed to connect') ||
+        lower.includes('timed out') ||
+        lower.includes('sync')
+      ) {
+        this.appendLog(
+          uk
+            ? '[ПІДКАЗКА] Сайт сам не натискає кнопки на платі — переведіть ESP32-S3 у режим прошивки вручну: затисніть кнопку BOOT, коротко натисніть і відпустіть RESET, потім відпустіть BOOT і спробуйте ще раз.'
+            : '[HINT] This website cannot press buttons on the board — enter bootloader mode manually: hold BOOT, briefly press and release RESET, then release BOOT and try again.'
+        );
+      }
       this.notify();
       return false;
     } finally {

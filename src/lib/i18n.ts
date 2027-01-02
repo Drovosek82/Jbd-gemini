@@ -302,8 +302,9 @@ export const translations = {
       downloadGuideTitle: 'Як перевести плату в режим завантаження',
       downloadGuideSteps: [
         'Через кнопку «Режим завантаження» на веб-сторінці плати (розділ «Оновлення» / «Діагностика»).',
-        'Або вручну на платі: затисніть кнопку BOOT, коротко натисніть і відпустіть RESET, потім відпустіть BOOT.',
+        'Або вручну на платі (сайт сам кнопки не натискає): затисніть кнопку BOOT, коротко натисніть і відпустіть RESET, потім відпустіть BOOT.',
       ],
+      manualButtonsNotice: 'Примітка: сайт не може сам натиснути фізичні кнопки на платі. Якщо ESP32-S3 не переходить у режим прошивки автоматично — затисніть BOOT, коротко натисніть і відпустіть RESET, відпустіть BOOT вручну.',
       troubleshootTitle: 'Якщо плата дивно поводить себе',
       troubleshootHint: 'Якщо плата дивно поводить себе — спочатку спробуйте «Скинути плату до стану нової» (у веб-інтерфейсі плати або утримуючи BOOT 10 с), якщо не допомогло — «Стерти плату повністю і прошити».',
       logLabel: 'Журнал прошивки (esptool)',
@@ -327,14 +328,33 @@ export const translations = {
       errors: {
         portCancelledTitle: 'Вибір USB-порту скасовано. Натисніть «Прошити» та оберіть порт плати ESP32.',
         openPortTitle: 'Не вдалося відкрити USB-порт плати.',
-        openPortTips: [
-          'Закрийте програми, які можуть займати COM-порт (Arduino IDE, Монітор порту, PlatformIO, PuTTY або інші вкладки браузера).',
-          'Переведіть плату у режим прошивки вручну: затисніть BOOT, коротко натисніть і відпустіть RESET, відпустіть BOOT — і знову натисніть «Прошити».',
-          'Підключіть плату напряму до USB-порту ПК (без хаба) кабелем із передачею даних. На Linux перевірте права групи dialout.',
+        openPortOsLabelPrefix: 'Поради для вашої системи:',
+        openPortTipsCommon: [
+          'Закрийте програми, які можуть займати порт (Arduino IDE, Монітор порту, PlatformIO, PuTTY або інші вкладки браузера).',
+          'Сайт сам НЕ натискає кнопки на платі — переведіть ESP32-S3 у режим прошивки вручну: затисніть BOOT, коротко натисніть і відпустіть RESET, відпустіть BOOT — і знову натисніть «Прошити».',
+          'Підключіть плату напряму до USB-порту ПК (без хаба) кабелем із передачею даних (не лише для зарядки).',
         ],
+        openPortTipsByOs: {
+          windows: [
+            'Windows: відкрийте «Диспетчер пристроїв» → «Порти (COM і LPT)» і переконайтесь, що плата визначається без жовтого знаку оклику (за потреби встановіть драйвер Silicon Labs CP210x або WCH CH340/CH9102).',
+            'Windows: спробуйте інший USB-порт комп’ютера та перевірте, що жоден монітор COM-порту не тримає порт відкритим.',
+          ],
+          macos: [
+            'macOS: у списку портів обирайте саме /dev/cu.* (наприклад cu.usbmodem* або cu.usbserial*); якщо плати немає в списку — встановіть драйвер CP210x або CH34x.',
+            'macOS: закрийте термінали та монітори (Screen, CoolTerm, Arduino Serial Monitor, VS Code), які можуть займати порт.',
+          ],
+          linux: [
+            'Linux: додайте свого користувача в групу dialout: sudo usermod -aG dialout $USER, а потім вийдіть із сеансу та зайдіть знову (або перезавантажте ПК).',
+            'Linux: якщо порт знову зайнятий, перевірте, чи не перехоплюють його служби brltty або ModemManager.',
+          ],
+          unknown: [
+            'Перевірте наявність драйвера USB-Serial (CP210x або CH340/CH9102) та переконайтесь, що жоден термінал не тримає порт відкритим.',
+          ],
+        },
         noResponseTitle: 'Плата не відповідає на запит завантажувача.',
         noResponseTips: [
-          'Затисніть кнопку BOOT на платі, коротко натисніть і відпустіть RESET, потім відпустіть BOOT і натисніть «Прошити» ще раз.',
+          'Сайт сам НЕ може натиснути фізичні кнопки BOOT і RESET на платі — зробіть це вручну: затисніть кнопку BOOT, коротко натисніть і відпустіть RESET, потім відпустіть BOOT і натисніть «Прошити» ще раз.',
+          'Перевірте, що USB-кабель підтримує передачу даних і плата підключена напряму до ПК.',
         ],
       },
     },
@@ -1339,8 +1359,9 @@ export const translations = {
       downloadGuideTitle: 'How to put the board into download mode',
       downloadGuideSteps: [
         'Via the "Download Mode" button on the board web page ("Updates" / "Diagnostics").',
-        'Or manually on the board: hold BOOT, briefly press and release RESET, then release BOOT.',
+        'Or manually on the board (the website cannot press buttons for you): hold BOOT, briefly press and release RESET, then release BOOT.',
       ],
+      manualButtonsNotice: 'Note: this website cannot press the physical buttons on your board. If ESP32-S3 does not enter flash mode automatically, manually hold BOOT, briefly press and release RESET, then release BOOT.',
       troubleshootTitle: 'Board behaves strangely?',
       troubleshootHint: 'If the board behaves strangely — first try "Reset board to new state" (in the board web UI or by holding BOOT for 10 s); if that does not help — "Erase board completely and flash".',
       logLabel: 'esptool log',
@@ -1364,14 +1385,33 @@ export const translations = {
       errors: {
         portCancelledTitle: 'USB port selection cancelled. Click "Flash" and choose your ESP32 board port.',
         openPortTitle: 'Could not open the board USB port.',
-        openPortTips: [
-          'Close other apps that may be using the COM port (Arduino IDE, Serial Monitor, PlatformIO, PuTTY, or other browser tabs).',
-          'Put the board into bootloader mode manually: hold BOOT, briefly press and release RESET, release BOOT — then click "Flash" again.',
-          'Connect the board directly to a PC USB port (no hub) using a data-capable USB cable. On Linux, check dialout group permissions.',
+        openPortOsLabelPrefix: 'Tips for your OS:',
+        openPortTipsCommon: [
+          'Close other apps that may be using the port (Arduino IDE, Serial Monitor, PlatformIO, PuTTY, or other browser tabs).',
+          'This website CANNOT press buttons on the board — put ESP32-S3 into bootloader mode manually: hold BOOT, briefly press and release RESET, release BOOT — then click "Flash" again.',
+          'Connect the board directly to a PC USB port (no hub) using a data-capable USB cable (not charge-only).',
         ],
+        openPortTipsByOs: {
+          windows: [
+            'Windows: open Device Manager → "Ports (COM & LPT)" and check that the board appears without a yellow warning icon (install the Silicon Labs CP210x or WCH CH340/CH9102 driver if needed).',
+            'Windows: try a different USB port on your PC and make sure no serial monitor is holding the COM port open.',
+          ],
+          macos: [
+            'macOS: pick the /dev/cu.* port (e.g. cu.usbmodem* or cu.usbserial*); if the board is missing, install the CP210x or CH34x driver.',
+            'macOS: close any terminal or serial monitor (Screen, CoolTerm, Arduino Serial Monitor, VS Code) holding the port.',
+          ],
+          linux: [
+            'Linux: add your user to the dialout group: sudo usermod -aG dialout $USER, then log out and log back in (or reboot).',
+            'Linux: if the port is still busy, check whether brltty or ModemManager is claiming it.',
+          ],
+          unknown: [
+            'Verify that the USB-to-Serial driver (CP210x or CH340/CH9102) is installed and no terminal app is holding the port open.',
+          ],
+        },
         noResponseTitle: 'The board is not responding to the bootloader.',
         noResponseTips: [
-          'Hold the BOOT button on the board, briefly press and release RESET, then release BOOT and click "Flash" again.',
+          'This website CANNOT press the physical BOOT and RESET buttons for you — do it manually: hold BOOT, briefly press and release RESET, then release BOOT and click "Flash" again.',
+          'Make sure the USB cable supports data transfer and the board is plugged directly into your PC.',
         ],
       },
     },

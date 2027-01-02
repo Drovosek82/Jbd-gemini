@@ -1,4 +1,10 @@
 // Converts technical BLE / Wi-Fi / MQTT / USB / OTA errors into plain-language guidance
+import {
+  detectUserOs,
+  getOpenPortTipsForOs,
+  getSerialUserOsLabel,
+  isSerialOpenPortError,
+} from './espWebFlasher';
 
 export type ErrorDomain = 'ble' | 'wifi' | 'mqtt' | 'usb' | 'ota';
 
@@ -170,6 +176,21 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
         whatToDo: uk
           ? 'Натисніть кнопку RESET на платі, перевірте, що вибрано правильний COM-порт і кабель передає дані (не лише зарядка).'
           : 'Press RESET on the board, verify you picked the right serial port, and ensure the USB cable supports data.',
+        techDetail,
+      };
+    }
+    if (isSerialOpenPortError(combined)) {
+      const os = detectUserOs();
+      const osLabel = getSerialUserOsLabel(os);
+      const tips = getOpenPortTipsForOs(uk ? 'uk' : 'en', os);
+      return {
+        title: uk
+          ? `Не вдалося відкрити USB-порт плати${osLabel ? ` (${osLabel})` : ''}`
+          : `Could not open the board USB port${osLabel ? ` (${osLabel})` : ''}`,
+        whatHappened: uk
+          ? 'Браузер не зміг відкрити порт: він може бути зайнятий, бракує драйвера або потрібні права доступу.'
+          : 'The browser could not open the port: it may be busy, missing a driver, or lacking permission.',
+        whatToDo: tips.join(' '),
         techDetail,
       };
     }
