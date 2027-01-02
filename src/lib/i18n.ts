@@ -1003,6 +1003,40 @@ export const translations = {
       signInToControl: 'Увійти для керування',
     },
 
+    fleetBind: {
+      bound: 'Прив’язаний',
+      unbound: 'Не прив’язаний',
+      reservedUnbound: 'Зарезервовано · без прив’язки',
+      boundUnconfirmed: 'Прив’язано хаба, але вузол не підтвердив (стара прошивка)',
+      legacyUsbHint:
+        'Вузол на {ver} не підтримує прив’язку до v1.0.89 по повітрю — потрібне USB-прошивання',
+    },
+
+    otaPaths: {
+      legacyCardTitle: 'OTA по повітрю недоступне для {ver}',
+      legacyCardBody:
+        'Вузол на {ver} не підтримує OTA по повітрю (direct Wi-Fi не існує, mesh відхиляє через несумісність прив’язки). Єдиний спосіб оновити — прошивка через USB.',
+      goToBoardsUsb: 'Перейти до «Плати» (USB)',
+      directOption: 'Через Wi-Fi напряму',
+      meshOption: 'Через хаб по ESP-NOW',
+      modeHint: 'Прямий Wi-Fi швидший, через хаб (ESP-NOW) — резервний.',
+      selectedPathLabel: 'Спосіб оновлення:',
+      available: 'Доступно',
+      noPathAvailable: 'Обидва шляхи недоступні — перевірте причини нижче',
+      reasons: {
+        ok: 'Доступно',
+        no_wifi: 'Wi-Fi не підключено на вузлі',
+        no_internet: 'Немає інтернету на вузлі (GitHub недоступний)',
+        direct_cooldown: 'Тимчасова пауза після помилки Wi-Fi OTA',
+        known_hub_missing: 'knownHubMac не встановлено на вузлі',
+        bound_other_hub: 'Вузол прив’язаний до іншого хаба',
+        node_offline: 'Немає зв’язку з вузлом по ESP-NOW',
+        legacy_fw: 'Стара прошивка (< v1.0.89)',
+        hub_self: 'Не застосовується до хаба',
+        unknown: 'Недоступно',
+      },
+    },
+
     pwa: {
       installBtn: 'Встановити додаток',
       installIosBtn: 'Як встановити на iPhone',
@@ -1963,6 +1997,40 @@ export const translations = {
       forgetUser: 'Forget control username',
       tapToSignIn: 'Tap to sign in',
       signInToControl: 'Sign in to control',
+    },
+
+    fleetBind: {
+      bound: 'Bound',
+      unbound: 'Unbound',
+      reservedUnbound: 'Reserved · unbound',
+      boundUnconfirmed: 'Bound on Hub, node did not confirm (old firmware)',
+      legacyUsbHint:
+        'Node on {ver} does not support over-the-air binding to v1.0.89 — USB flashing required',
+    },
+
+    otaPaths: {
+      legacyCardTitle: 'Over-the-air OTA unavailable on {ver}',
+      legacyCardBody:
+        'Node on {ver} does not support over-the-air OTA (direct Wi-Fi does not exist, mesh is rejected due to binding incompatibility). The only way to update is via USB flashing.',
+      goToBoardsUsb: 'Go to Boards (USB)',
+      directOption: 'Direct via Wi-Fi',
+      meshOption: 'Via Hub (ESP-NOW)',
+      modeHint: 'Direct Wi-Fi is faster; via Hub (ESP-NOW) is the fallback.',
+      selectedPathLabel: 'Update method:',
+      available: 'Available',
+      noPathAvailable: 'Both paths are unavailable — see reasons below',
+      reasons: {
+        ok: 'Available',
+        no_wifi: 'Wi-Fi is not connected on this node',
+        no_internet: 'No internet on node (GitHub unreachable)',
+        direct_cooldown: 'Cooldown after recent Wi-Fi OTA failure',
+        known_hub_missing: 'knownHubMac is not set on this node',
+        bound_other_hub: 'Node is bound to another Hub',
+        node_offline: 'No ESP-NOW link with node',
+        legacy_fw: 'Old firmware (< v1.0.89)',
+        hub_self: 'Not applicable to Hub',
+        unknown: 'Unavailable',
+      },
     },
 
     pwa: {

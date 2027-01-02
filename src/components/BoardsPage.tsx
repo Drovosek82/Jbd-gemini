@@ -2109,6 +2109,12 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                 const idx = steps.findIndex((s) => s.id === 'update_action');
                 setStepIndex(idx >= 0 ? idx : 0);
               }}
+              onNavigateToUsb={() => {
+                setViewSection('wizard');
+                setActionMode('update');
+                setConnectionMode('wifi');
+                setStepIndex(0);
+              }}
             />
           </div>
           <div className="jbd-card rounded-2xl p-5">
@@ -3675,6 +3681,12 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                         manifest={manifest}
                         onNavigateToMqtt={() => {
                           setConnectionMode('wifi_mqtt');
+                        }}
+                        onNavigateToUsb={() => {
+                          setViewSection('wizard');
+                          setActionMode('update');
+                          setConnectionMode('wifi');
+                          setStepIndex(0);
                         }}
                       />
                     </div>

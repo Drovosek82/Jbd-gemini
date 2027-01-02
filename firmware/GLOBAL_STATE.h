@@ -847,6 +847,8 @@ void otaDirectSendStatus(uint8_t replyNodeId, uint32_t otaId, uint8_t state, uin
 #define OTA_MODE_DIRECT_ONLY 1
 #define OTA_MODE_MESH_ONLY   2
 inline uint8_t otaMode = OTA_MODE_AUTO;
+inline bool otaDirectInternetKnown = false;
+inline bool otaDirectInternetOk = false;
 void loadOtaDirectConfig();
 bool saveOtaDirectConfig(uint8_t mode);
 bool otaDirectFailedRecently();

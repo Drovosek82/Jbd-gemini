@@ -379,8 +379,14 @@ struct MeshDeviceInfoPayload {
   uint8_t  boundHubMac[6];
   uint16_t usedSlotsMask;       // Optional tail: bit (id-1) for Node's configured slot IDs (2..10)
   uint16_t unverifiedSlotsMask; // Optional tail: bit (id-1) picked while Hub was offline
+  uint8_t  otaFlags;            // Optional tail v3: bit0=wifi, bit1=inetKnown, bit2=inetOk, bit3=knownHubMac, bit4=directCooldown
 };
 #define MESH_DEVICE_INFO_MIN_SIZE offsetof(MeshDeviceInfoPayload, hubBound)
+#define MESH_DEV_OTA_FLAG_WIFI_OK          0x01
+#define MESH_DEV_OTA_FLAG_INTERNET_KNOWN   0x02
+#define MESH_DEV_OTA_FLAG_INTERNET_OK      0x04
+#define MESH_DEV_OTA_FLAG_KNOWN_HUB_MAC    0x08
+#define MESH_DEV_OTA_FLAG_DIRECT_FAIL_COOL 0x10
 
 struct MeshHeartbeatPayload {
   uint8_t  wifiChannel;
@@ -389,6 +395,8 @@ struct MeshHeartbeatPayload {
   uint16_t reservedSlotsMask;           // Optional tail v1: bit (id-1) = reserved on Hub (1..10)
   uint8_t  slotOwners[MESH_MAX_NODES];  // Optional tail v2: 0=free, 1=Hub, 2..10=owner Node ID
 };
+#define MESH_HEARTBEAT_MIN_SIZE    offsetof(MeshHeartbeatPayload, hubIp)
+#define MESH_HEARTBEAT_LEGACY_SIZE offsetof(MeshHeartbeatPayload, reservedSlotsMask)
 
 struct MeshCmdMosfetPayload {
   uint16_t reqId;
@@ -838,6 +846,11 @@ struct HubDeviceEntry {
   uint16_t      usedSlotsMask; // BMS battery slots (1..10) currently enabled on this Node
   bool          bound;         // True if this Node board MAC is bound to this Hub
   uint8_t       nodeId;        // Board primary ID (1=Hub, 2..10=Node, 0=unknown/Repeater)
+  bool          hasHubBoundField;   // True if Node's MSG_DEVICE_INFO included hubBound/boundHubMac tail
+  bool          peerHubBound;       // Raw hubBound flag reported by Node
+  bool          peerHubBoundToSelf; // True if Node reported hubBound==1 && boundHubMac == this Hub MAC
+  bool          hasOtaFlags;        // True if Node's MSG_DEVICE_INFO included otaFlags tail
+  uint8_t       otaFlags;           // Cached MESH_DEV_OTA_FLAG_* bitmask from Node
 };
 
 #pragma pack(push, 1)
@@ -970,6 +983,118 @@ inline const HubDeviceEntry* findOnlineHubDeviceByMac(const uint8_t mac[6]) {
     if (memcmp(d.mac, mac, 6) == 0) return &d;
   }
   return nullptr;
+}
+
+inline const HubDeviceEntry* findHubDeviceByMacAny(const uint8_t mac[6]) {
+  if (!mac || !isMacNonZero(mac)) return nullptr;
+  for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+    const HubDeviceEntry& d = hubDevices[i];
+    if (!d.used) continue;
+    if (memcmp(d.mac, mac, 6) == 0) return &d;
+  }
+  return nullptr;
+}
+
+inline bool isHubVersionLegacyNoAirBind(const char* ver) {
+  if (!ver || !ver[0]) return false;
+  const char* s = (ver[0] == 'v' || ver[0] == 'V') ? (ver + 1) : ver;
+  int maj = 0, minV = 0, pat = 0;
+  if (sscanf(s, "%d.%d.%d", &maj, &minV, &pat) != 3) return false;
+  if (maj < 1) return true;
+  if (maj == 1 && minV == 0 && pat <= 86) return true;
+  return false;
+}
+
+inline bool isHubVersionBelow1089(const char* ver) {
+  if (!ver || !ver[0]) return false;
+  const char* s = (ver[0] == 'v' || ver[0] == 'V') ? (ver + 1) : ver;
+  int maj = 0, minV = 0, pat = 0;
+  if (sscanf(s, "%d.%d.%d", &maj, &minV, &pat) != 3) return false;
+  if (maj < 1) return true;
+  if (maj == 1 && minV == 0 && pat < 89) return true;
+  return false;
+}
+
+inline void computeHubNodeOtaPaths(bool isLocalHubSlot, bool boardOnline, const char* effVer,
+                                   const HubDeviceEntry* anyDev,
+                                   bool& outDirect, bool& outMesh,
+                                   const char*& outDirectReason, const char*& outMeshReason) {
+  if (isLocalHubSlot) {
+    outDirect = wifiConnected;
+    outMesh = false;
+    outDirectReason = wifiConnected ? "ok" : "no_wifi";
+    outMeshReason = "hub_self";
+    return;
+  }
+  if (isHubVersionBelow1089(effVer)) {
+    outDirect = false;
+    outMesh = false;
+    outDirectReason = "legacy_fw";
+    outMeshReason = "legacy_fw";
+    return;
+  }
+  if (!boardOnline) {
+    outDirect = false;
+    outMesh = false;
+    outDirectReason = "node_offline";
+    outMeshReason = "node_offline";
+    return;
+  }
+  if (anyDev != nullptr && anyDev->hasOtaFlags) {
+    uint8_t f = anyDev->otaFlags;
+    if ((f & MESH_DEV_OTA_FLAG_WIFI_OK) == 0) {
+      outDirect = false;
+      outDirectReason = "no_wifi";
+    } else if ((f & MESH_DEV_OTA_FLAG_INTERNET_KNOWN) != 0 && (f & MESH_DEV_OTA_FLAG_INTERNET_OK) == 0) {
+      outDirect = false;
+      outDirectReason = "no_internet";
+    } else if ((f & MESH_DEV_OTA_FLAG_DIRECT_FAIL_COOL) != 0) {
+      outDirect = false;
+      outDirectReason = "direct_cooldown";
+    } else {
+      outDirect = true;
+      outDirectReason = "ok";
+    }
+    if ((f & MESH_DEV_OTA_FLAG_KNOWN_HUB_MAC) == 0) {
+      outMesh = false;
+      outMeshReason = "known_hub_missing";
+    } else if (anyDev->hasHubBoundField && anyDev->peerHubBound && !anyDev->peerHubBoundToSelf) {
+      outMesh = false;
+      outMeshReason = "bound_other_hub";
+    } else {
+      outMesh = true;
+      outMeshReason = "ok";
+    }
+    return;
+  }
+  if (anyDev != nullptr && anyDev->staIp != 0) {
+    outDirect = true;
+    outDirectReason = "ok";
+  } else {
+    outDirect = false;
+    outDirectReason = "no_wifi";
+  }
+  if (anyDev != nullptr && anyDev->hasHubBoundField && anyDev->peerHubBoundToSelf) {
+    outMesh = true;
+    outMeshReason = "ok";
+  } else if (anyDev != nullptr && anyDev->hasHubBoundField && anyDev->peerHubBound && !anyDev->peerHubBoundToSelf) {
+    outMesh = false;
+    outMeshReason = "bound_other_hub";
+  } else {
+    outMesh = false;
+    outMeshReason = "known_hub_missing";
+  }
+}
+
+inline bool hasHubUnconfirmedBoundOrLegacyNode() {
+  for (int i = 0; i < HUB_DEVICES_MAX; i++) {
+    const HubDeviceEntry& d = hubDevices[i];
+    if (!d.used || d.role != ROLE_BMS_NODE) continue;
+    if (!isHubDeviceOnline(d.lastSeenMs)) continue;
+    if ((d.bound || isHubDeviceMacBound(d.mac)) && !d.peerHubBoundToSelf) return true;
+    if (!d.hasHubBoundField || isHubVersionLegacyNoAirBind(d.fwVersion)) return true;
+  }
+  return false;
 }
 
 inline bool isHubNodeBoardOnline(uint8_t idx0to9) {
@@ -1479,8 +1604,20 @@ inline void upsertHubDeviceFromInfo(const MeshDeviceInfoPayload& info, size_t pa
   d.uptimeSec = info.uptimeSec;
   d.lastSeenMs = millis();
   if (d.lastSeenMs == 0) d.lastSeenMs = 1;
-  bool hasExtMask = (payloadLen >= sizeof(MeshDeviceInfoPayload));
+  bool hasExtMask = (payloadLen >= offsetof(MeshDeviceInfoPayload, otaFlags));
   d.usedSlotsMask = (info.role == ROLE_BMS_NODE && hasExtMask) ? (uint16_t)(info.usedSlotsMask & 0x03FFu) : 0;
+  bool hasBindTail = (payloadLen >= offsetof(MeshDeviceInfoPayload, usedSlotsMask));
+  d.hasHubBoundField = hasBindTail;
+  if (hasBindTail) {
+    d.peerHubBound = (info.hubBound != 0) && isMacNonZero(info.boundHubMac);
+    d.peerHubBoundToSelf = d.peerHubBound && (memcmp(info.boundHubMac, selfMac, 6) == 0);
+  } else {
+    d.peerHubBound = false;
+    d.peerHubBoundToSelf = false;
+  }
+  bool hasOtaFlags = (payloadLen >= sizeof(MeshDeviceInfoPayload));
+  d.hasOtaFlags = hasOtaFlags;
+  d.otaFlags = hasOtaFlags ? info.otaFlags : 0;
 
   // Explicit slot disable on a bound Node: when the user turns off a BMS slot on Node web UI,
   // its bit clears in usedSlotsMask -> remove the battery cleanly with NO alarm/warning.
@@ -3870,6 +4007,14 @@ inline bool sendMeshHubBind(uint8_t targetNode, const uint8_t targetMac[6], bool
       if (hubAckReceived && hubAckData.ackForMsgType == MSG_HUB_BIND) {
         outAcked = true;
         outAckStatus = hubAckData.status;
+        if (outAckStatus == 0) {
+          int devIdx = _findHubDeviceByMac(targetMac);
+          if (devIdx >= 0) {
+            hubDevices[devIdx].hasHubBoundField = true;
+            hubDevices[devIdx].peerHubBound = bind;
+            hubDevices[devIdx].peerHubBoundToSelf = bind;
+          }
+        }
         return true;
       }
       delay(5);
@@ -3877,6 +4022,19 @@ inline bool sendMeshHubBind(uint8_t targetNode, const uint8_t targetMac[6], bool
     }
   }
   return anyTx;
+}
+
+// Sends full 21-byte MSG_HEARTBEAT and optionally a parallel legacy 9-byte MSG_HEARTBEAT
+// (wifiChannel + hubTimestamp + hubIp) for older v1.0.86 nodes.
+inline void sendHubHeartbeatDual(unsigned long nowMs, bool includeLegacy = true) {
+  MeshHeartbeatPayload hb;
+  fillHubHeartbeatPayload(hb, nowMs);
+  sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+  if (includeLegacy) {
+    delay(10);
+    yield();
+    sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, MESH_HEARTBEAT_LEGACY_SIZE);
+  }
 }
 #endif
 
@@ -4039,6 +4197,13 @@ inline void sendDeviceInfoIfDue(unsigned long now) {
   }
   di.usedSlotsMask = getNodeAllUsedSlotsMask();
   di.unverifiedSlotsMask = nodeOfflineSelectedMask & di.usedSlotsMask;
+  uint8_t oFlags = 0;
+  if (wifiConnected) oFlags |= MESH_DEV_OTA_FLAG_WIFI_OK;
+  if (otaDirectInternetKnown) oFlags |= MESH_DEV_OTA_FLAG_INTERNET_KNOWN;
+  if (otaDirectInternetOk) oFlags |= MESH_DEV_OTA_FLAG_INTERNET_OK;
+  if (hasKnownHubMac) oFlags |= MESH_DEV_OTA_FLAG_KNOWN_HUB_MAC;
+  if (otaDirectFailedRecently()) oFlags |= MESH_DEV_OTA_FLAG_DIRECT_FAIL_COOL;
+  di.otaFlags = oFlags;
 #endif
 
   // Use nodeId=0 ("no battery") or Node ID 2..10; Hub always keys MSG_DEVICE_INFO by MAC
@@ -4108,9 +4273,7 @@ inline void handleMesh() {
   static unsigned long lastHb = 0;
   if (now - lastHb >= HUB_HEARTBEAT_INTERVAL) {
     lastHb = now;
-    MeshHeartbeatPayload hb;
-    fillHubHeartbeatPayload(hb, now);
-    sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+    sendHubHeartbeatDual(now, hasHubUnconfirmedBoundOrLegacyNode());
   }
 
   static unsigned long lastHist = 0;

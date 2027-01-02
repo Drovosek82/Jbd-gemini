@@ -29,6 +29,12 @@ export interface MeshNodeInfo {
   mac?: string;
   bound?: boolean;
   boundMac?: string;
+  hasHubBoundInfo?: boolean;
+  nodeHubBound?: boolean;
+  legacyAirBindUnsupported?: boolean;
+  otaPaths?: { direct: boolean; mesh: boolean };
+  otaDirectReason?: string;
+  otaMeshReason?: string;
   local?: boolean;
   known?: boolean;
   bmsName?: string;
@@ -258,6 +264,13 @@ export interface NetworkDeviceInfo {
   lastReceivedAt?: number;
   online: boolean;
   self?: boolean;
+  bound?: boolean;
+  hasHubBoundInfo?: boolean;
+  nodeHubBound?: boolean;
+  legacyAirBindUnsupported?: boolean;
+  otaPaths?: { direct: boolean; mesh: boolean };
+  otaDirectReason?: string;
+  otaMeshReason?: string;
 }
 
 export interface DevicesRegistry {
@@ -1173,6 +1186,16 @@ class Esp32WifiService {
             lastReceivedAt: isDevOnline ? fetchRxMs : (prevDev?.lastReceivedAt || 0),
             online: isDevOnline,
             self: Boolean(d.self) || role === 3,
+            bound: typeof d.bound === 'boolean' ? d.bound : undefined,
+            hasHubBoundInfo: typeof d.hasHubBoundInfo === 'boolean' ? d.hasHubBoundInfo : undefined,
+            nodeHubBound: typeof d.nodeHubBound === 'boolean' ? d.nodeHubBound : undefined,
+            legacyAirBindUnsupported: typeof d.legacyAirBindUnsupported === 'boolean' ? d.legacyAirBindUnsupported : undefined,
+            otaPaths:
+              d.otaPaths && typeof d.otaPaths === 'object'
+                ? { direct: Boolean(d.otaPaths.direct), mesh: Boolean(d.otaPaths.mesh) }
+                : undefined,
+            otaDirectReason: typeof d.otaDirectReason === 'string' ? d.otaDirectReason : undefined,
+            otaMeshReason: typeof d.otaMeshReason === 'string' ? d.otaMeshReason : undefined,
           };
         });
         const hubSelf = list.find((x) => (x.self || x.role === 3) && getNodeWebUrl(x.ip));
@@ -1662,6 +1685,15 @@ class Esp32WifiService {
                       : (typeof n.mac === 'string' ? n.mac.trim().toUpperCase() : ''),
                     bound: Boolean(n.bound),
                     boundMac: typeof n.boundMac === 'string' ? n.boundMac.trim().toUpperCase() : '',
+                    hasHubBoundInfo: typeof n.hasHubBoundInfo === 'boolean' ? n.hasHubBoundInfo : undefined,
+                    nodeHubBound: typeof n.nodeHubBound === 'boolean' ? n.nodeHubBound : undefined,
+                    legacyAirBindUnsupported: typeof n.legacyAirBindUnsupported === 'boolean' ? n.legacyAirBindUnsupported : undefined,
+                    otaPaths:
+                      n.otaPaths && typeof n.otaPaths === 'object'
+                        ? { direct: Boolean(n.otaPaths.direct), mesh: Boolean(n.otaPaths.mesh) }
+                        : undefined,
+                    otaDirectReason: typeof n.otaDirectReason === 'string' ? n.otaDirectReason : undefined,
+                    otaMeshReason: typeof n.otaMeshReason === 'string' ? n.otaMeshReason : undefined,
                     local: isLocal,
                   };
                 }

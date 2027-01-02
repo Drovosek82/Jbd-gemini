@@ -571,7 +571,26 @@ inline void mqttPublishState() {
       o["chem"] = chemCodeToStr(effChem);
       o["covpMv"] = st.covpMv;
       o["cuvpMv"] = st.cuvpMv;
+      const HubDeviceEntry* anyDev = liveDev ? liveDev : ((!isLocalHubSlot && devMacPtr != nullptr) ? findHubDeviceByMacAny(devMacPtr) : nullptr);
+      bool hasHubBoundInfo = (anyDev != nullptr && anyDev->hasHubBoundField);
+      bool nodeHubBound = (hasHubBoundInfo && anyDev->peerHubBoundToSelf);
+      bool legacyNoAirBind = (!isLocalHubSlot && (isHubVersionLegacyNoAirBind(effVer.c_str()) || (liveDev != nullptr && hasRemoteOwner && !liveDev->hasHubBoundField)));
       o["bound"] = !isLocalHubSlot && hasRemoteOwner;
+      o["hasHubBoundInfo"] = hasHubBoundInfo;
+      o["nodeHubBound"] = nodeHubBound;
+      o["legacyAirBindUnsupported"] = legacyNoAirBind;
+      {
+        bool otaDirectOk = false, otaMeshOk = false;
+        const char* otaDirectReason = "node_offline";
+        const char* otaMeshReason = "node_offline";
+        computeHubNodeOtaPaths(isLocalHubSlot, boardOnline, effVer.c_str(), anyDev,
+                               otaDirectOk, otaMeshOk, otaDirectReason, otaMeshReason);
+        JsonObject op = o.createNestedObject("otaPaths");
+        op["direct"] = otaDirectOk;
+        op["mesh"] = otaMeshOk;
+        o["otaDirectReason"] = otaDirectReason;
+        o["otaMeshReason"] = otaMeshReason;
+      }
       if (!isLocalHubSlot && devMacPtr != nullptr) {
         char bMac[18];
         formatMacAddress(devMacPtr, bMac, sizeof(bMac));
@@ -700,7 +719,22 @@ inline void mqttPublishState() {
       o["batt"] = d.bmsCount;
       o["online"] = onl;
       o["bound"] = d.bound;
+      o["hasHubBoundInfo"] = d.hasHubBoundField;
+      o["nodeHubBound"] = d.peerHubBoundToSelf;
+      o["legacyAirBindUnsupported"] = (d.role == ROLE_BMS_NODE && !isSelf && (isHubVersionLegacyNoAirBind(d.fwVersion) || (d.bound && onl && !d.hasHubBoundField)));
       o["usedSlotsMask"] = d.usedSlotsMask;
+      {
+        bool otaDirectOk = false, otaMeshOk = false;
+        const char* otaDirectReason = "node_offline";
+        const char* otaMeshReason = "node_offline";
+        computeHubNodeOtaPaths(isSelf, onl, d.fwVersion, &d,
+                               otaDirectOk, otaMeshOk, otaDirectReason, otaMeshReason);
+        JsonObject op = o.createNestedObject("otaPaths");
+        op["direct"] = otaDirectOk;
+        op["mesh"] = otaMeshOk;
+        o["otaDirectReason"] = otaDirectReason;
+        o["otaMeshReason"] = otaMeshReason;
+      }
     }
     (void)devNow;
   }
@@ -2535,9 +2569,7 @@ inline void processPendingMqttCommand() {
     bool wasBound = isHubDeviceMacBound(targetMac);
     bindHubDeviceMac(targetMac);
 
-    MeshHeartbeatPayload hb;
-    fillHubHeartbeatPayload(hb, millis());
-    sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+    sendHubHeartbeatDual(millis(), true);
     delay(40);
 
     bool acked = false;
@@ -2590,9 +2622,7 @@ inline void processPendingMqttCommand() {
     bool wasBound = isHubDeviceMacBound(targetMac);
     bindHubDeviceMac(targetMac);
 
-    MeshHeartbeatPayload hb;
-    fillHubHeartbeatPayload(hb, millis());
-    sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+    sendHubHeartbeatDual(millis(), true);
     delay(40);
 
     bool acked = false;

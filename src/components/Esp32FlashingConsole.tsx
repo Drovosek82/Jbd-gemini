@@ -2013,6 +2013,7 @@ export const Esp32FlashingConsole: React.FC<Esp32FlashingConsoleProps> = ({
           manifest={manifest}
           onNavigateToMqtt={onChangeTab ? () => onChangeTab('cloud') : undefined}
           onTriggerHubOta={() => setActiveTab('wifi')}
+          onNavigateToUsb={() => setActiveTab('usb')}
         />
       )}
 

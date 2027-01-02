@@ -112,6 +112,7 @@ nav{display:flex;background:var(--sur);border-top:1px solid var(--brd);position:
 .bat-mac{font-size:9px;color:var(--mut);font-family:ui-monospace,monospace;margin-top:2px}
 .bat-bnd-ok{font-size:8px;padding:1px 5px;border-radius:4px;border:1px solid rgba(52,211,153,.4);background:rgba(52,211,153,.12);color:var(--ac2);font-weight:700;margin-left:3px}
 .bat-bnd-no{font-size:8px;padding:1px 5px;border-radius:4px;border:1px solid rgba(251,191,36,.4);background:rgba(251,191,36,.12);color:var(--warn);font-weight:700;margin-left:3px}
+.bat-bnd-warn{font-size:9px;color:var(--warn);margin-top:3px;line-height:1.25}
 .bat-empty{grid-column:1/-1;width:100%;padding:18px 12px;text-align:center;color:var(--mut);font-size:12px;border:1px dashed var(--brd);border-radius:12px;background:var(--sur2)}
 
 @keyframes waveSlide{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}
@@ -1320,6 +1321,14 @@ function gNav(id, el) {
     </div>
     <div class="hint" id="otaStat" style="margin-top:6px">{{Оберіть скомпільований *.app.bin файл прошивки (до 1.9 МБ)||Select a compiled *.app.bin firmware file (up to 1.9 MB)}}</div>
   </div>
+
+<!--ROLE:hub-->
+  <div class="sg" id="hubNodeOtaPathsCard">
+    <h3>📡 {{Шляхи оновлення вузлів (OTA)||Node OTA update paths}}</h3>
+    <p class="hint" style="margin-top:0">{{Direct Wi-Fi швидший, ESP-NOW (через хаб) — резервний шлях. Вузли старіші за v1.0.89 оновлюються лише через USB.||Direct Wi-Fi is faster; ESP-NOW (via Hub) is the fallback. Nodes older than v1.0.89 can only be updated via USB.}}</p>
+    <div id="hubNodeOtaPathsBody" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"></div>
+  </div>
+<!--/ROLE:hub-->
 
 <!--ROLE:node-->
   <div class="sg" id="nodeOtaModeCard">
@@ -2962,6 +2971,82 @@ function findHubDevByMac(mac) {
   return cachedDevices.find(d => String(d.mac || '').trim().toUpperCase() === m) || null;
 }
 
+function isLegacyNoAirBindVer(ver) {
+  const s = String(ver || '').trim().replace(/^v/i, '');
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(s);
+  if (!m) return false;
+  const maj = Number(m[1]), minV = Number(m[2]), pat = Number(m[3]);
+  return maj < 1 || (maj === 1 && minV === 0 && pat <= 86);
+}
+
+function fmtLegacyUsbHint(ver) {
+  const v = String(ver || '').trim().replace(/^v/i, '');
+  const lbl = v ? ('v' + escHtml(v)) : 'v1.0.86';
+  return '{{Вузол на {v} не підтримує прив’язку до v1.0.89 по повітрю — потрібне USB-прошивання||Node on {v} does not support over-the-air binding to v1.0.89 — USB flashing required}}'.replace(/\{v\}/g, lbl);
+}
+
+function isLegacyNoOtaVer(ver) {
+  const s = String(ver || '').trim().replace(/^v/i, '');
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(s);
+  if (!m) return false;
+  const maj = Number(m[1]), minV = Number(m[2]), pat = Number(m[3]);
+  return maj < 1 || (maj === 1 && minV === 0 && pat < 89);
+}
+
+function fmtLegacyNoOtaHint(ver) {
+  const v = String(ver || '').trim().replace(/^v/i, '');
+  const lbl = v ? ('v' + escHtml(v)) : 'v1.0.86';
+  return '{{Вузол на {v} не підтримує OTA по повітрю (direct Wi-Fi не існує, mesh відхиляє через несумісність прив’язки). Єдиний спосіб оновити — прошивка через USB.||Node on {v} does not support over-the-air OTA (direct Wi-Fi does not exist, mesh is rejected due to binding incompatibility). The only way to update is via USB flashing.}}'.replace(/\{v\}/g, lbl);
+}
+
+function fmtOtaPathReason(code) {
+  const c = String(code || '');
+  if (c === 'ok') return '{{Доступно||Available}}';
+  if (c === 'no_wifi') return '{{Wi-Fi не підключено||Wi-Fi disconnected}}';
+  if (c === 'no_internet') return '{{Немає доступу до GitHub||No access to GitHub}}';
+  if (c === 'direct_cooldown') return '{{Тимчасова пауза після помилки Wi-Fi OTA||Cooldown after recent Wi-Fi OTA error}}';
+  if (c === 'known_hub_missing') return '{{Не встановлено прив’язку до хаба (knownHubMac)||Hub MAC not bound (knownHubMac missing)}}';
+  if (c === 'bound_other_hub') return '{{Прив’язаний до іншого хаба||Bound to another Hub}}';
+  if (c === 'node_offline') return '{{Вузол офлайн по ESP-NOW||Node offline over ESP-NOW}}';
+  if (c === 'legacy_fw') return '{{Стара прошивка (< v1.0.89)||Old firmware (< v1.0.89)}}';
+  return '{{Недоступно||Unavailable}}';
+}
+
+function renderHubNodeOtaPaths(nodes) {
+  const box = document.getElementById('hubNodeOtaPathsBody');
+  if (!box) return;
+  const list = (Array.isArray(nodes) ? nodes : []).filter(n => n && !n.local && Number(n.id) >= 2 && (n.known || n.online || n.boardOnline || n.bound));
+  if (!list.length) {
+    box.innerHTML = '<div class="hint" style="margin:0">{{Немає відомих вузлів для оновлення||No known nodes available for updates}}</div>';
+    return;
+  }
+  box.innerHTML = list.map(n => {
+    const vRaw = String(n.version || '').trim().replace(/^v/i, '');
+    const vLbl = vRaw && vRaw !== 'unknown' ? ('v' + escHtml(vRaw)) : 'unknown';
+    const isLeg = isLegacyNoOtaVer(n.version);
+    const title = escHtml(n.name || ('Node #' + n.id)) + ' <span style="opacity:.65;font-family:ui-monospace,monospace">#' + n.id + ' · ' + vLbl + '</span>';
+    if (isLeg) {
+      return `<div style="background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.45);border-radius:10px;padding:10px 12px">
+        <div style="font-size:12px;font-weight:700;margin-bottom:4px">${title}</div>
+        <div style="font-size:11px;color:var(--warn);line-height:1.35">${fmtLegacyNoOtaHint(n.version)}</div>
+        <div class="hint" style="margin-top:4px">{{Відкрийте додаток → вкладка «Плати» для прошивки через USB.||Open the app → "Boards" tab to flash via USB.}}</div>
+      </div>`;
+    }
+    const op = n.otaPaths || {};
+    const dOk = !!op.direct;
+    const mOk = !!op.mesh;
+    const dRsn = fmtOtaPathReason(n.otaDirectReason || (dOk ? 'ok' : (n.ip ? 'ok' : 'no_wifi')));
+    const mRsn = fmtOtaPathReason(n.otaMeshReason || (mOk ? 'ok' : (n.nodeHubBound ? 'ok' : 'known_hub_missing')));
+    return `<div style="background:var(--sur2);border:1px solid var(--brd);border-radius:10px;padding:10px 12px">
+      <div style="font-size:12px;font-weight:700;margin-bottom:6px">${title}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11px">
+        <span class="chip ${dOk ? 'ok' : ''}" style="${dOk ? '' : 'color:var(--warn);border-color:rgba(251,191,36,.45)'}">📶 {{Wi-Fi напряму||Direct Wi-Fi}}: ${dRsn}</span>
+        <span class="chip ${mOk ? 'ok' : ''}" style="${mOk ? '' : 'color:var(--warn);border-color:rgba(251,191,36,.45)'}">📡 {{Хаб (ESP-NOW)||Hub (ESP-NOW)}}: ${mRsn}</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
 function fmtHubNodeOwnerLabel(n) {
   if (!n) return '';
   const isLoc = !!n.local || Number(n.id) === 1;
@@ -3037,10 +3122,21 @@ function loadHubDevices() {
           }
         }
         let bindHtml = '';
+        let bindWarnHtml = '';
         if (isRemoteNode) {
+          const isLegDev = !!dev.legacyAirBindUnsupported || isLegacyNoAirBindVer(dev.fwVersion);
+          const isUnconfDev = !!(dev.bound || boundSlotId >= 2) && on && dev.nodeHubBound === false;
+          if (isLegDev) {
+            bindWarnHtml = `<div class="bat-bnd-warn">${fmtLegacyUsbHint(dev.fwVersion)}</div>`;
+          } else if (isUnconfDev) {
+            bindWarnHtml = `<div class="bat-bnd-warn">{{Прив’язано хаба, але вузол не підтвердив (стара прошивка)||Bound on Hub, node did not confirm (old firmware)}}</div>`;
+          }
           if (boundSlotId >= 2) {
-            bindHtml = `<span class="chip ok" style="font-size:9px;padding:1px 6px">{{Прив’язаний||Bound}} #${boundSlotId}</span>` +
-              `<button type="button" class="bat-unbind" style="padding:4px 8px;font-size:10px" onclick="unbindHubNode(${boundSlotId})">{{Відв’язати||Unbind}}</button>`;
+            bindHtml = (isLegDev || isUnconfDev)
+              ? `<span class="chip" style="font-size:9px;padding:1px 6px;color:var(--warn);border-color:rgba(251,191,36,.45)">{{Прив’язано хаба · не підтверджено||Hub bound · unconfirmed}} #${boundSlotId}</span>` +
+                `<button type="button" class="bat-unbind" style="padding:4px 8px;font-size:10px" onclick="unbindHubNode(${boundSlotId})">{{Відв’язати||Unbind}}</button>`
+              : `<span class="chip ok" style="font-size:9px;padding:1px 6px">{{Прив’язаний||Bound}} #${boundSlotId}</span>` +
+                `<button type="button" class="bat-unbind" style="padding:4px 8px;font-size:10px" onclick="unbindHubNode(${boundSlotId})">{{Відв’язати||Unbind}}</button>`;
           } else {
             const nameMatch = /(?:battery|\u0431\u0430\u0442\u0430\u0440\u0435\u044f|node|\u0432\u0443\u0437\u043e\u043b|\u043d\u043e\u0434)[\s#-]*(\d+)/i.exec(String(dev.name || ''));
             const boundSet = new Set(nodesSnap.filter(n => n && Number(n.id) >= 2 && n.bound).map(n => Number(n.id)));
@@ -3080,6 +3176,7 @@ function loadHubDevices() {
             <div class="num" style="font-size:10px;color:var(--mut);margin-top:3px">
               ${ver} · ${batTxt} · MAC <code>${escHtml(dev.mac || '—')}</code>${ip ? (' · IP <code>' + ip + '</code>') : ''}
             </div>
+            ${bindWarnHtml}
             ${(!ip && openHtml) ? openHtml : ''}
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -5043,12 +5140,19 @@ function loadNodes() {
             const meta = (on && !noBms) ? `<div class="bat-meta num">${Number(n.voltage || 0).toFixed(1)} {{В||V}} · ${Number(n.current || 0) >= 0 ? '+' : '−'}${nAbsC.toFixed(1)} {{А||A}}</div>` : '';
             const loadHtml = (on && !noBms && nLim > 0) ? `<div class="load-wrap"><div class="load-bar"><div class="load-fill ${nCls}" style="width:${nPct.toFixed(1)}%"></div></div><div class="load-txt num">${fmtLoadTxt(nAbsC, nLim)}</div></div>` : '';
             const isBound = !!n.bound;
+            const isLegacyNode = (!isLoc && Number(n.id) >= 2) && (!!n.legacyAirBindUnsupported || isLegacyNoAirBindVer(n.version));
+            const isBoundUnconf = (!isLoc && Number(n.id) >= 2) && isBound && (isLegacyNode || (!!n.boardOnline && n.nodeHubBound === false));
             const bndBadge = (!isLoc && Number(n.id) >= 2)
-              ? (isBound
+              ? (isBoundUnconf
+                  ? '<span class="bat-bnd-no" title="' + escHtml(isLegacyNode ? fmtLegacyUsbHint(n.version) : '') + '">{{Прив’язано хаба · вузол не підтвердив||Hub bound · unconfirmed}}</span>'
+                  : isBound
                   ? '<span class="bat-bnd-ok">{{Прив’язаний||Bound}}</span>'
                   : '<span class="bat-bnd-no">{{Не прив’язаний||Unbound}}</span>')
               : '';
-            const nodeHtml = `<div class="bat-node-sub" title="${escHtml(macFull || nodeOwnerLine)}">${escHtml(nodeOwnerLine)}${bndBadge}</div>`;
+            const bndWarnLine = (!isLoc && Number(n.id) >= 2 && (isLegacyNode || isBoundUnconf))
+              ? `<div class="bat-bnd-warn">${isLegacyNode ? fmtLegacyUsbHint(n.version) : '{{Прив’язано хаба, але вузол не підтвердив (стара прошивка)||Bound on Hub, node did not confirm (old firmware)}}'}</div>`
+              : '';
+            const nodeHtml = `<div class="bat-node-sub" title="${escHtml(macFull || nodeOwnerLine)}">${escHtml(nodeOwnerLine)}${bndBadge}</div>${bndWarnLine}`;
             const info = `<div class="bat-info"><div class="bat-pct num" style="color:${!on?'var(--err)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--txt)'}">${on&&!noBms?soc+'%':'—'}</div><div class="bat-id num">${escHtml(dispName)}${hubBadge}</div>${nodeHtml}${subBms?`<div class="bat-bms-sub">${escHtml(subBms)}</div>`:''}${meta}${loadHtml}<div class="bat-st" style="color:${!on?'var(--err)':Number(n.loadState)>=2?'var(--err)':warn?'var(--warn)':'var(--ac2)'}">${stTxt}</div></div>`;
             if (!isLoc && Number(n.id) >= 2) {
               const bindBtn = (!isBound && macFull)
@@ -5066,6 +5170,7 @@ function loadNodes() {
           }).join('');
         }
       }
+      if (typeof renderHubNodeOtaPaths === 'function') renderHubNodeOtaPaths(nodes);
       if ((++devPollTick % 2) === 0) loadHubDevices();
       /*/ROLE:hub*/
       /*ROLE:node*/

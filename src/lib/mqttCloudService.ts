@@ -1797,6 +1797,16 @@ class MqttCloudService {
           lastReceivedAt,
           online: effectiveOnline,
           self: role === 3,
+          bound: typeof dev.bound === 'boolean' ? dev.bound : undefined,
+          hasHubBoundInfo: typeof dev.hasHubBoundInfo === 'boolean' ? dev.hasHubBoundInfo : undefined,
+          nodeHubBound: typeof dev.nodeHubBound === 'boolean' ? dev.nodeHubBound : undefined,
+          legacyAirBindUnsupported: typeof dev.legacyAirBindUnsupported === 'boolean' ? dev.legacyAirBindUnsupported : undefined,
+          otaPaths:
+            dev.otaPaths && typeof dev.otaPaths === 'object'
+              ? { direct: Boolean(dev.otaPaths.direct), mesh: Boolean(dev.otaPaths.mesh) }
+              : undefined,
+          otaDirectReason: typeof dev.otaDirectReason === 'string' ? dev.otaDirectReason : undefined,
+          otaMeshReason: typeof dev.otaMeshReason === 'string' ? dev.otaMeshReason : undefined,
         };
       });
       const hubEntry = list.find((x) => x.role === 3 && x.ip);
@@ -2060,6 +2070,15 @@ class MqttCloudService {
           : (typeof n.mac === 'string' ? n.mac.trim().toUpperCase() : ''),
         bound: Boolean(n.bound),
         boundMac: typeof n.boundMac === 'string' ? n.boundMac.trim().toUpperCase() : '',
+        hasHubBoundInfo: typeof n.hasHubBoundInfo === 'boolean' ? n.hasHubBoundInfo : undefined,
+        nodeHubBound: typeof n.nodeHubBound === 'boolean' ? n.nodeHubBound : undefined,
+        legacyAirBindUnsupported: typeof n.legacyAirBindUnsupported === 'boolean' ? n.legacyAirBindUnsupported : undefined,
+        otaPaths:
+          n.otaPaths && typeof n.otaPaths === 'object'
+            ? { direct: Boolean(n.otaPaths.direct), mesh: Boolean(n.otaPaths.mesh) }
+            : undefined,
+        otaDirectReason: typeof n.otaDirectReason === 'string' ? n.otaDirectReason : undefined,
+        otaMeshReason: typeof n.otaMeshReason === 'string' ? n.otaMeshReason : undefined,
         local: isLocal,
       };
     });
@@ -3503,6 +3522,26 @@ class MqttCloudService {
       node,
       ota: 'node_direct',
       forceDirect: true,
+    }, 60000).finally(() => {
+      this.disconnectControl({ manual: false });
+    });
+  }
+
+  public sendNodeMeshOtaCommand(node: number, cmdId?: string): Promise<MqttCommandResult> {
+    const id = cmdId || this.nextCmdId('nmesh');
+    if (
+      this.unifiedOtaStatus &&
+      this.unifiedOtaStatus.source === 'optimistic' &&
+      this.unifiedOtaStatus.target === 'node' &&
+      this.unifiedOtaStatus.nodeId === node
+    ) {
+      this.unifiedOtaStatus = { ...this.unifiedOtaStatus, cmdId: id };
+    }
+    return this.sendCommandAndWait({
+      id,
+      node,
+      ota: 'node',
+      source: 'mesh',
     }, 60000).finally(() => {
       this.disconnectControl({ manual: false });
     });

@@ -112,6 +112,8 @@ inline bool otaDirectNtpStarted = false;
 inline unsigned long otaDirectLastCheckMs = 0;
 inline unsigned long otaDirectLastFailMs = 0;
 inline bool otaDirectBootDelayElapsed = false;
+inline unsigned long otaDirectLastProbeMs = 0;
+inline bool otaDirectProbeDoneForWifi = false;
 
 inline volatile bool otaDirectPendingTrigger = false;
 inline uint32_t otaDirectTriggerOtaId = 0;
@@ -266,6 +268,8 @@ inline bool otaDirectCheck(bool force, uint32_t otaId, uint8_t replyNodeId) {
   };
 
   if (!wifiConnected) {
+    otaDirectInternetKnown = false;
+    otaDirectInternetOk = false;
     if (force) reportFail("no_wifi");
     return false;
   }
@@ -328,9 +332,13 @@ inline bool otaDirectCheck(bool force, uint32_t otaId, uint8_t replyNodeId) {
       nodeOtaInProgress = false;
       char errBuf[32];
       snprintf(errBuf, sizeof(errBuf), "manifest_http_%d", code);
+      otaDirectInternetKnown = true;
+      otaDirectInternetOk = false;
       reportFail(errBuf);
       return false;
     }
+    otaDirectInternetKnown = true;
+    otaDirectInternetOk = true;
     body = http.getString();
     http.end();
     client.stop();
@@ -561,6 +569,29 @@ inline bool otaDirectCheck(bool force, uint32_t otaId, uint8_t replyNodeId) {
   return true;
 }
 
+inline void otaDirectProbeGithub(unsigned long now) {
+  if (!wifiConnected || nodeOtaInProgress || pendingOtaReady) return;
+  const unsigned long PROBE_INTERVAL_MS = 5UL * 60UL * 1000UL;
+  if (otaDirectProbeDoneForWifi && (unsigned long)(now - otaDirectLastProbeMs) < PROBE_INTERVAL_MS) return;
+  if (!otaDirectProbeDoneForWifi && otaDirectLastProbeMs != 0 && (unsigned long)(now - otaDirectLastProbeMs) < 10000UL) return;
+
+  otaDirectLastProbeMs = now;
+  otaDirectProbeDoneForWifi = true;
+  bool prevKnown = otaDirectInternetKnown;
+  bool prevOk = otaDirectInternetOk;
+
+  WiFiClient probe;
+  probe.setTimeout(1500);
+  bool ok = probe.connect("raw.githubusercontent.com", 443, 1500);
+  if (ok) probe.stop();
+  otaDirectInternetKnown = true;
+  otaDirectInternetOk = ok;
+  if (prevKnown != otaDirectInternetKnown || prevOk != otaDirectInternetOk) {
+    nodeForceDeviceInfoNow = true;
+    Serial.printf("[OTA-Direct] GitHub reachability: %s\n", ok ? "OK" : "UNREACHABLE");
+  }
+}
+
 inline void handleOtaDirect() {
   if (nodeOtaInProgress || pendingOtaReady) return;
 
@@ -573,14 +604,26 @@ inline void handleOtaDirect() {
     return;
   }
 
-  if (!wifiConnected || otaMode == OTA_MODE_MESH_ONLY) return;
+  if (!wifiConnected) {
+    if (otaDirectInternetKnown || otaDirectInternetOk || otaDirectProbeDoneForWifi) {
+      otaDirectInternetKnown = false;
+      otaDirectInternetOk = false;
+      otaDirectProbeDoneForWifi = false;
+      otaDirectLastProbeMs = 0;
+      nodeForceDeviceInfoNow = true;
+    }
+    return;
+  }
+
+  unsigned long now = millis();
+  otaDirectProbeGithub(now);
+
+  if (otaMode == OTA_MODE_MESH_ONLY) return;
 
   if (!otaDirectNtpStarted) {
     configTime(0, 0, "pool.ntp.org", "time.google.com");
     otaDirectNtpStarted = true;
   }
-
-  unsigned long now = millis();
   if (!otaDirectBootDelayElapsed) {
     if (now >= OTA_DIRECT_INITIAL_DELAY_MS) {
       otaDirectBootDelayElapsed = true;

@@ -16,6 +16,7 @@ import {
   Unlock,
   RotateCcw,
   Wifi,
+  Usb,
 } from 'lucide-react';
 import {
   mqttCloudService,
@@ -55,11 +56,65 @@ function formatLastAttempt(attempt: OtaAttemptRecord | null, lang: 'uk' | 'en'):
     : `Last attempt: failed${errSuffix}, ${dateStr}`;
 }
 
+function isLegacyNoAirOtaVersion(ver?: string): boolean {
+  const s = String(ver || '').trim().replace(/^v/i, '');
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(s);
+  if (!m) return false;
+  const maj = Number(m[1]);
+  const minV = Number(m[2]);
+  const pat = Number(m[3]);
+  return maj < 1 || (maj === 1 && minV === 0 && pat < 89);
+}
+
+interface ResolvedOtaPaths {
+  direct: boolean;
+  mesh: boolean;
+  directReason: string;
+  meshReason: string;
+}
+
+function resolveNodeOtaPaths(node: NodeDisplayItem): ResolvedOtaPaths {
+  if (node.isLegacyNoOta) {
+    return {
+      direct: false,
+      mesh: false,
+      directReason: 'legacy_fw',
+      meshReason: 'legacy_fw',
+    };
+  }
+  if (node.otaPaths) {
+    return {
+      direct: Boolean(node.otaPaths.direct),
+      mesh: Boolean(node.otaPaths.mesh),
+      directReason: node.otaDirectReason || (node.otaPaths.direct ? 'ok' : 'no_wifi'),
+      meshReason: node.otaMeshReason || (node.otaPaths.mesh ? 'ok' : 'known_hub_missing'),
+    };
+  }
+  const boardOnl = node.boardOnline || node.online;
+  if (!boardOnl) {
+    return {
+      direct: false,
+      mesh: false,
+      directReason: 'node_offline',
+      meshReason: 'node_offline',
+    };
+  }
+  const directOk = Boolean(node.ip && node.ip.trim());
+  const meshOk = node.nodeHubBound === true;
+  return {
+    direct: directOk,
+    mesh: meshOk,
+    directReason: directOk ? 'ok' : 'no_wifi',
+    meshReason: meshOk ? 'ok' : 'known_hub_missing',
+  };
+}
+
 interface NodesOtaTabProps {
   isDark: boolean;
   manifest: FirmwareManifest | null;
   onNavigateToMqtt?: () => void;
   onTriggerHubOta?: () => void;
+  onNavigateToUsb?: () => void;
 }
 
 interface NodeDisplayItem {
@@ -67,10 +122,17 @@ interface NodeDisplayItem {
   name: string;
   bmsSub?: string | null;
   online: boolean;
+  boardOnline: boolean;
   bmsConnected: boolean;
   imageKey: string;
   version: string;
   chip: string;
+  ip?: string;
+  nodeHubBound?: boolean;
+  otaPaths?: { direct: boolean; mesh: boolean };
+  otaDirectReason?: string;
+  otaMeshReason?: string;
+  isLegacyNoOta: boolean;
   latestVer: string;
   buildDate: string;
   notes: string;
@@ -87,9 +149,11 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   manifest,
   onNavigateToMqtt,
   onTriggerHubOta,
+  onNavigateToUsb,
 }) => {
   const [tick, setTick] = useState(0);
   const [selectedNodeForOta, setSelectedNodeForOta] = useState<NodeDisplayItem | null>(null);
+  const [selectedOtaPathByNode, setSelectedOtaPathByNode] = useState<Record<number, 'direct' | 'mesh'>>({});
   const [confirmHubOtaOpen, setConfirmHubOtaOpen] = useState(false);
   const [hubOtaNotice, setHubOtaNotice] = useState<string | null>(null);
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
@@ -198,6 +262,22 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
 
   const lang = langManager.lang;
   const t = translations[lang].flasherPage;
+  const tp = translations[lang].otaPaths;
+
+  const formatPathReason = (code: string): string => {
+    const r = tp.reasons as Record<string, string>;
+    return r[code] || r.unknown;
+  };
+
+  const getEffectivePath = (nodeItem: NodeDisplayItem): 'direct' | 'mesh' => {
+    const paths = resolveNodeOtaPaths(nodeItem);
+    const chosen = selectedOtaPathByNode[nodeItem.id];
+    if (chosen === 'direct' && paths.direct) return 'direct';
+    if (chosen === 'mesh' && paths.mesh) return 'mesh';
+    if (paths.direct) return 'direct';
+    if (paths.mesh) return 'mesh';
+    return chosen || 'direct';
+  };
 
   // Hub (battery #1) row — strictly live online only
   const hubRow = useMemo(() => {
@@ -299,7 +379,15 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
             }
           : undefined
       );
-      if (!live.online) continue;
+      const resolvedVer =
+        (mn?.version && mn.version !== 'unknown' ? mn.version : '') ||
+        (wn?.version && wn.version !== 'unknown' ? wn.version : '') ||
+        activeNode.version ||
+        '';
+      const isLegacyNoOta = isLegacyNoAirOtaVersion(resolvedVer);
+      if (!live.online && !(isLegacyNoOta && (activeNode.bound || mn?.bound || wn?.bound || activeNode.known || mn?.known || wn?.known))) {
+        continue;
+      }
 
       const bmsConnected = Boolean(mn?.bmsConnected ?? wn?.bmsConnected);
       const rawName = live.name || '';
@@ -307,8 +395,13 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
       const name = getBatteryDisplayName(id, rawName, rawBmsName, lang === 'uk');
       const bmsSub = getBatterySubtitle(id, rawName, rawBmsName, lang === 'uk');
       const imageKey = live.imageKey;
-      const version = live.version;
+      const version = live.version || resolvedVer;
       const chip = live.chip || (imageKey.includes('c3') ? 'ESP32-C3' : imageKey.includes('s3') ? 'ESP32-S3' : '');
+      const ip = (mn?.ip || wn?.ip || '').trim() || undefined;
+      const nodeHubBound = typeof mn?.nodeHubBound === 'boolean' ? mn.nodeHubBound : wn?.nodeHubBound;
+      const otaPaths = mn?.otaPaths || wn?.otaPaths;
+      const otaDirectReason = mn?.otaDirectReason || wn?.otaDirectReason;
+      const otaMeshReason = mn?.otaMeshReason || wn?.otaMeshReason;
 
       const ev = firmwareUpdates.evaluateVersion(imageKey, version);
       const latestVer = ev.latestVersion;
@@ -320,11 +413,18 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
         id,
         name,
         bmsSub,
-        online: true,
+        online: live.online,
+        boardOnline: Boolean(activeNode.boardOnline || mn?.boardOnline || wn?.boardOnline || live.online),
         bmsConnected,
         imageKey,
         version,
         chip,
+        ip,
+        nodeHubBound,
+        otaPaths,
+        otaDirectReason,
+        otaMeshReason,
+        isLegacyNoOta,
         latestVer,
         buildDate: ev.buildDate,
         notes: ev.notes,
@@ -373,21 +473,26 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
       otaStatus.state !== 'error') ||
     isUnifiedOtaActivePhase(unifiedOta?.phase);
 
-  // Single node update execution
-  const executeSingleNodeUpdate = async (nodeItem: NodeDisplayItem) => {
+  // Single node update execution respecting selected path (direct Wi-Fi or ESP-NOW mesh)
+  const executeSingleNodeUpdate = async (nodeItem: NodeDisplayItem, path?: 'direct' | 'mesh') => {
     setSelectedNodeForOta(null);
     setLocalError(null);
+    if (nodeItem.isLegacyNoOta) return;
     const targetBlock = mqttCloudService.getCommandTargetBlockError(lang === 'uk');
     if (targetBlock) {
       mqttCloudService.setUnifiedOtaError('node', nodeItem.id, targetBlock.code, nodeItem.name);
       return;
     }
+    const chosenPath = path || getEffectivePath(nodeItem);
     setIsSubmitting(true);
     mqttCloudService.startOptimisticOta('node', nodeItem.id, nodeItem.latestVer, nodeItem.name);
     try {
-      const res = await mqttCloudService.sendNodeOtaCommand(nodeItem.id);
+      const res =
+        chosenPath === 'direct'
+          ? await mqttCloudService.sendNodeDirectOtaCommand(nodeItem.id)
+          : await mqttCloudService.sendNodeMeshOtaCommand(nodeItem.id);
       if (!res.ok) {
-        const err = res.error || 'node_ota_failed';
+        const err = res.error || (chosenPath === 'direct' ? 'direct_ota_failed' : 'node_ota_failed');
         mqttCloudService.setUnifiedOtaError('node', nodeItem.id, err, nodeItem.name);
       }
     } catch (err: any) {
@@ -458,7 +563,7 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   }, [isUpdatingAll, queueNodeIds, isOtaInProgress, otaStatus, unifiedOta]);
 
   const handleStartUpdateAll = () => {
-    const updatable = nodes.filter((n) => n.hasUpdate).map((n) => n.id);
+    const updatable = nodes.filter((n) => n.hasUpdate && !n.isLegacyNoOta).map((n) => n.id);
     if (updatable.length === 0) return;
     setConfirmUpdateAllOpen(false);
     mqttCloudService.runWithControlAuth(() => {
@@ -488,7 +593,7 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     : isCmdSubBlocked
     ? mqttCloudService.getCmdSubFailedMessage(lang === 'uk')
     : '';
-  const updatableCount = nodes.filter((n) => n.hasUpdate).length;
+  const updatableCount = nodes.filter((n) => n.hasUpdate && !n.isLegacyNoOta).length;
   const lastCheckText = firmwareUpdates.lastCheckedAt
     ? new Date(firmwareUpdates.lastCheckedAt).toLocaleString(
         lang === 'uk' ? 'uk-UA' : 'en-GB',
@@ -905,10 +1010,16 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                   const isNodeUpdating =
                     isOtaInProgress && otaStatus?.node === node.id;
                   const isQueued = queueNodeIds.includes(node.id);
+                  const paths = resolveNodeOtaPaths(node);
+                  const activePath = getEffectivePath(node);
+                  const activePathAvailable = activePath === 'direct' ? paths.direct : paths.mesh;
+                  const verLabel = node.version && node.version !== 'unknown'
+                    ? (node.version.startsWith('v') ? node.version : `v${node.version}`)
+                    : 'v1.0.86';
 
                   return (
+                    <React.Fragment key={node.id}>
                     <tr
-                      key={node.id}
                       className={`transition-colors ${
                         isNodeUpdating
                           ? isDark
@@ -1012,9 +1123,15 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                             <span className="font-mono text-xs">
                               {node.latestVer !== '—' ? `v${node.latestVer}` : '—'}
                             </span>
-                            {!node.online ? (
+                            {node.isLegacyNoOta ? (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/40 font-semibold">
+                                USB ({verLabel})
+                              </span>
+                            ) : !node.online ? (
                               <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-700/50 text-slate-300">
-                                {node.version !== 'unknown'
+                                {!paths.direct && !paths.mesh
+                                  ? tp.noPathAvailable
+                                  : node.version !== 'unknown'
                                   ? lang === 'uk'
                                     ? `Офлайн, остання відома версія v${node.version}`
                                     : `Offline, last known version v${node.version}`
@@ -1082,74 +1199,89 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                       {/* Actions */}
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex flex-col items-end gap-1">
-                          <button
-                            type="button"
-                            disabled={
-                              isCmdBlocked ||
-                              !node.online ||
-                              !node.imageKey ||
-                              node.isUpToDate ||
-                              isOtaInProgress ||
-                              isSubmitting ||
-                              !mqttCloudService.isConfigComplete() ||
-                              (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
-                            }
-                            onClick={() => {
-                              if (isCmdBlocked) return;
-                              setSelectedNodeForOta(node);
-                            }}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                              isNodeUpdating || isQueued
-                                ? 'bg-cyan-600 text-white animate-pulse'
-                                : !isCmdBlocked &&
-                                  node.hasUpdate &&
-                                  mqttCloudService.isConfigComplete() &&
-                                  !(mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
-                                ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
-                                : 'bg-slate-800 text-slate-400 opacity-50 cursor-not-allowed'
-                            }`}
-                          >
-                            {isNodeUpdating ? (
-                              <>
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                <span>OTA...</span>
-                              </>
-                            ) : (
-                              <>
-                                <ArrowUpCircle className="w-3.5 h-3.5" />
-                                <span>{t.nodeUpdateBtn}</span>
-                              </>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={
-                              isCmdBlocked ||
-                              !node.online ||
-                              !node.imageKey ||
-                              isOtaInProgress ||
-                              isSubmitting ||
-                              forcingDirectNodeId === node.id ||
-                              !mqttCloudService.isConfigComplete() ||
-                              (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
-                            }
-                            onClick={() => handleForceDirectWifiOta(node)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-[11px] font-semibold text-emerald-400 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                          >
-                            {forcingDirectNodeId === node.id ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Wifi className="w-3 h-3" />
-                            )}
-                            <span>{lang === 'uk' ? 'Примусово оновити через Wi-Fi' : 'Force update via Wi-Fi'}</span>
-                          </button>
+                          {node.isLegacyNoOta ? (
+                            <button
+                              type="button"
+                              onClick={() => onNavigateToUsb?.()}
+                              disabled={!onNavigateToUsb}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default"
+                            >
+                              <Usb className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>{tp.goToBoardsUsb}</span>
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={
+                                  isCmdBlocked ||
+                                  !node.imageKey ||
+                                  node.isUpToDate ||
+                                  !activePathAvailable ||
+                                  isOtaInProgress ||
+                                  isSubmitting ||
+                                  !mqttCloudService.isConfigComplete() ||
+                                  (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
+                                }
+                                onClick={() => {
+                                  if (isCmdBlocked) return;
+                                  setSelectedNodeForOta(node);
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                                  isNodeUpdating || isQueued
+                                    ? 'bg-cyan-600 text-white animate-pulse'
+                                    : !isCmdBlocked &&
+                                      node.hasUpdate &&
+                                      activePathAvailable &&
+                                      mqttCloudService.isConfigComplete() &&
+                                      !(mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
+                                    ? 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-sm'
+                                    : 'bg-slate-800 text-slate-400 opacity-50 cursor-not-allowed'
+                                }`}
+                              >
+                                {isNodeUpdating ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>OTA...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ArrowUpCircle className="w-3.5 h-3.5" />
+                                    <span>{t.nodeUpdateBtn}</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  isCmdBlocked ||
+                                  !paths.direct ||
+                                  !node.imageKey ||
+                                  isOtaInProgress ||
+                                  isSubmitting ||
+                                  forcingDirectNodeId === node.id ||
+                                  !mqttCloudService.isConfigComplete() ||
+                                  (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
+                                }
+                                onClick={() => handleForceDirectWifiOta(node)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-[11px] font-semibold text-emerald-400 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                {forcingDirectNodeId === node.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Wifi className="w-3 h-3" />
+                                )}
+                                <span>{lang === 'uk' ? 'Примусово оновити через Wi-Fi' : 'Force update via Wi-Fi'}</span>
+                              </button>
+                            </>
+                          )}
                           {isCmdBlocked ? (
                             <span className={`text-[11px] max-w-[260px] text-right leading-snug ${isCmdSubBlocked ? 'text-rose-400' : 'text-amber-400'}`}>
                               {cmdBlockMessage}
                             </span>
-                          ) : !node.online ? (
-                            <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
-                              {lang === 'uk' ? 'Вузол офлайн' : 'Node offline'}
+                          ) : node.isLegacyNoOta ? null : !paths.direct && !paths.mesh ? (
+                            <span className="text-[11px] text-amber-400 max-w-[240px] text-right leading-snug">
+                              {tp.noPathAvailable}
                             </span>
                           ) : !node.imageKey ? (
                             <span className="text-[11px] opacity-70 max-w-[230px] text-right leading-snug">
@@ -1225,6 +1357,112 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                         </div>
                       </td>
                     </tr>
+                    {/* Dedicated OTA Path Selection or Legacy USB Card */}
+                    <tr
+                      className={
+                        isDark ? 'bg-slate-950/35 border-b border-slate-800/60' : 'bg-slate-50/70 border-b border-slate-200/80'
+                      }
+                    >
+                      <td colSpan={6} className="px-4 py-3">
+                        {node.isLegacyNoOta ? (
+                          <div
+                            className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                              isDark
+                                ? 'bg-amber-950/35 border-amber-500/45 text-amber-100'
+                                : 'bg-amber-50 border-amber-300 text-amber-950'
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" aria-hidden="true" />
+                              <div className="space-y-0.5 text-xs leading-snug">
+                                <div className="font-bold">
+                                  {tp.legacyCardTitle.replace('{ver}', verLabel)}
+                                </div>
+                                <div className="opacity-90">
+                                  {tp.legacyCardBody.replace('{ver}', verLabel)}
+                                </div>
+                              </div>
+                            </div>
+                            {onNavigateToUsb && (
+                              <button
+                                type="button"
+                                onClick={onNavigateToUsb}
+                                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                              >
+                                <Usb className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>{tp.goToBoardsUsb}</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={!paths.direct}
+                                onClick={() =>
+                                  setSelectedOtaPathByNode((prev) => ({
+                                    ...prev,
+                                    [node.id]: 'direct',
+                                  }))
+                                }
+                                className={`flex-1 flex items-start sm:items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left text-xs transition-colors ${
+                                  activePath === 'direct' && paths.direct
+                                    ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 font-semibold cursor-pointer'
+                                    : paths.direct
+                                    ? isDark
+                                      ? 'border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800/80 cursor-pointer'
+                                      : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50 cursor-pointer'
+                                    : isDark
+                                    ? 'border-amber-500/35 bg-amber-950/20 text-amber-300/90 opacity-80 cursor-not-allowed'
+                                    : 'border-amber-300 bg-amber-50/70 text-amber-900 opacity-90 cursor-not-allowed'
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-1.5 font-semibold">
+                                  <Wifi className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span>{tp.directOption}</span>
+                                </span>
+                                <span className="text-[11px] opacity-90 text-right">
+                                  {formatPathReason(paths.directReason)}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={!paths.mesh}
+                                onClick={() =>
+                                  setSelectedOtaPathByNode((prev) => ({
+                                    ...prev,
+                                    [node.id]: 'mesh',
+                                  }))
+                                }
+                                className={`flex-1 flex items-start sm:items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left text-xs transition-colors ${
+                                  activePath === 'mesh' && paths.mesh
+                                    ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-700 dark:text-cyan-200 font-semibold cursor-pointer'
+                                    : paths.mesh
+                                    ? isDark
+                                      ? 'border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800/80 cursor-pointer'
+                                      : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50 cursor-pointer'
+                                    : isDark
+                                    ? 'border-amber-500/35 bg-amber-950/20 text-amber-300/90 opacity-80 cursor-not-allowed'
+                                    : 'border-amber-300 bg-amber-50/70 text-amber-900 opacity-90 cursor-not-allowed'
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-1.5 font-semibold">
+                                  <Radio className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span>{tp.meshOption}</span>
+                                </span>
+                                <span className="text-[11px] opacity-90 text-right">
+                                  {formatPathReason(paths.meshReason)}
+                                </span>
+                              </button>
+                            </div>
+                            <div className="text-[11px] opacity-70">{tp.modeHint}</div>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                    </React.Fragment>
                   );
                 })}
               </tbody>
@@ -1272,11 +1510,19 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
               </ul>
             </div>
 
-            <div className="flex items-center justify-between text-xs font-mono p-2 rounded-lg bg-slate-950/40">
-              <span className="opacity-70">{selectedNodeForOta.imageKey}</span>
-              <span className="font-bold text-cyan-400">
-                v{selectedNodeForOta.version} → v{selectedNodeForOta.latestVer}
-              </span>
+            <div className="flex flex-col gap-1.5 text-xs font-mono p-2 rounded-lg bg-slate-950/40">
+              <div className="flex items-center justify-between">
+                <span className="opacity-70">{selectedNodeForOta.imageKey}</span>
+                <span className="font-bold text-cyan-400">
+                  v{selectedNodeForOta.version} → v{selectedNodeForOta.latestVer}
+                </span>
+              </div>
+              <div className="flex items-center justify-between font-sans text-[11px]">
+                <span className="opacity-70">{tp.selectedPathLabel}</span>
+                <span className="font-semibold text-emerald-400">
+                  {getEffectivePath(selectedNodeForOta) === 'direct' ? tp.directOption : tp.meshOption}
+                </span>
+              </div>
             </div>
 
             <div className="flex items-center justify-end gap-3 pt-2">
@@ -1292,9 +1538,10 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                 disabled={isSubmitting}
                 onClick={() => {
                   const target = selectedNodeForOta;
+                  const chosenPath = getEffectivePath(target);
                   setSelectedNodeForOta(null);
                   mqttCloudService.runWithControlAuth(
-                    () => executeSingleNodeUpdate(target),
+                    () => executeSingleNodeUpdate(target, chosenPath),
                     lang === 'uk'
                       ? `Оновлення вузла #${target.id} (${target.name})`
                       : `Update node #${target.id} (${target.name})`

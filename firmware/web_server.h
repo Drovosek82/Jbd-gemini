@@ -556,7 +556,26 @@ inline void handleApiNodes() {
       o["chem"] = chemCodeToStr(effChem);
       o["covpMv"] = st.covpMv;
       o["cuvpMv"] = st.cuvpMv;
+      const HubDeviceEntry* anyDev = liveDev ? liveDev : ((!isLocalHubSlot && devMacPtr != nullptr) ? findHubDeviceByMacAny(devMacPtr) : nullptr);
+      bool hasHubBoundInfo = (anyDev != nullptr && anyDev->hasHubBoundField);
+      bool nodeHubBound = (hasHubBoundInfo && anyDev->peerHubBoundToSelf);
+      bool legacyNoAirBind = (!isLocalHubSlot && (isHubVersionLegacyNoAirBind(effVer.c_str()) || (liveDev != nullptr && hasRemoteOwner && !liveDev->hasHubBoundField)));
       o["bound"] = !isLocalHubSlot && hasRemoteOwner;
+      o["hasHubBoundInfo"] = hasHubBoundInfo;
+      o["nodeHubBound"] = nodeHubBound;
+      o["legacyAirBindUnsupported"] = legacyNoAirBind;
+      {
+        bool otaDirectOk = false, otaMeshOk = false;
+        const char* otaDirectReason = "node_offline";
+        const char* otaMeshReason = "node_offline";
+        computeHubNodeOtaPaths(isLocalHubSlot, boardOnline, effVer.c_str(), anyDev,
+                               otaDirectOk, otaMeshOk, otaDirectReason, otaMeshReason);
+        JsonObject op = o.createNestedObject("otaPaths");
+        op["direct"] = otaDirectOk;
+        op["mesh"] = otaMeshOk;
+        o["otaDirectReason"] = otaDirectReason;
+        o["otaMeshReason"] = otaMeshReason;
+      }
       if (!isLocalHubSlot && devMacPtr != nullptr) {
         char bMac[18];
         formatMacAddress(devMacPtr, bMac, sizeof(bMac));
@@ -764,7 +783,22 @@ inline void handleApiDevices() {
     o["online"] = isOnl;
     o["self"] = isSelf;
     o["bound"] = d.bound;
+    o["hasHubBoundInfo"] = d.hasHubBoundField;
+    o["nodeHubBound"] = d.peerHubBoundToSelf;
+    o["legacyAirBindUnsupported"] = (d.role == ROLE_BMS_NODE && !isSelf && (isHubVersionLegacyNoAirBind(d.fwVersion) || (d.bound && isOnl && !d.hasHubBoundField)));
     o["usedSlotsMask"] = d.usedSlotsMask;
+    {
+      bool otaDirectOk = false, otaMeshOk = false;
+      const char* otaDirectReason = "node_offline";
+      const char* otaMeshReason = "node_offline";
+      computeHubNodeOtaPaths(isSelf, isOnl, d.fwVersion, &d,
+                             otaDirectOk, otaMeshOk, otaDirectReason, otaMeshReason);
+      JsonObject op = o.createNestedObject("otaPaths");
+      op["direct"] = otaDirectOk;
+      op["mesh"] = otaMeshOk;
+      o["otaDirectReason"] = otaDirectReason;
+      o["otaMeshReason"] = otaMeshReason;
+    }
   }
 
   String res;
@@ -840,9 +874,7 @@ inline void handleApiDevicesBind() {
     server.send(500, "application/json", "{\"status\":\"error\",\"error\":\"bind_failed\"}");
     return;
   }
-  MeshHeartbeatPayload hb;
-  fillHubHeartbeatPayload(hb, millis());
-  sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+  sendHubHeartbeatDual(millis(), true);
   safeYieldDelay(40);
 
   bool acked = false;
@@ -994,9 +1026,7 @@ inline void handleApiNodesBind() {
   bool wasBound = isHubDeviceMacBound(targetMac);
   bindHubDeviceMac(targetMac);
 
-  MeshHeartbeatPayload hb;
-  fillHubHeartbeatPayload(hb, millis());
-  sendMeshPacket(MSG_HEARTBEAT, 0, MESH_MAX_TTL, &hb, sizeof(hb));
+  sendHubHeartbeatDual(millis(), true);
   safeYieldDelay(40);
 
   bool acked = false;

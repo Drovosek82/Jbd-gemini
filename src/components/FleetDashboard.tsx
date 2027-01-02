@@ -1260,6 +1260,25 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                     const nodeMac = (node.boundMac || node.mac || '').trim().toUpperCase();
                     const shortMac = formatShortMac(nodeMac);
                     const isBound = Boolean(node.bound);
+                    const verRaw = (node.version || '').trim().replace(/^v/i, '');
+                    const verMatch = /^(\d+)\.(\d+)\.(\d+)/.exec(verRaw);
+                    const isLegacyNoAirBind =
+                      Boolean(node.legacyAirBindUnsupported) ||
+                      (verMatch !== null &&
+                        (Number(verMatch[1]) < 1 ||
+                          (Number(verMatch[1]) === 1 &&
+                            Number(verMatch[2]) === 0 &&
+                            Number(verMatch[3]) <= 86)));
+                    const nodeUnconfirmed =
+                      isRemoteNode &&
+                      isBound &&
+                      (isLegacyNoAirBind ||
+                        (Boolean(node.boardOnline || node.online) && node.nodeHubBound === false));
+                    const fb = translations[lang].fleetBind;
+                    const legacyHintText = fb.legacyUsbHint.replace(
+                      '{ver}',
+                      verRaw ? `v${verRaw}` : 'v1.0.86'
+                    );
                     const isReservedUnbound = isRemoteNode && Boolean(node.reserved) && !isBound;
                     const canBind = isRemoteNode && !isBound && Boolean(nodeMac);
                     const canUnbind = isRemoteNode && (isBound || node.online);
@@ -1287,31 +1306,43 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                           }
                         />
                         {isRemoteNode && (
-                          <div className="flex flex-wrap items-center justify-center gap-1 px-0.5 text-[10px]">
-                            {shortMac && (
+                          <div className="flex flex-col items-center justify-center gap-1 px-0.5 text-[10px]">
+                            <div className="flex flex-wrap items-center justify-center gap-1">
+                              {shortMac && (
+                                <span
+                                  title={nodeMac}
+                                  className="font-mono opacity-80"
+                                  style={{ color: 'var(--text-muted)' }}
+                                >
+                                  {shortMac}
+                                </span>
+                              )}
                               <span
-                                title={nodeMac}
-                                className="font-mono opacity-80"
-                                style={{ color: 'var(--text-muted)' }}
+                                title={nodeUnconfirmed ? (isLegacyNoAirBind ? legacyHintText : fb.boundUnconfirmed) : undefined}
+                                className={`px-1.5 py-0.5 rounded border font-semibold leading-tight text-center ${
+                                  nodeUnconfirmed
+                                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                    : isBound
+                                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                    : isReservedUnbound
+                                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                    : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                }`}
                               >
-                                {shortMac}
+                                {nodeUnconfirmed
+                                  ? fb.boundUnconfirmed
+                                  : isBound
+                                  ? fb.bound
+                                  : isReservedUnbound
+                                  ? fb.reservedUnbound
+                                  : fb.unbound}
+                              </span>
+                            </div>
+                            {isLegacyNoAirBind && (
+                              <span className="text-[9px] leading-tight text-center text-amber-700 dark:text-amber-300">
+                                {legacyHintText}
                               </span>
                             )}
-                            <span
-                              className={`px-1.5 py-0.5 rounded border font-semibold leading-tight ${
-                                isBound
-                                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                                  : isReservedUnbound
-                                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                  : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                              }`}
-                            >
-                              {isBound
-                                ? (uk ? 'Прив’язаний' : 'Bound')
-                                : isReservedUnbound
-                                ? (uk ? 'Зарезервовано · без прив’язки' : 'Reserved · unbound')
-                                : (uk ? 'Не прив’язаний' : 'Unbound')}
-                            </span>
                           </div>
                         )}
                         {canBind && (
