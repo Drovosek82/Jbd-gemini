@@ -237,7 +237,7 @@ inline int otaDirectCompareVersions(const String& a, const String& b) {
   return 0;
 }
 
-inline bool otaDirectCheck(bool force = false, uint32_t otaId = 0, uint8_t replyNodeId = 0) {
+inline bool otaDirectCheck(bool force, uint32_t otaId, uint8_t replyNodeId) {
   if (nodeOtaInProgress || pendingOtaReady) return false;
   if (!force && otaMode == OTA_MODE_MESH_ONLY) return false;
   if (force && otaMode == OTA_MODE_MESH_ONLY) {
@@ -605,7 +605,7 @@ inline bool otaDirectShouldRejectMeshOta(bool& outShouldTriggerDirect) { outShou
 inline void otaDirectTrigger(uint32_t otaId, uint8_t replyNodeId, const char* expectedVer, bool force) {
   (void)otaId; (void)replyNodeId; (void)expectedVer; (void)force;
 }
-inline bool otaDirectCheck(bool force = false, uint32_t otaId = 0, uint8_t replyNodeId = 0) {
+inline bool otaDirectCheck(bool force, uint32_t otaId, uint8_t replyNodeId) {
   (void)force; (void)otaId; (void)replyNodeId; return false;
 }
 inline void handleOtaDirect() {}

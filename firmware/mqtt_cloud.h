@@ -2996,7 +2996,11 @@ inline void processPendingMqttCommand() {
       StaticJsonDocument<1024> newValuesDoc;
       for (JsonPairConst kv : reqValuesDoc.as<JsonObjectConst>()) {
         const char* k = kv.key().c_str();
-        newValuesDoc[k] = verifyJson.containsKey(k) ? verifyJson[k] : kv.value();
+        if (verifyJson.containsKey(k)) {
+          newValuesDoc[k] = verifyJson[k];
+        } else {
+          newValuesDoc[k] = kv.value();
+        }
       }
 
       bool allMatch = true;
