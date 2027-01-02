@@ -1735,17 +1735,73 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
             )}
 
             {!mosfet.canControl && mosfet.disabledReason && (
-              <div
-                className="mt-3 rounded-xl p-2.5 text-xs flex items-start gap-2 border"
-                style={{
-                  backgroundColor: 'var(--bg-card-alt)',
-                  borderColor: 'var(--border-card)',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
-                <span>{mosfet.disabledReason}</span>
-              </div>
+              sourceKind === 'mqtt_online' && !mqttCloudService.legacyOnlyDetected ? (
+                <div
+                  className="mt-3 rounded-xl p-2.5 text-xs space-y-1.5 border"
+                  style={{
+                    backgroundColor: 'var(--bg-card-alt)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" style={{ color: mqttCloudService.ctrlState === 'connected' ? 'var(--accent-emerald)' : 'var(--accent-amber)' }} aria-hidden="true" />
+                    <div className="space-y-1">
+                      {mqttCloudService.ctrlState !== 'connected' ? (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              mqttCloudService.runWithControlAuth(
+                                () => {},
+                                uk ? 'Керування ключами заряду/розряду' : 'Charge/discharge switch control'
+                              )
+                            }
+                            className="font-semibold underline underline-offset-2 cursor-pointer text-left hover:opacity-90 transition-opacity"
+                            style={{ color: 'var(--accent-amber)' }}
+                          >
+                            {t.controls.signInAsAdminBtn}
+                          </button>
+                          <span className="ml-1.5 opacity-80">
+                            ({t.controls.signInAsAdminHint})
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="font-semibold" style={{ color: 'var(--accent-emerald)' }}>
+                          {t.controls.adminSignedInLabel}
+                        </div>
+                      )}
+                      <div>
+                        <span>{t.controls.hubMosfetPermLabel} </span>
+                        <span
+                          className="font-semibold"
+                          style={{
+                            color: mqttCloudService.allowMosfet
+                              ? 'var(--accent-emerald)'
+                              : 'var(--accent-amber)',
+                          }}
+                        >
+                          {mqttCloudService.allowMosfet
+                            ? t.controls.hubMosfetPermOn
+                            : t.controls.hubMosfetPermOff}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="mt-3 rounded-xl p-2.5 text-xs flex items-start gap-2 border"
+                  style={{
+                    backgroundColor: 'var(--bg-card-alt)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
+                  <span>{mosfet.disabledReason}</span>
+                </div>
+              )
             )}
           </section>
         </div>

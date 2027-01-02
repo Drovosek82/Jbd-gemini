@@ -133,12 +133,15 @@ const LS_USER = LS_KEYS.CLOUD_USER;
 const LS_PASS = LS_KEYS.CLOUD_PASS;
 const LS_PREFIX = LS_KEYS.CLOUD_PREFIX;
 const LS_AUTOCONNECT = LS_KEYS.CLOUD_AUTOCONNECT;
+const LS_MODE = LS_KEYS.CLOUD_MODE;
 const LS_CTRL_USER = LS_KEYS.CLOUD_CTRL_USER;
 const LS_CTRL_PASS = LS_KEYS.CLOUD_CTRL_PASS;
 const LS_CTRL_REMEMBER = LS_KEYS.CLOUD_CTRL_REMEMBER;
 const LS_SELECTED_HUB = LS_KEYS.CLOUD_SELECTED_HUB;
 const LS_DELETED_HUBS = LS_KEYS.CLOUD_DELETED_HUBS;
 const LS_NODE_OTA_SOURCES = 'jbd_node_ota_sources';
+
+export type MqttCloudMode = 'view' | 'view+control';
 
 const RECONNECT_DELAYS_SEC = [1, 2, 5, 10, 30] as const;
 
@@ -404,6 +407,8 @@ class MqttCloudService {
   public nextRetryInSec: number = 0;
 
   // Separate Control account state (password is NEVER persisted; username optional)
+  public cloudMode: MqttCloudMode = 'view';
+  public singleSessionActive: boolean = false;
   public ctrlState: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
   public ctrlError: string | null = null;
   public ctrlUsername: string = '';
@@ -479,6 +484,8 @@ class MqttCloudService {
     // Never persist the control password — purge any legacy saved password immediately
     safeRemoveItem(LS_CTRL_PASS);
     safeRemoveItem(LS_CTRL_REMEMBER);
+    const savedMode = safeGetItem(LS_MODE);
+    this.cloudMode = savedMode === 'view+control' ? 'view+control' : 'view';
     const savedCtrlUser = (safeGetItem(LS_CTRL_USER) || '').trim();
     if (savedCtrlUser) {
       this.ctrlRemember = true;
@@ -1049,7 +1056,9 @@ class MqttCloudService {
     safeRemoveItem(LS_PREFIX);
     safeRemoveItem(LS_SELECTED_HUB);
     safeRemoveItem(LS_DELETED_HUBS);
+    safeRemoveItem(LS_MODE);
     safeSetItem(LS_AUTOCONNECT, 'false');
+    this.cloudMode = 'view';
     this.deletedHubIds.clear();
     this.selectedHubId = '';
     this.forgetControlCredentials();
@@ -1162,12 +1171,61 @@ class MqttCloudService {
     });
   }
 
+  private getReaderFilters(prefix: string): string[] {
+    const filters = [
+      `${prefix}/hubs/+/presence`,
+      `${prefix}/hubs/+/state`,
+      `${prefix}/hubs/+/nodes`,
+      `${prefix}/hubs/+/ota/status`,
+      `${prefix}/hubs/+/ota/node`,
+      `${prefix}/hubs/+/ota/available`,
+      `${prefix}/hubs/+/ota`,
+      `${prefix}/hubs/+/audit`,
+      `${prefix}/hubs/+/result`,
+      `${prefix}/nodes/+/ota/status`,
+      `${prefix}/status`,
+      `${prefix}/state`,
+    ];
+    if (this.selectedHubId) {
+      filters.push(`${prefix}/hubs/${this.selectedHubId}/ota/status`);
+    }
+    return filters;
+  }
+
+  private getReaderFilterSummary(prefix: string): string {
+    return `${prefix}/hubs/+/{presence,state,nodes,ota/status,ota/node,ota/available,ota,audit,result} + ${prefix}/nodes/+/ota/status + ${prefix}/{status,state}`;
+  }
+
+  private startLegacyDetectTimer() {
+    this.clearLegacyDetectTimer();
+    this.legacyTopicRxCount = 0;
+    this.modernTopicRxCount = 0;
+    this.legacyOnlyDetected = false;
+    this.legacyDetectTimer = setTimeout(() => {
+      this.legacyDetectTimer = null;
+      if (
+        this.connectionState === 'connected' &&
+        this.legacyTopicRxCount > 0 &&
+        this.modernTopicRxCount === 0
+      ) {
+        this.legacyOnlyDetected = true;
+        this.notify();
+      }
+    }, 30_000);
+  }
+
   private teardownClient() {
     this.isConnectAttemptInFlight = false;
     this.clearLegacyDetectTimer();
     if (this.client) {
       const old = this.client;
       this.client = null;
+      if (this.singleSessionActive && this.ctrlClient === old) {
+        this.singleSessionActive = false;
+        this.ctrlClient = null;
+        this.ctrlState = 'disconnected';
+        this.ctrlUsername = '';
+      }
       try {
         old.removeAllListeners();
         old.end(true);
@@ -1314,41 +1372,11 @@ class MqttCloudService {
       this.clearReconnectTimers();
       this.connectionState = 'connected';
       this.lastError = null;
-      const filters = [
-        `${prefix}/hubs/+/presence`,
-        `${prefix}/hubs/+/state`,
-        `${prefix}/hubs/+/nodes`,
-        `${prefix}/hubs/+/ota/status`,
-        `${prefix}/hubs/+/ota/node`,
-        `${prefix}/hubs/+/ota/available`,
-        `${prefix}/hubs/+/ota`,
-        `${prefix}/hubs/+/audit`,
-        `${prefix}/hubs/+/result`,
-        `${prefix}/nodes/+/ota/status`,
-        `${prefix}/status`,
-        `${prefix}/state`,
-      ];
-      if (this.selectedHubId) {
-        filters.push(`${prefix}/hubs/${this.selectedHubId}/ota/status`);
-      }
-      this.subscribedFilter = `${prefix}/hubs/+/{presence,state,nodes,ota/status,ota/node,ota/available,ota,audit,result} + ${prefix}/nodes/+/ota/status + ${prefix}/{status,state}`;
+      const filters = this.getReaderFilters(prefix);
+      this.subscribedFilter = this.getReaderFilterSummary(prefix);
       this.warnedDropTopics.clear();
       this.warnedDeletedHubs.clear();
-      this.clearLegacyDetectTimer();
-      this.legacyTopicRxCount = 0;
-      this.modernTopicRxCount = 0;
-      this.legacyOnlyDetected = false;
-      this.legacyDetectTimer = setTimeout(() => {
-        this.legacyDetectTimer = null;
-        if (
-          this.connectionState === 'connected' &&
-          this.legacyTopicRxCount > 0 &&
-          this.modernTopicRxCount === 0
-        ) {
-          this.legacyOnlyDetected = true;
-          this.notify();
-        }
-      }, 30_000);
+      this.startLegacyDetectTimer();
       client.subscribe(filters, { qos: 0 }, (err, granted) => {
         if (this.client !== client) return;
         if (err) {
@@ -1448,6 +1476,7 @@ class MqttCloudService {
     this.reconnectAttempt = 0;
     safeSetItem(LS_AUTOCONNECT, 'false');
     this.clearReconnectTimers();
+    this.disconnectControl({ manual: true });
     this.disconnect();
   }
 
@@ -3171,6 +3200,34 @@ class MqttCloudService {
     return this.ctrlRemember && Boolean(this.ctrlSavedUser);
   }
 
+  public getSavedControlUsername(): string {
+    return this.ctrlSavedUser || this.ctrlUsername || DEFAULT_MQTT_ADMIN_USER || '';
+  }
+
+  public setCloudMode(mode: MqttCloudMode, ctrlUsername?: string) {
+    this.cloudMode = mode;
+    safeSetItem(LS_MODE, mode);
+    if (ctrlUsername !== undefined) {
+      this.saveControlUsernameForMode(ctrlUsername);
+    }
+    this.notify();
+  }
+
+  public saveControlUsernameForMode(username: string) {
+    const clean = username.trim();
+    safeRemoveItem(LS_CTRL_PASS);
+    safeRemoveItem(LS_CTRL_REMEMBER);
+    if (clean) {
+      this.ctrlSavedUser = clean;
+      this.ctrlRemember = true;
+      safeSetItem(LS_CTRL_USER, clean);
+    } else {
+      this.ctrlSavedUser = '';
+      this.ctrlRemember = false;
+      safeRemoveItem(LS_CTRL_USER);
+    }
+  }
+
   public getPrefilledControlCredentials(): { username: string; password: string; remember: boolean } {
     if (this.ctrlRemember && this.ctrlSavedUser) {
       return {
@@ -3293,10 +3350,11 @@ class MqttCloudService {
   public async connectControl(
     username: string,
     password: string,
-    opts?: { remember?: boolean; ensureReader?: boolean }
-  ): Promise<{ ok: boolean; error?: string }> {
+    opts?: { remember?: boolean; ensureReader?: boolean; trySingleSession?: boolean }
+  ): Promise<{ ok: boolean; error?: string; singleSession?: boolean; readerError?: string }> {
     const uk = langManager.lang === 'uk';
     const cleanUser = username.trim();
+    const trySingleSession = Boolean(opts?.trySingleSession);
     this.ctrlManualDisconnect = false;
 
     // Never store the control password or remember flag in localStorage
@@ -3307,9 +3365,16 @@ class MqttCloudService {
       this.ctrlSavedUser = cleanUser;
       safeSetItem(LS_CTRL_USER, cleanUser);
     } else if (opts?.remember === false) {
-      this.ctrlRemember = false;
-      this.ctrlSavedUser = '';
-      safeRemoveItem(LS_CTRL_USER);
+      if (this.cloudMode === 'view+control' && cleanUser) {
+        // Keep only login for the selected mode; password is never persisted
+        this.ctrlRemember = true;
+        this.ctrlSavedUser = cleanUser;
+        safeSetItem(LS_CTRL_USER, cleanUser);
+      } else {
+        this.ctrlRemember = false;
+        this.ctrlSavedUser = '';
+        safeRemoveItem(LS_CTRL_USER);
+      }
     }
 
     const host = sanitizeMqttHost(this.config.host);
@@ -3339,7 +3404,9 @@ class MqttCloudService {
       return { ok: false, error: wsPortErr };
     }
 
+    // When NOT probing single-session, ensure reader first as before
     if (
+      !trySingleSession &&
       opts?.ensureReader !== false &&
       (this.connectionState !== 'connected' || !this.client?.connected)
     ) {
@@ -3363,6 +3430,10 @@ class MqttCloudService {
 
     return new Promise((resolve) => {
       let settled = false;
+      let probing = false;
+      let probeTimer: ReturnType<typeof setTimeout> | null = null;
+      const probeBuffer: Array<{ topic: string; text: string; retain: boolean }> = [];
+      const readerFilters = this.getReaderFilters(prefix);
       const url = this.buildUrl({ ...this.config, host, prefix });
       const client = mqtt.connect(url, {
         username: cleanUser,
@@ -3374,11 +3445,100 @@ class MqttCloudService {
       });
       this.ctrlClient = client;
 
-      const finish = (ok: boolean, error?: string) => {
+      const clearProbeTimer = () => {
+        if (probeTimer !== null) {
+          clearTimeout(probeTimer);
+          probeTimer = null;
+        }
+      };
+
+      const finish = (
+        ok: boolean,
+        error?: string,
+        extra?: { singleSession?: boolean; readerError?: string }
+      ) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeoutId);
-        resolve({ ok, error });
+        clearProbeTimer();
+        resolve({ ok, error, ...extra });
+      };
+
+      const finishProbe = (canRead: boolean) => {
+        if (!probing) return;
+        probing = false;
+        clearProbeTimer();
+
+        if (this.ctrlClient !== client) {
+          probeBuffer.length = 0;
+          finish(false, 'superseded');
+          return;
+        }
+
+        if (canRead) {
+          // Promote control client to also serve as the single reader session
+          const prevReader = this.client;
+          if (prevReader && prevReader !== client) {
+            this.client = null;
+            try {
+              prevReader.removeAllListeners();
+              prevReader.end(true);
+            } catch {
+              // ignore
+            }
+          }
+          this.clearReconnectTimers();
+          this.isConnectAttemptInFlight = false;
+          this.backoffIdx = 0;
+          this.reconnectAttempt = 0;
+          this.authFailed = false;
+          this.autoConnectEnabled = true;
+          this.manuallyDisconnected = false;
+          safeSetItem(LS_AUTOCONNECT, 'true');
+          this.singleSessionActive = true;
+          this.client = client;
+          this.connectionState = 'connected';
+          this.lastError = null;
+          this.subscribedFilter = this.getReaderFilterSummary(prefix);
+          this.warnedDropTopics.clear();
+          this.warnedDeletedHubs.clear();
+          this.startLegacyDetectTimer();
+          this.ctrlState = 'connected';
+          this.ctrlError = null;
+          const buffered = probeBuffer.splice(0, probeBuffer.length);
+          for (const msg of buffered) {
+            this.handleMessage(msg.topic, msg.text, msg.retain);
+          }
+          this.notify();
+          finish(true, undefined, { singleSession: true });
+          return;
+        }
+
+        // Admin account cannot subscribe to state — keep control publish-only and ensure reader client
+        probeBuffer.length = 0;
+        this.singleSessionActive = false;
+        try {
+          client.unsubscribe(readerFilters);
+        } catch {
+          // ignore
+        }
+        this.ctrlState = 'connected';
+        this.ctrlError = null;
+        this.notify();
+
+        if (
+          opts?.ensureReader !== false &&
+          (this.connectionState !== 'connected' || !this.client?.connected)
+        ) {
+          this.ensureReaderConnected(10000).then((readerRes) => {
+            finish(true, undefined, {
+              singleSession: false,
+              readerError: readerRes.ok ? undefined : readerRes.error,
+            });
+          });
+        } else {
+          finish(true, undefined, { singleSession: false });
+        }
       };
 
       const timeoutId = setTimeout(() => {
@@ -3405,16 +3565,79 @@ class MqttCloudService {
           finish(false, 'superseded');
           return;
         }
-        this.ctrlState = 'connected';
-        this.ctrlError = null;
-        this.notify();
-        finish(true);
+        if (!trySingleSession) {
+          this.ctrlState = 'connected';
+          this.ctrlError = null;
+          this.notify();
+          finish(true, undefined, { singleSession: false });
+          return;
+        }
+
+        // Probe whether admin credentials can subscribe and actually receive state
+        probing = true;
+        probeTimer = setTimeout(() => {
+          finishProbe(false);
+        }, 3000);
+        client.subscribe(readerFilters, { qos: 0 }, (err, granted) => {
+          if (!probing || this.ctrlClient !== client) return;
+          if (err) {
+            finishProbe(false);
+            return;
+          }
+          if (Array.isArray(granted)) {
+            const hubStateTopic = `${prefix}/hubs/+/state`;
+            const legacyStateTopic = `${prefix}/state`;
+            const hubStateGrant = granted.find((g) => g.topic === hubStateTopic);
+            const legacyStateGrant = granted.find((g) => g.topic === legacyStateTopic);
+            const hubStateDenied = hubStateGrant ? hubStateGrant.qos === 128 : true;
+            const legacyStateDenied = legacyStateGrant ? legacyStateGrant.qos === 128 : true;
+            if (hubStateDenied && legacyStateDenied) {
+              finishProbe(false);
+            }
+          }
+        });
+      });
+
+      client.on('message', (topic: string, payload: Uint8Array | string, packet: any) => {
+        if (this.ctrlClient !== client && this.client !== client) return;
+        const text =
+          typeof payload === 'string'
+            ? payload
+            : new TextDecoder('utf-8').decode(payload);
+        const retain = Boolean(packet?.retain);
+
+        if (this.singleSessionActive && this.client === client) {
+          this.handleMessage(topic, text, retain);
+          return;
+        }
+
+        if (probing) {
+          probeBuffer.push({ topic, text, retain });
+          const isStateTopic =
+            topic === `${prefix}/state` ||
+            (topic.startsWith(`${prefix}/hubs/`) && topic.endsWith('/state'));
+          if (isStateTopic) {
+            finishProbe(true);
+          }
+        }
       });
 
       client.on('error', (err) => {
         if (this.ctrlClient !== client) {
           finish(false, 'superseded');
           return;
+        }
+        probing = false;
+        clearProbeTimer();
+        probeBuffer.length = 0;
+        const wasShared = this.singleSessionActive && this.client === client;
+        if (wasShared) {
+          this.singleSessionActive = false;
+          this.client = null;
+          this.connectionState = 'disconnected';
+          this.isConnectAttemptInFlight = false;
+          this.subscribedFilter = '';
+          this.clearLegacyDetectTimer();
         }
         const msg = isMqttAuthError(err)
           ? (uk ? 'Невірний логін або пароль керування.' : 'Invalid control username or password.')
@@ -3434,6 +3657,18 @@ class MqttCloudService {
 
       client.on('close', () => {
         if (this.ctrlClient === client) {
+          probing = false;
+          clearProbeTimer();
+          probeBuffer.length = 0;
+          const wasShared = this.singleSessionActive && this.client === client;
+          if (wasShared) {
+            this.singleSessionActive = false;
+            this.client = null;
+            this.connectionState = 'disconnected';
+            this.isConnectAttemptInFlight = false;
+            this.subscribedFilter = '';
+            this.clearLegacyDetectTimer();
+          }
           if (!settled) {
             const msg = uk ? 'З’єднання керування перервано.' : 'Control connection closed.';
             this.ctrlClient = null;
@@ -3446,7 +3681,11 @@ class MqttCloudService {
           if (this.ctrlState === 'connected') {
             this.ctrlClient = null;
             this.ctrlState = 'disconnected';
-            this.notify();
+            if (wasShared && this.autoConnectEnabled && !this.manuallyDisconnected && !this.authFailed && this.isConfigComplete()) {
+              this.scheduleReconnect();
+            } else {
+              this.notify();
+            }
           }
         }
       });
@@ -3460,6 +3699,15 @@ class MqttCloudService {
     if (this.ctrlClient) {
       const old = this.ctrlClient;
       this.ctrlClient = null;
+      const wasShared = this.singleSessionActive && this.client === old;
+      if (wasShared) {
+        this.singleSessionActive = false;
+        this.client = null;
+        this.connectionState = 'disconnected';
+        this.isConnectAttemptInFlight = false;
+        this.subscribedFilter = '';
+        this.clearLegacyDetectTimer();
+      }
       try {
         old.removeAllListeners();
         old.end(true);

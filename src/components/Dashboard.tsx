@@ -1113,10 +1113,47 @@ export const Dashboard: React.FC = () => {
           )}
 
           {mosfetControlDisabled && mosfetDisabledReason && (
-            <div className="mt-4 rounded-xl p-3 text-xs flex items-start gap-2 border border-amber-500/30 bg-slate-950/60 text-slate-300">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
-              <span>{mosfetDisabledReason}</span>
-            </div>
+            isMqttMosfetRoute && !mqttCloudService.legacyOnlyDetected && !isMqttHubOffline && (!selectedNode || selectedNode.online) ? (
+              <div className="mt-4 rounded-xl p-3 text-xs flex items-start gap-2 border border-amber-500/30 bg-slate-950/60 text-slate-300">
+                <AlertTriangle className={`w-4 h-4 shrink-0 mt-0.5 ${mqttCloudService.ctrlState === 'connected' ? 'text-emerald-400' : 'text-amber-400'}`} aria-hidden="true" />
+                <div className="space-y-1">
+                  {mqttCloudService.ctrlState !== 'connected' ? (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          mqttCloudService.runWithControlAuth(
+                            () => {},
+                            uk ? 'Керування ключами заряду/розряду' : 'Charge/discharge switch control'
+                          )
+                        }
+                        className="font-semibold text-amber-300 underline underline-offset-2 hover:text-amber-200 cursor-pointer text-left"
+                      >
+                        {tCtrl.signInAsAdminBtn}
+                      </button>
+                      <span className="ml-1.5 text-slate-400">
+                        ({tCtrl.signInAsAdminHint})
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="font-semibold text-emerald-400">
+                      {tCtrl.adminSignedInLabel}
+                    </div>
+                  )}
+                  <div>
+                    <span className="text-slate-400">{tCtrl.hubMosfetPermLabel} </span>
+                    <span className={mqttCloudService.allowMosfet ? 'font-semibold text-emerald-400' : 'font-semibold text-amber-400'}>
+                      {mqttCloudService.allowMosfet ? tCtrl.hubMosfetPermOn : tCtrl.hubMosfetPermOff}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-4 rounded-xl p-3 text-xs flex items-start gap-2 border border-amber-500/30 bg-slate-950/60 text-slate-300">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
+                <span>{mosfetDisabledReason}</span>
+              </div>
+            )
           )}
         </div>
 

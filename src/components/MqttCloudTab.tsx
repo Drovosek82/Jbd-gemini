@@ -15,10 +15,12 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
+  DEFAULT_MQTT_ADMIN_USER,
   DEFAULT_MQTT_HOST,
   DEFAULT_MQTT_PREFIX,
   DEFAULT_MQTT_READONLY_USER,
   DEFAULT_MQTT_WS_PORT,
+  MqttCloudMode,
   SUGGESTED_MQTT_WS_PORT,
   buildMqttWssUrl,
   getMissingMqttFieldsMessage,
@@ -70,6 +72,16 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
   const [prefix, setPrefix] = useState(mqttCloudService.config.prefix || DEFAULT_MQTT_PREFIX);
   const [showPass, setShowPass] = useState(false);
 
+  const [cloudMode, setCloudMode] = useState<MqttCloudMode>(mqttCloudService.cloudMode);
+  const [ctrlUsername, setCtrlUsername] = useState(
+    () => mqttCloudService.getSavedControlUsername() || DEFAULT_MQTT_ADMIN_USER
+  );
+  // Control password is NEVER persisted — always starts empty on every page load
+  const [ctrlPassword, setCtrlPassword] = useState('');
+  const [showCtrlPass, setShowCtrlPass] = useState(false);
+  const [ctrlConnecting, setCtrlConnecting] = useState(false);
+  const [ctrlInlineError, setCtrlInlineError] = useState<string | null>(null);
+
   const [testState, setTestState] = useState<'idle' | 'checking' | 'ok' | 'offline' | 'fail'>('idle');
   const [testDetail, setTestDetail] = useState<string>('');
   const [highlightMissing, setHighlightMissing] = useState(false);
@@ -117,6 +129,7 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
 
   const lang = langManager.lang;
   const uk = lang === 'uk';
+  const tMode = translations[lang].cloudMode;
 
   const cardClass = isDark
     ? 'bg-slate-900/80 border-slate-800 text-slate-100'
@@ -194,22 +207,88 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
     });
   };
 
-  const handleSaveAndConnect = () => {
+  const handleModeChange = (nextMode: MqttCloudMode) => {
+    setCloudMode(nextMode);
+    setCtrlInlineError(null);
+    mqttCloudService.setCloudMode(
+      nextMode,
+      nextMode === 'view+control' ? ctrlUsername : undefined
+    );
+  };
+
+  const handleSaveAndConnect = async () => {
     if (liveSaveTimerRef.current) clearTimeout(liveSaveTimerRef.current);
-    if (!validateBeforeAction()) return;
+    setCtrlInlineError(null);
     mqttCloudService.clearHashPrefillNotice();
+
+    if (cloudMode === 'view') {
+      if (!validateBeforeAction()) return;
+      persistCurrent();
+      mqttCloudService.setCloudMode('view');
+      mqttCloudService.connect({
+        host: cleanHost,
+        wsPort: portNum,
+        username: username.trim(),
+        password,
+        prefix: cleanPrefix,
+      }, { enableAutoConnect: true, forceReconnect: true });
+      return;
+    }
+
+    const hostErr = validateMqttHostInput(host, uk);
+    const prefixErr = validateMqttPrefixInput(prefix, uk);
+    if (hostErr || prefixErr || wsPortError) {
+      setHighlightMissing(true);
+      setFormValidationMsg(hostErr || prefixErr || wsPortError);
+      return;
+    }
+    setHighlightMissing(false);
+    setFormValidationMsg(null);
+
+    const cleanCtrlUser = ctrlUsername.trim();
+    if (!cleanCtrlUser) {
+      setCtrlInlineError(tMode.ctrlUserRequired);
+      return;
+    }
+    if (!ctrlPassword) {
+      setCtrlInlineError(tMode.ctrlPassHint);
+      return;
+    }
+
     persistCurrent();
-    mqttCloudService.connect({
-      host: cleanHost,
-      wsPort: portNum,
-      username: username.trim(),
-      password,
-      prefix: cleanPrefix,
-    }, { enableAutoConnect: true, forceReconnect: true });
+    mqttCloudService.setCloudMode('view+control', cleanCtrlUser);
+    mqttCloudService.manuallyDisconnected = false;
+    mqttCloudService.autoConnectEnabled = true;
+    const enteredCtrlPass = ctrlPassword;
+    setCtrlConnecting(true);
+    try {
+      const res = await mqttCloudService.connectControl(cleanCtrlUser, enteredCtrlPass, {
+        remember: false,
+        ensureReader: true,
+        trySingleSession: true,
+      });
+      if (!res.ok) {
+        setCtrlInlineError(
+          res.error || (uk ? 'Не вдалося підключити акаунт керування.' : 'Could not connect control account.')
+        );
+        return;
+      }
+      // Clear password from component memory after successful session connect
+      setCtrlPassword('');
+      if (res.readerError) {
+        setCtrlInlineError(res.readerError);
+      }
+    } finally {
+      setCtrlConnecting(false);
+    }
   };
 
   const handleEnableAutoConnect = () => {
     if (liveSaveTimerRef.current) clearTimeout(liveSaveTimerRef.current);
+    if (cloudMode === 'view+control' && ctrlPassword) {
+      void handleSaveAndConnect();
+      return;
+    }
     if (!validateBeforeAction()) return;
     mqttCloudService.clearHashPrefillNotice();
     persistCurrent();
@@ -248,6 +327,10 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
     setUsername(DEFAULT_MQTT_READONLY_USER);
     setPassword('');
     setPrefix(DEFAULT_MQTT_PREFIX);
+    setCloudMode('view');
+    setCtrlUsername(DEFAULT_MQTT_ADMIN_USER);
+    setCtrlPassword('');
+    setCtrlInlineError(null);
     setTestState('idle');
     setTestDetail('');
     setHighlightMissing(false);
@@ -283,6 +366,38 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
       : cloudStatus.kind === 'auth_error'
       ? 'text-rose-400'
       : 'opacity-75';
+
+  const readBadgeClass =
+    isConn
+      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+      : cloudStatus.kind === 'connecting' || cloudStatus.kind === 'retrying'
+      ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+      : cloudStatus.kind === 'auth_error' || mqttCloudService.connectionState === 'error'
+      ? 'border-rose-500/40 bg-rose-500/10 text-rose-400'
+      : 'border-slate-500/30 bg-slate-500/10 opacity-80';
+  const readBadgeText = isConn
+    ? tMode.statusConnected
+    : cloudStatus.kind === 'connecting' || cloudStatus.kind === 'retrying'
+    ? tMode.statusConnecting
+    : cloudStatus.kind === 'auth_error' || mqttCloudService.connectionState === 'error'
+    ? tMode.statusError
+    : tMode.statusDisconnected;
+
+  const isCtrlConn = mqttCloudService.ctrlState === 'connected';
+  const ctrlBadgeClass = isCtrlConn
+    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+    : mqttCloudService.ctrlState === 'connecting' || ctrlConnecting
+    ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+    : mqttCloudService.ctrlState === 'error'
+    ? 'border-rose-500/40 bg-rose-500/10 text-rose-400'
+    : 'border-slate-500/30 bg-slate-500/10 opacity-80';
+  const ctrlBadgeText = isCtrlConn
+    ? tMode.statusConnected
+    : mqttCloudService.ctrlState === 'connecting' || ctrlConnecting
+    ? tMode.statusConnecting
+    : mqttCloudService.ctrlState === 'error'
+    ? tMode.statusError
+    : tMode.statusDisconnected;
 
   const discoveredHubs = mqttCloudService.getHubList();
   const deletedHubIds = mqttCloudService.getDeletedHubIds();
@@ -327,6 +442,19 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
                 : (uk ? ' · state=немає' : ' · state=none')}
             </p>
           )}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${readBadgeClass}`}>
+              {tMode.readLabel}: {readBadgeText}
+            </span>
+            <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${ctrlBadgeClass}`}>
+              {tMode.controlLabel}: {ctrlBadgeText}
+            </span>
+            {mqttCloudService.singleSessionActive && isConn && isCtrlConn && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border border-cyan-500/40 bg-cyan-500/10 text-cyan-400">
+                {tMode.singleSessionBadge}
+              </span>
+            )}
+          </div>
           {mqttCloudService.lastError && cloudStatus.kind !== 'auth_error' && (
             <p className="text-xs text-rose-400 font-medium">{mqttCloudService.lastError}</p>
           )}
@@ -352,7 +480,8 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             <button
               type="button"
               onClick={handleEnableAutoConnect}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+              disabled={ctrlConnecting}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
             >
               {uk ? 'Увімкнути' : 'Enable'}
             </button>
@@ -367,10 +496,11 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           ) : (
             <button
               type="button"
-              onClick={handleSaveAndConnect}
-              className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer"
+              onClick={() => void handleSaveAndConnect()}
+              disabled={ctrlConnecting}
+              className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
             >
-              {uk ? 'Підключитися' : 'Connect'}
+              {ctrlConnecting ? tMode.statusConnecting : (uk ? 'Підключитися' : 'Connect')}
             </button>
           )}
         </div>
@@ -522,6 +652,46 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
 
       {/* Form */}
       <div className={`rounded-2xl border p-5 space-y-4 ${cardClass}`}>
+        <div className="space-y-1.5">
+          <div className="text-xs font-semibold opacity-80">{tMode.label}</div>
+          <div
+            role="group"
+            aria-label={tMode.label}
+            className={`inline-flex w-full sm:w-auto rounded-xl border p-1 gap-1 ${
+              isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'
+            }`}
+          >
+            <button
+              type="button"
+              aria-pressed={cloudMode === 'view'}
+              onClick={() => handleModeChange('view')}
+              className={`flex-1 sm:flex-none px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                cloudMode === 'view'
+                  ? 'bg-cyan-600 text-white shadow-sm'
+                  : isDark
+                  ? 'text-slate-300 hover:bg-slate-800'
+                  : 'text-slate-700 hover:bg-white'
+              }`}
+            >
+              {tMode.viewOnly}
+            </button>
+            <button
+              type="button"
+              aria-pressed={cloudMode === 'view+control'}
+              onClick={() => handleModeChange('view+control')}
+              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                cloudMode === 'view+control'
+                  ? 'bg-amber-600 text-white shadow-sm'
+                  : isDark
+                  ? 'text-slate-300 hover:bg-slate-800'
+                  : 'text-slate-700 hover:bg-white'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{tMode.viewAndControl}</span>
+            </button>
+          </div>
+        </div>
         {mqttCloudService.hashPrefillNoticeActive && (
           <div role="status" className="rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-cyan-800 dark:text-cyan-200 p-3 text-xs flex items-start gap-2 font-medium">
             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-cyan-500" />
@@ -642,6 +812,80 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
           </div>
         </div>
 
+        {cloudMode === 'view+control' && (
+          <div className={`rounded-xl border p-3.5 space-y-3 ${
+            isDark ? 'border-amber-500/35 bg-amber-500/5' : 'border-amber-500/40 bg-amber-50'
+          }`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold flex items-center gap-1.5 text-amber-500">
+                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{tMode.viewAndControl}</span>
+              </div>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${ctrlBadgeClass}`}>
+                {tMode.controlLabel}: {ctrlBadgeText}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold opacity-80 mb-1">
+                  {tMode.ctrlUserLabel}
+                </label>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  value={ctrlUsername}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCtrlUsername(val);
+                    if (ctrlInlineError) setCtrlInlineError(null);
+                    mqttCloudService.saveControlUsernameForMode(val);
+                  }}
+                  placeholder={DEFAULT_MQTT_ADMIN_USER || 'admin_user'}
+                  className={`w-full px-3 py-2 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold opacity-80 mb-1">
+                  {tMode.ctrlPassLabel}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showCtrlPass ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={ctrlPassword}
+                    onChange={(e) => {
+                      setCtrlPassword(e.target.value);
+                      if (ctrlInlineError) setCtrlInlineError(null);
+                    }}
+                    placeholder={tMode.ctrlPassPlaceholder}
+                    className={`w-full px-3 py-2 pr-10 rounded-xl border text-sm font-mono outline-none ${inputClass}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCtrlPass((v) => !v)}
+                    className="absolute right-2.5 top-2.5 opacity-60 hover:opacity-100 cursor-pointer"
+                    aria-label={uk ? 'Показати пароль керування' : 'Toggle control password'}
+                  >
+                    {showCtrlPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {!ctrlPassword && !isCtrlConn && (
+                  <p className="text-[11px] text-amber-500 font-medium mt-1">
+                    {tMode.ctrlPassHint}
+                  </p>
+                )}
+              </div>
+            </div>
+            {ctrlInlineError && (
+              <div role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-400 px-3 py-2 text-xs flex items-start gap-2 font-medium">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{ctrlInlineError}</span>
+              </div>
+            )}
+            <p className="text-[11px] opacity-70">{tMode.ctrlNotStoredNote}</p>
+          </div>
+        )}
+
         <div>
           <label className="block text-xs font-semibold opacity-80 mb-1">
             {uk ? 'Префікс теми' : 'Topic prefix'}
@@ -703,9 +947,29 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button
             type="button"
+            onClick={() => void handleSaveAndConnect()}
+            disabled={ctrlConnecting}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl disabled:opacity-40 text-white text-xs font-bold cursor-pointer ${
+              cloudMode === 'view+control'
+                ? 'bg-amber-600 hover:bg-amber-500'
+                : 'bg-cyan-600 hover:bg-cyan-500'
+            }`}
+          >
+            {ctrlConnecting ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : cloudMode === 'view+control' ? (
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>{ctrlConnecting ? tMode.statusConnecting : tMode.connectToCloud}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleTest}
             disabled={testState === 'checking'}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-cyan-500/45 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-40 text-cyan-500 text-xs font-bold cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${testState === 'checking' ? 'animate-spin' : ''}`} />
             <span>

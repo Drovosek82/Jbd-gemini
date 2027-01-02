@@ -724,11 +724,31 @@ export const MqttCloudControlPanel: React.FC<MqttCloudControlPanelProps> = ({ is
           </p>
         )}
         {!isCmdBlocked && allowMosfet && nodeOnline && !isCtrlConn && (
-          <p className="text-[11px] opacity-75">
-            {uk
-              ? 'Керування не підключено — натискання відкриє вікно входу і виконає команду автоматично.'
-              : 'Control disconnected — clicking opens the sign-in dialog and runs the command automatically.'}
-          </p>
+          <div className="text-[11px] space-y-0.5">
+            <div>
+              <button
+                type="button"
+                onClick={() =>
+                  mqttCloudService.runWithControlAuth(
+                    () => {},
+                    uk ? 'Керування ключами заряду/розряду' : 'Charge/discharge switch control'
+                  )
+                }
+                className="font-semibold text-amber-400 underline underline-offset-2 hover:text-amber-300 cursor-pointer text-left"
+              >
+                {tCtrl.signInAsAdminBtn}
+              </button>
+              <span className="ml-1.5 opacity-75">
+                ({tCtrl.signInAsAdminHint})
+              </span>
+            </div>
+            <div className="opacity-85">
+              <span>{tCtrl.hubMosfetPermLabel} </span>
+              <span className="font-semibold text-emerald-400">
+                {tCtrl.hubMosfetPermOn}
+              </span>
+            </div>
+          </div>
         )}
 
         {mosBusy && (
