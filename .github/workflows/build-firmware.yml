@@ -254,24 +254,55 @@ jobs:
           path: release_files
           merge-multiple: true
 
+      - name: Fetch existing firmware-bin branch (for rollback history)
+        run: |
+          rm -rf prev_fw_branch
+          mkdir -p prev_fw_branch
+          if git fetch --depth=1 origin firmware-bin:refs/remotes/origin/firmware-bin 2>/dev/null; then
+            git archive refs/remotes/origin/firmware-bin | tar -x -C prev_fw_branch
+            echo "Fetched previous firmware-bin branch:"
+            ls -lh prev_fw_branch/ || true
+            if [ -d prev_fw_branch/previous ]; then
+              ls -lh prev_fw_branch/previous/ || true
+            fi
+          else
+            echo "No existing firmware-bin branch found; starting fresh."
+          fi
+
       - name: Generate manifest.json
         env:
           FW_VER: "1.0.${{ github.run_number }}"
           REPO: "${{ github.repository }}"
         run: |
-          mkdir -p release_files
+          mkdir -p release_files release_files/previous
           if ! ls release_files/*.bin >/dev/null 2>&1; then
             echo "No firmware binaries produced by matrix builds."
             exit 1
           fi
 
           python3 - << 'PY'
-          import datetime, glob, hashlib, json, os, re, subprocess
+          import datetime, glob, hashlib, json, os, re, shutil, subprocess
 
           ver = os.environ["FW_VER"]
           repo = os.environ["REPO"]
           raw_base = f"https://raw.githubusercontent.com/{repo}/firmware-bin"
           now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          old_manifest = {}
+          old_manifest_path = os.path.join("prev_fw_branch", "manifest.json")
+          if os.path.exists(old_manifest_path):
+              try:
+                  with open(old_manifest_path, "r", encoding="utf-8") as f:
+                      old_manifest = json.load(f)
+                  print(f"Loaded previous manifest.json (v{old_manifest.get('version', '?')})")
+              except Exception as exc:
+                  print(f"Warning: failed to read previous manifest.json: {exc}")
+                  old_manifest = {}
+
+          known_bad = old_manifest.get("knownBadVersions", [])
+          if not isinstance(known_bad, list):
+              known_bad = []
+          known_bad = [str(v).strip() for v in known_bad if str(v).strip()]
 
           try:
               full_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%B"], text=True).strip()
@@ -321,9 +352,27 @@ jobs:
                       h.update(chunk)
               return h.hexdigest().lower()
 
+          def make_rollback_entry(src, app_url, merged_url=None):
+              item = {
+                  "version": str(src.get("version", "")).strip(),
+                  "date": src.get("date", ""),
+                  "appUrl": app_url,
+                  "sizeApp": int(src.get("sizeApp") or src.get("appSize") or 0),
+                  "sha256App": src.get("sha256App", ""),
+                  "appMd5": src.get("appMd5", ""),
+              }
+              if merged_url:
+                  item["mergedUrl"] = merged_url
+              if src.get("sha256Merged"):
+                  item["sha256Merged"] = src.get("sha256Merged")
+              if src.get("sizeMerged"):
+                  item["sizeMerged"] = int(src.get("sizeMerged") or 0)
+              return item
+
           manifest = {
               "version": ver,
               "generatedAt": now_iso,
+              "knownBadVersions": known_bad,
               "images": {}
           }
 
@@ -367,12 +416,80 @@ jobs:
                   "notesEn": notes_en,
                   "notesLang": notes_lang,
               }
-              manifest[key] = {
+
+              old_key_block = old_manifest.get(key) if isinstance(old_manifest.get(key), dict) else {}
+              old_latest = old_key_block.get("latest")
+              if not isinstance(old_latest, dict):
+                  old_imgs = old_manifest.get("images") if isinstance(old_manifest.get("images"), dict) else {}
+                  old_latest = old_imgs.get(key) if isinstance(old_imgs.get(key), dict) else None
+              old_prev = old_key_block.get("previousVersion")
+              if not isinstance(old_prev, dict) and isinstance(old_latest, dict):
+                  old_prev = old_latest.get("previousVersion") if isinstance(old_latest.get("previousVersion"), dict) else None
+              old_history = old_key_block.get("history")
+              if not isinstance(old_history, list):
+                  old_history = []
+
+              prev_entry = None
+              history_list = [h for h in old_history if isinstance(h, dict) and h.get("version") and h.get("appUrl")]
+
+              old_ver = str(old_latest.get("version", "")).strip() if isinstance(old_latest, dict) else ""
+              old_app_src = os.path.join("prev_fw_branch", app_name)
+              old_merged_src = os.path.join("prev_fw_branch", merged_name)
+              prev_app_dst = os.path.join("release_files", "previous", app_name)
+              prev_merged_dst = os.path.join("release_files", "previous", merged_name)
+
+              if old_ver and old_ver != ver and os.path.exists(old_app_src):
+                  # Archive previous release binaries into previous/ (do not overwrite with new ver)
+                  shutil.copy2(old_app_src, prev_app_dst)
+                  merged_prev_url = None
+                  if os.path.exists(old_merged_src):
+                      shutil.copy2(old_merged_src, prev_merged_dst)
+                      merged_prev_url = f"{raw_base}/previous/{merged_name}"
+                  prev_entry = make_rollback_entry(
+                      old_latest,
+                      f"{raw_base}/previous/{app_name}",
+                      merged_prev_url,
+                  )
+                  prev_entry["sizeApp"] = os.path.getsize(prev_app_dst)
+                  prev_entry["sha256App"] = sha256_file(prev_app_dst)
+                  prev_entry["appMd5"] = md5_file(prev_app_dst)
+                  if os.path.exists(prev_merged_dst):
+                      prev_entry["sizeMerged"] = os.path.getsize(prev_merged_dst)
+                      prev_entry["sha256Merged"] = sha256_file(prev_merged_dst)
+                  # Prepend into history (keep last 3 unique versions excluding current)
+                  dedup = [prev_entry]
+                  for h in history_list:
+                      hv = str(h.get("version", "")).strip()
+                      if hv and hv != ver and hv != old_ver:
+                          dedup.append(h)
+                      if len(dedup) >= 3:
+                          break
+                  history_list = dedup
+              elif isinstance(old_prev, dict) and old_prev.get("version"):
+                  # Rebuild of same version: keep existing previous/ binaries & metadata intact
+                  existing_prev_app = os.path.join("prev_fw_branch", "previous", app_name)
+                  existing_prev_merged = os.path.join("prev_fw_branch", "previous", merged_name)
+                  if os.path.exists(existing_prev_app):
+                      shutil.copy2(existing_prev_app, prev_app_dst)
+                      if os.path.exists(existing_prev_merged):
+                          shutil.copy2(existing_prev_merged, prev_merged_dst)
+                      prev_entry = old_prev
+                  history_list = history_list[:3]
+
+              key_block = {
                   "role": role,
                   "board": board,
                   "lang": lang,
                   "latest": entry,
               }
+              if prev_entry:
+                  key_block["previousVersion"] = prev_entry
+                  entry["previousVersion"] = prev_entry
+              if history_list:
+                  key_block["history"] = history_list
+                  entry["history"] = history_list
+
+              manifest[key] = key_block
               manifest["images"][key] = entry
 
           with open("release_files/manifest.json", "w", encoding="utf-8") as f:
@@ -380,12 +497,17 @@ jobs:
           print(f"Generated manifest.json with {len(manifest['images'])} images (v{ver})")
           PY
           ls -lh release_files/
+          ls -lh release_files/previous/ || true
 
       - name: Force-Push Orphan firmware-bin Branch
         run: |
           TMP_DIR=$(mktemp -d)
           cp release_files/*.bin "$TMP_DIR/"
           cp release_files/manifest.json "$TMP_DIR/"
+          if [ -d release_files/previous ] && [ "$(ls -A release_files/previous 2>/dev/null)" ]; then
+            mkdir -p "$TMP_DIR/previous"
+            cp release_files/previous/*.bin "$TMP_DIR/previous/"
+          fi
           cd "$TMP_DIR"
           git init
           git checkout -b firmware-bin

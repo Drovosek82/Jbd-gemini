@@ -662,22 +662,30 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
             );
             return;
           }
-          mqttCloudService.runWithControlAuth(() => {
+          const doRetry = () => {
             mqttCloudService.startOptimisticOta(status.target, status.nodeId, expectedVer, status.nodeName);
             if (status.target === 'hub') {
               const sent = mqttCloudService.publishOtaUpdate();
               if (!sent) {
+                if (mqttCloudService.ctrlState !== 'connected') {
+                  mqttCloudService.openControlAuthModal(doRetry, label);
+                  return;
+                }
                 const block = mqttCloudService.getCommandTargetBlockError(uk);
                 mqttCloudService.setUnifiedOtaError(
                   'hub',
                   1,
-                  block?.code || (mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'),
+                  block?.code || (mqttCloudService.allowOta ? 'hub_offline' : 'disabled'),
                   status.nodeName
                 );
               }
             } else {
               mqttCloudService.sendNodeOtaCommand(status.nodeId).then((res) => {
                 if (!res.ok) {
+                  if (res.error === 'control_not_connected') {
+                    mqttCloudService.openControlAuthModal(doRetry, label);
+                    return;
+                  }
                   mqttCloudService.setUnifiedOtaError(
                     'node',
                     status.nodeId,
@@ -694,7 +702,12 @@ export const HubOtaStatusBanner: React.FC<HubOtaStatusBannerProps> = ({
                 );
               });
             }
-          }, label);
+          };
+          if (mqttCloudService.ctrlState !== 'connected') {
+            mqttCloudService.openControlAuthModal(doRetry, label);
+          } else {
+            doRetry();
+          }
         };
 
         return (

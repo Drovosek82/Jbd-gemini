@@ -818,13 +818,41 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
               )}
               {diagParseErr && (
                 <div className="text-amber-800 dark:text-amber-300 font-semibold">
-                  {uk ? 'Помилка JSON /state' : 'JSON /state error'}: {diagParseErr}
+                  {translations[lang].cloudData.hubDataError}
+                  {mqttCloudService.lastParseErrorDetail
+                    ? ` (${mqttCloudService.lastParseErrorDetail})`
+                    : ''}
+                  {' — '}
+                  <span className="font-normal">{translations[lang].cloudData.hubDataErrorHint}</span>
                 </div>
               )}
             </div>
           </div>
         );
       })()}
+
+      {/* LIVE HUB JSON PARSE ERROR BANNER (keeps MQTT subscription active) */}
+      {!isStale && mqttCloudService.lastParseError && (
+        <div
+          role="alert"
+          className="rounded-2xl border p-3 sm:p-3.5 flex items-start gap-2.5 bg-amber-500/10 border-amber-500/45 text-amber-900 dark:text-amber-100"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" aria-hidden="true" />
+          <div className="min-w-0 text-xs leading-snug space-y-0.5">
+            <div className="font-bold">
+              {translations[lang].cloudData.hubDataError}
+            </div>
+            <div className="opacity-85">
+              {translations[lang].cloudData.hubDataErrorHint}
+            </div>
+            {mqttCloudService.lastParseErrorDetail && (
+              <div className="font-mono text-[11px] opacity-75 break-all">
+                {mqttCloudService.lastParseErrorDetail}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* ONE-LINE TOP VERDICT (Green / Yellow / Red with icon + text) */}
       {!isStale && (

@@ -37,6 +37,8 @@ inline String mqttOtaState = "idle";
 inline String mqttOtaMessage = "";
 inline uint8_t mqttOtaPercent = 0;
 inline bool mqttOtaRequested = false;
+inline bool mqttOtaIsRollback = false;
+inline bool hubNodeOtaRollback = false;
 inline bool mqttNtpStarted = false;
 inline unsigned long mqttHubOtaErrorAtMs = 0;
 inline unsigned long hubNodeOtaErrorAtMs = 0;
@@ -343,6 +345,72 @@ inline void otaTraceAttachJson(JsonDocument& doc, size_t maxTotalBytes = 1536) {
   }
 }
 
+// ─── JSON Control-Character Sanitization & Validation ─────
+inline String mqttSanitizeCStr(const char* src, size_t maxLen, const char* fieldTag = nullptr, int nodeId = -1) {
+  if (!src || maxLen == 0) return String();
+  String out;
+  out.reserve(maxLen < 64 ? maxLen : 64);
+  bool hadBad = false;
+  unsigned char firstBad = 0;
+  for (size_t i = 0; i < maxLen; i++) {
+    unsigned char uc = (unsigned char)src[i];
+    if (uc == 0) break;
+    if (uc < 0x20 || uc == 0x7F) {
+      if (!hadBad) { hadBad = true; firstBad = uc; }
+      continue;
+    }
+    out += (char)uc;
+  }
+  if (hadBad && fieldTag) {
+    Serial.printf("[MQTT] Stripped control char 0x%02X in field '%s' (node=%d)\n",
+                  (unsigned)firstBad, fieldTag, nodeId);
+  }
+  return out;
+}
+
+inline String mqttSanitizeStr(const String& src, const char* fieldTag = nullptr, int nodeId = -1) {
+  return mqttSanitizeCStr(src.c_str(), src.length(), fieldTag, nodeId);
+}
+
+inline bool mqttEscapeAndValidateJson(String& json, const char* topicTag) {
+  if (json.length() == 0) return false;
+  bool needsEscape = false;
+  for (size_t i = 0; i < json.length(); i++) {
+    unsigned char uc = (unsigned char)json[i];
+    if (uc < 0x20 || uc == 0x7F) {
+      needsEscape = true;
+      Serial.printf("[MQTT] Control char 0x%02X in %s JSON at pos=%u (len=%u)\n",
+                    (unsigned)uc, topicTag ? topicTag : "json", (unsigned)i, (unsigned)json.length());
+      break;
+    }
+  }
+  if (!needsEscape) return true;
+
+  String escaped;
+  escaped.reserve(json.length() + 32);
+  for (size_t i = 0; i < json.length(); i++) {
+    unsigned char uc = (unsigned char)json[i];
+    if (uc < 0x20) {
+      if (uc == '\n') escaped += "\\n";
+      else if (uc == '\r') escaped += "\\r";
+      else if (uc == '\t') escaped += "\\t";
+      else if (uc == '\b') escaped += "\\b";
+      else if (uc == '\f') escaped += "\\f";
+      else {
+        char ubuf[7];
+        snprintf(ubuf, sizeof(ubuf), "\\u%04x", (unsigned)uc);
+        escaped += ubuf;
+      }
+    } else if (uc == 0x7F) {
+      continue;
+    } else {
+      escaped += (char)uc;
+    }
+  }
+  json = escaped;
+  return true;
+}
+
 inline void mqttPublishUnifiedOtaStatus(bool force) {
   if (!mqttClient.connected()) return;
 
@@ -365,14 +433,14 @@ inline void mqttPublishUnifiedOtaStatus(bool force) {
   bool includeTrace = (otaStatusTarget == "node" && (otaStatusPhase == "error" || otaStatusPhase == "done"));
   PSRAM_JSON_DOC(doc, 2560);
   // Unified OTA fields
-  doc["hubId"] = getHardwareHubId();
-  doc["target"] = otaStatusTarget;
+  doc["hubId"] = mqttSanitizeStr(getHardwareHubId(), "hubId");
+  doc["target"] = mqttSanitizeStr(otaStatusTarget, "otaTarget");
   doc["nodeId"] = otaStatusNodeId;
-  doc["phase"] = otaStatusPhase;
+  doc["phase"] = mqttSanitizeStr(otaStatusPhase, "otaPhase");
   doc["progress"] = otaStatusProgress;
   doc["bytesDone"] = otaStatusBytesDone;
   doc["bytesTotal"] = otaStatusBytesTotal;
-  doc["error"] = otaStatusError;
+  doc["error"] = mqttSanitizeStr(otaStatusError, "otaError", (int)otaStatusNodeId);
   {
     time_t nowSec = time(nullptr);
     if (nowSec > NTP_MIN_VALID_EPOCH) {
@@ -382,18 +450,23 @@ inline void mqttPublishUnifiedOtaStatus(bool force) {
     }
   }
   // Backward-compatible legacy fields
-  doc["state"] = mqttOtaState;
+  doc["state"] = mqttSanitizeStr(mqttOtaState, "otaState");
   doc["percent"] = mqttOtaPercent;
-  doc["version"] = otaStatusVersion.length() > 0 ? otaStatusVersion : String(FW_VERSION);
-  doc["message"] = mqttOtaMessage;
+  doc["version"] = otaStatusVersion.length() > 0 ? mqttSanitizeStr(otaStatusVersion, "otaVersion") : String(FW_VERSION);
+  doc["message"] = mqttSanitizeStr(mqttOtaMessage, "otaMessage");
   doc["allowOta"] = mqttAllowOta;
+  if (otaStatusRollback) {
+    doc["rollback"] = true;
+  }
   if (includeTrace) {
     otaTraceAttachJson(doc, 1536);
   }
 
   String out;
   serializeJson(doc, out);
-  mqttClient.publish(mqttTopic("ota/status").c_str(), out.c_str(), true);
+  if (mqttEscapeAndValidateJson(out, "ota/status")) {
+    mqttClient.publish(mqttTopic("ota/status").c_str(), out.c_str(), true);
+  }
 }
 
 inline void mqttPublishOtaStatus(const char* state, const String& msg) {
@@ -443,17 +516,18 @@ inline void mqttPublishState() {
   if (mqttCmdSubProbeDone) {
     doc["cmdSubscribed"] = mqttCmdSubscribed;
   }
-  doc["otaState"] = mqttOtaState;
-  doc["otaMessage"] = mqttOtaMessage;
+  doc["otaState"] = mqttSanitizeStr(mqttOtaState, "otaState");
+  doc["otaMessage"] = mqttSanitizeStr(mqttOtaMessage, "otaMessage");
   doc["otaPercent"] = mqttOtaPercent;
   if (hubNodeOtaTargetNode > 0 && hubNodeOtaStateStr != "idle") {
     JsonObject no = doc.createNestedObject("nodeOta");
     no["active"] = hubNodeOtaActive;
     no["node"] = hubNodeOtaTargetNode;
-    no["state"] = hubNodeOtaStateStr;
+    no["state"] = mqttSanitizeStr(hubNodeOtaStateStr, "nodeOta.state", (int)hubNodeOtaTargetNode);
     no["percent"] = hubNodeOtaPercent;
-    no["version"] = hubNodeOtaVersion;
-    no["error"] = hubNodeOtaError;
+    no["version"] = mqttSanitizeStr(hubNodeOtaVersion, "nodeOta.version", (int)hubNodeOtaTargetNode);
+    no["error"] = mqttSanitizeStr(hubNodeOtaError, "nodeOta.error", (int)hubNodeOtaTargetNode);
+    if (hubNodeOtaRollback) no["rollback"] = true;
     no["elapsedSec"] = hubNodeOtaStartMs > 0 ? (unsigned long)((millis() - hubNodeOtaStartMs) / 1000UL) : 0UL;
   }
   doc["wifiConnected"] = wifiConnected;
@@ -528,11 +602,19 @@ inline void mqttPublishState() {
       const uint8_t* devMacPtr = st.hasOwnerMac ? st.ownerMac : (st.hasBoundMac ? st.boundMac : nullptr);
       const HubDeviceEntry* liveDev = (!isLocalHubSlot && devMacPtr != nullptr) ? findOnlineHubDeviceByMac(devMacPtr) : nullptr;
       bool boardOnline = online || (liveDev != nullptr);
-      String effName = st.name[0] ? String(st.name) : (liveDev && liveDev->name[0] ? String(liveDev->name) : "");
-      String effImgKey = st.imageKey[0] ? String(st.imageKey) : (liveDev && liveDev->imageKey[0] ? String(liveDev->imageKey) : "");
+      st.bmsName[sizeof(st.bmsName) - 1] = '\0';
+      st.fwVersion[sizeof(st.fwVersion) - 1] = '\0';
+      st.imageKey[sizeof(st.imageKey) - 1] = '\0';
+      st.chipCode[sizeof(st.chipCode) - 1] = '\0';
+      String effName = st.name[0]
+        ? mqttSanitizeCStr(st.name, sizeof(st.name), "bat.name", i + 1)
+        : (liveDev && liveDev->name[0] ? mqttSanitizeCStr(liveDev->name, sizeof(liveDev->name), "bat.liveName", i + 1) : "");
+      String effImgKey = st.imageKey[0]
+        ? mqttSanitizeCStr(st.imageKey, sizeof(st.imageKey), "bat.imageKey", i + 1)
+        : (liveDev && liveDev->imageKey[0] ? mqttSanitizeCStr(liveDev->imageKey, sizeof(liveDev->imageKey), "bat.liveImageKey", i + 1) : "");
       String effVer = (st.fwVersion[0] && strcmp(st.fwVersion, "unknown") != 0)
-        ? String(st.fwVersion)
-        : (liveDev && liveDev->fwVersion[0] ? String(liveDev->fwVersion) : String(st.fwVersion));
+        ? mqttSanitizeCStr(st.fwVersion, sizeof(st.fwVersion), "bat.version", i + 1)
+        : (liveDev && liveDev->fwVersion[0] ? mqttSanitizeCStr(liveDev->fwVersion, sizeof(liveDev->fwVersion), "bat.liveVersion", i + 1) : mqttSanitizeCStr(st.fwVersion, sizeof(st.fwVersion), "bat.version", i + 1));
       uint8_t ownerNodeId = 0;
       String ownerNodeName;
       getHubSlotOwnerInfo((uint8_t)i, ownerNodeId, ownerNodeName);
@@ -542,9 +624,9 @@ inline void mqttPublishState() {
                       : (liveDev ? (unsigned long)((now - liveDev->lastSeenMs) / 1000UL) : 999999UL));
       uint32_t offlineSinceSecVal = online ? 0U : (uint32_t)lastSeenSecVal;
       o["name"] = effName;
-      o["bmsName"] = String(st.bmsName);
+      o["bmsName"] = mqttSanitizeCStr(st.bmsName, sizeof(st.bmsName), "bat.bmsName", i + 1);
       o["ownerNodeId"] = ownerNodeId;
-      o["ownerNodeName"] = ownerNodeName;
+      o["ownerNodeName"] = mqttSanitizeStr(ownerNodeName, "bat.ownerNodeName", i + 1);
       o["online"] = online;
       o["boardOnline"] = boardOnline;
       o["bmsConnected"] = bmsConn;
@@ -565,7 +647,7 @@ inline void mqttPublishState() {
       o["protectionStatus"] = online && st.bmsConnected ? st.protectionStatus : 0;
       o["imageKey"] = effImgKey;
       o["version"] = effVer;
-      o["chip"] = String(st.chipCode);
+      o["chip"] = mqttSanitizeCStr(st.chipCode, sizeof(st.chipCode), "bat.chip", i + 1);
       o["ip"] = (st.staIp != 0) ? IPAddress(st.staIp).toString() : (liveDev && liveDev->staIp != 0 ? IPAddress(liveDev->staIp).toString() : "");
       uint8_t effChem = resolveEffectiveChemistry(st.covpMv, st.cuvpMv, st.cellVoltages, st.cellCount);
       o["chem"] = chemCodeToStr(effChem);
@@ -623,9 +705,11 @@ inline void mqttPublishState() {
         snprintf(batTopic, sizeof(batTopic), "battery/%d/state", i + 1);
         String batOut;
         serializeJson(batDoc, batOut);
-        if (!mqttClient.publish(mqttTopic(batTopic).c_str(), batOut.c_str(), true)) {
-          Serial.printf("[MQTT] Battery #%d state publish failed: len=%u, buf=%u\n",
-                        i + 1, (unsigned)batOut.length(), (unsigned)mqttClient.getBufferSize());
+        if (mqttEscapeAndValidateJson(batOut, "battery/state")) {
+          if (!mqttClient.publish(mqttTopic(batTopic).c_str(), batOut.c_str(), true)) {
+            Serial.printf("[MQTT] Battery #%d state publish failed: len=%u, buf=%u\n",
+                          i + 1, (unsigned)batOut.length(), (unsigned)mqttClient.getBufferSize());
+          }
         }
       }
     }
@@ -665,7 +749,7 @@ inline void mqttPublishState() {
       co["mac"] = macStr;
       co["lastSeenSec"] = (unsigned long)((confNow - hubIdConflicts[i].lastSeenMs) / 1000UL);
       co["count"] = hubIdConflicts[i].count;
-      co["message"] = String(msgBuf);
+      co["message"] = mqttSanitizeCStr(msgBuf, sizeof(msgBuf), "idConflict.message", 1);
     }
   }
 
@@ -684,11 +768,11 @@ inline void mqttPublishState() {
       so["nodeId"] = sc.nodeId;
       so["mac"] = macStr;
       if (sc.staIp != 0) so["ip"] = IPAddress(sc.staIp).toString();
-      if (sc.nodeName[0] != '\0') so["name"] = String(sc.nodeName);
+      if (sc.nodeName[0] != '\0') so["name"] = mqttSanitizeCStr(sc.nodeName, sizeof(sc.nodeName), "slotConflict.name", (int)sc.nodeId);
       so["reason"] = sc.reason;
       so["lastSeenSec"] = (unsigned long)((confNow - sc.lastSeenMs) / 1000UL);
       so["count"] = sc.count;
-      so["message"] = String(msgBuf);
+      so["message"] = mqttSanitizeCStr(msgBuf, sizeof(msgBuf), "slotConflict.message", (int)sc.nodeId);
     }
   }
 
@@ -712,9 +796,9 @@ inline void mqttPublishState() {
       JsonObject o = dl.createNestedObject();
       o["mac"] = macStr;
       o["role"] = (d.role == ROLE_WIFI_HUB) ? "hub" : (d.role == ROLE_REPEATER ? "repeater" : "node");
-      o["name"] = String(d.name);
-      o["ver"] = String(d.fwVersion);
-      o["imageKey"] = String(d.imageKey);
+      o["name"] = mqttSanitizeCStr(d.name, sizeof(d.name), "dev.name", (int)d.nodeId);
+      o["ver"] = mqttSanitizeCStr(d.fwVersion, sizeof(d.fwVersion), "dev.ver", (int)d.nodeId);
+      o["imageKey"] = mqttSanitizeCStr(d.imageKey, sizeof(d.imageKey), "dev.imageKey", (int)d.nodeId);
       o["ip"] = (d.staIp != 0) ? IPAddress(d.staIp).toString() : "";
       o["batt"] = d.bmsCount;
       o["online"] = onl;
@@ -732,8 +816,8 @@ inline void mqttPublishState() {
         JsonObject op = o.createNestedObject("otaPaths");
         op["direct"] = otaDirectOk;
         op["mesh"] = otaMeshOk;
-        o["otaDirectReason"] = otaDirectReason;
-        o["otaMeshReason"] = otaMeshReason;
+        o["otaDirectReason"] = mqttSanitizeCStr(otaDirectReason, 32, "dev.otaDirectReason", (int)d.nodeId);
+        o["otaMeshReason"] = mqttSanitizeCStr(otaMeshReason, 32, "dev.otaMeshReason", (int)d.nodeId);
       }
     }
     (void)devNow;
@@ -766,16 +850,28 @@ inline void mqttPublishState() {
 
   doc["heapMin"] = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   doc["largestBlock"] = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  doc["resetReason"] = diagGetResetReasonKey();
+  doc["resetReason"] = mqttSanitizeStr(String(diagGetResetReasonKey()), "resetReason");
   doc["resetCount"] = diagGetTotalResets();
   doc["rssi"] = wifiConnected ? WiFi.RSSI() : 0;
   doc["uptime"] = (uint32_t)(esp_timer_get_time() / 1000000ULL);
 
   if (doc.overflowed()) {
-    Serial.println("[MQTT] Warning: state JSON document overflowed");
+    diagMqttPubFail++;
+    Serial.println("[MQTT] ERROR: state JSON document overflowed — skipping corrupt publish");
+    return;
   }
   String out;
   serializeJson(doc, out);
+  if (!mqttEscapeAndValidateJson(out, "state")) {
+    diagMqttPubFail++;
+    return;
+  }
+  if (out.length() >= mqttClient.getBufferSize()) {
+    diagMqttPubFail++;
+    Serial.printf("[MQTT] ERROR: state JSON exceeds buffer: len=%u, buf=%u\n",
+                  (unsigned)out.length(), (unsigned)mqttClient.getBufferSize());
+    return;
+  }
   if (mqttClient.publish(mqttTopic("state").c_str(), out.c_str(), true)) {
     diagMqttPubOk++;
   } else {
@@ -868,9 +964,10 @@ inline void otaResumeBleIfPaused(bool& paused) {
   otaTracePush("ble resume heap=%u", (unsigned)ESP.getFreeHeap());
 }
 
-inline void performRemoteHubOta() {
+inline void performRemoteHubOta(bool isRollback = false) {
   mqttHubOtaErrorAtMs = 0;
   hubNodeOtaErrorAtMs = 0;
+  otaStatusRollback = isRollback;
   if (!mqttAllowOta) {
     otaSetUnifiedState("hub", 1, "error", 0, 0, 0, "disabled", FW_VERSION);
     mqttPublishOtaStatus("error", "Remote OTA disabled in Hub settings");
@@ -935,14 +1032,22 @@ inline void performRemoteHubOta() {
     manifestClient.stop();
   }
 
-  StaticJsonDocument<256> filter;
-  filter[FW_IMAGE_KEY]["latest"]["version"] = true;
-  filter[FW_IMAGE_KEY]["latest"]["appUrl"] = true;
-  filter[FW_IMAGE_KEY]["latest"]["sizeApp"] = true;
-  filter[FW_IMAGE_KEY]["latest"]["appSize"] = true;
-  filter[FW_IMAGE_KEY]["latest"]["appMd5"] = true;
+  StaticJsonDocument<512> filter;
+  const char* sectionKey = isRollback ? "previousVersion" : "latest";
+  filter[FW_IMAGE_KEY][sectionKey]["version"] = true;
+  filter[FW_IMAGE_KEY][sectionKey]["appUrl"] = true;
+  filter[FW_IMAGE_KEY][sectionKey]["sizeApp"] = true;
+  filter[FW_IMAGE_KEY][sectionKey]["appSize"] = true;
+  filter[FW_IMAGE_KEY][sectionKey]["appMd5"] = true;
+  if (isRollback) {
+    filter["images"][FW_IMAGE_KEY]["previousVersion"]["version"] = true;
+    filter["images"][FW_IMAGE_KEY]["previousVersion"]["appUrl"] = true;
+    filter["images"][FW_IMAGE_KEY]["previousVersion"]["sizeApp"] = true;
+    filter["images"][FW_IMAGE_KEY]["previousVersion"]["appSize"] = true;
+    filter["images"][FW_IMAGE_KEY]["previousVersion"]["appMd5"] = true;
+  }
 
-  StaticJsonDocument<768> manifestDoc;
+  StaticJsonDocument<1024> manifestDoc;
   DeserializationError jErr = deserializeJson(manifestDoc, body, DeserializationOption::Filter(filter));
   if (jErr) {
     Serial.printf("[OTA-HTTPS] Manifest parse failed: %s\n", jErr.c_str());
@@ -952,12 +1057,22 @@ inline void performRemoteHubOta() {
     return;
   }
 
-  String otaUrl = manifestDoc[FW_IMAGE_KEY]["latest"]["appUrl"] | "";
-  String latestVer = manifestDoc[FW_IMAGE_KEY]["latest"]["version"] | "";
-  uint32_t expectedSize = manifestDoc[FW_IMAGE_KEY]["latest"]["sizeApp"] |
-                          (manifestDoc[FW_IMAGE_KEY]["latest"]["appSize"] | 0);
+  JsonObjectConst targetObj = manifestDoc[FW_IMAGE_KEY][sectionKey];
+  if (isRollback && targetObj.isNull() && manifestDoc["images"].containsKey(FW_IMAGE_KEY)) {
+    targetObj = manifestDoc["images"][FW_IMAGE_KEY]["previousVersion"];
+  }
+  String otaUrl = targetObj["appUrl"] | "";
+  String latestVer = targetObj["version"] | "";
+  uint32_t expectedSize = targetObj["sizeApp"] | (targetObj["appSize"] | 0);
   otaUrl.trim();
   if (!otaIsValidHttpsUrl(otaUrl)) {
+    if (isRollback) {
+      Serial.printf("[OTA-HTTPS] Missing valid previousVersion.appUrl for %s\n", FW_IMAGE_KEY);
+      otaResumeBleIfPaused(blePaused);
+      otaSetUnifiedState("hub", 1, "error", 0, 0, 0, "no_previous_version");
+      mqttPublishOtaStatus("error", "no_previous_version");
+      return;
+    }
     Serial.printf("[OTA-HTTPS] Missing valid latest.appUrl for %s\n", FW_IMAGE_KEY);
     otaResumeBleIfPaused(blePaused);
     otaSetUnifiedState("hub", 1, "error", 0, 0, 0, "manifest_missing_url");
@@ -965,23 +1080,30 @@ inline void performRemoteHubOta() {
     return;
   }
 
-  if (latestVer.length() > 0 && latestVer == String(FW_VERSION)) {
+  if (!isRollback && latestVer.length() > 0 && latestVer == String(FW_VERSION)) {
     Serial.printf("[OTA-HTTPS] Already at latest version v%s\n", FW_VERSION);
     otaResumeBleIfPaused(blePaused);
     otaSetUnifiedState("hub", 1, "done", 100, expectedSize, expectedSize, "", FW_VERSION);
     mqttPublishOtaStatus("idle", String("Already at latest version v") + FW_VERSION);
     return;
   }
+  if (isRollback && latestVer.length() > 0 && latestVer == String(FW_VERSION)) {
+    Serial.printf("[OTA-HTTPS] Previous version matches current v%s\n", FW_VERSION);
+    otaResumeBleIfPaused(blePaused);
+    otaSetUnifiedState("hub", 1, "error", 0, 0, 0, "already_on_previous", FW_VERSION);
+    mqttPublishOtaStatus("error", "already_on_previous");
+    return;
+  }
 
-  String targetVer = latestVer.length() > 0 ? latestVer : String("latest");
+  String targetVer = latestVer.length() > 0 ? latestVer : (isRollback ? String("previous") : String("latest"));
   String verTag = "v" + targetVer;
   String otaBinUrl = otaAppendCacheBuster(otaUrl);
   otaBinUrl.trim();
-  Serial.printf("[OTA-HTTPS] Installing %s from %s\n", verTag.c_str(), otaBinUrl.c_str());
-  diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "Hub OTA start %s", verTag.c_str());
+  Serial.printf("[OTA-HTTPS] %s %s from %s\n", isRollback ? "Rolling back to" : "Installing", verTag.c_str(), otaBinUrl.c_str());
+  diagLogEventf(DIAG_EVT_OTA, DIAG_LVL_INFO, "Hub OTA %s %s", isRollback ? "rollback" : "start", verTag.c_str());
   otaSetUnifiedState("hub", 1, "downloading", 0, 0, expectedSize, "", targetVer.c_str());
   mqttOtaState = "downloading";
-  mqttOtaMessage = "Downloading " + verTag + "...";
+  mqttOtaMessage = (isRollback ? "Rollback downloading " : "Downloading ") + verTag + "...";
   mqttPublishUnifiedOtaStatus(true);
   mqttClient.loop();
 
@@ -1260,6 +1382,7 @@ inline void mqttPublishNodeOtaStatus(
     }
   }
   doc["source"] = hubNodeOtaLastSource.length() > 0 ? hubNodeOtaLastSource : String("mesh");
+  if (hubNodeOtaRollback) doc["rollback"] = true;
   otaTraceAttachJson(doc, 1536);
 
   String out;
@@ -1272,6 +1395,7 @@ inline void mqttPublishNodeOtaStatus(
     nd["state"] = hubNodeOtaStateStr;
     nd["progress"] = percent;
     nd["source"] = hubNodeOtaLastSource.length() > 0 ? hubNodeOtaLastSource : String("mesh");
+    if (hubNodeOtaRollback) nd["rollback"] = true;
     if (hubNodeOtaStateStr == "ok") nd["result"] = "ok";
     else if (hubNodeOtaStateStr == "error") nd["result"] = "error";
     if (hubNodeOtaVersion.length() > 0) nd["version"] = hubNodeOtaVersion;
@@ -1454,6 +1578,8 @@ inline bool clearHubOtaErrorState() {
   mqttOtaPercent = 0;
   otaStatusPhase = "idle";
   otaStatusError = "";
+  otaStatusRollback = false;
+  hubNodeOtaRollback = false;
   otaSetUnifiedState("hub", 1, "idle", 0, 0, 0, "");
   mqttPublishUnifiedOtaStatus(true);
   if (hubNodeOtaTargetNode > 0) {
@@ -1463,10 +1589,10 @@ inline bool clearHubOtaErrorState() {
   return true;
 }
 
-inline bool startHubNodeOtaMesh(uint8_t targetNode, const String& cmdId, const uint8_t* explicitMac = nullptr);
+inline bool startHubNodeOtaMesh(uint8_t targetNode, const String& cmdId, const uint8_t* explicitMac = nullptr, bool isRollback = false);
 
 inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId, const uint8_t* explicitMac = nullptr,
-                            bool forceDirect = false, bool forceMesh = false) {
+                            bool forceDirect = false, bool forceMesh = false, bool isRollback = false) {
   auto failPrecheck = [&](const char* errCode) {
     hubNodeOtaTargetNode = targetNode;
     hubNodeOtaStateStr = "error";
@@ -1502,8 +1628,9 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId, const uint8
     return false;
   }
 
-  // Prefer direct Wi-Fi OTA on Nodes when policy allows (default ON) or user explicitly forced direct
-  bool tryDirect = ((mqttAllowNodeDirectOta && !forceMesh) || forceDirect);
+  // Prefer direct Wi-Fi OTA on Nodes when policy allows (default ON) or user explicitly forced direct.
+  // Rollback always goes through Hub mesh so previous/ binary URL and checksum are controlled by Hub.
+  bool tryDirect = !isRollback && ((mqttAllowNodeDirectOta && !forceMesh) || forceDirect);
   if (tryDirect) {
     uint8_t resolvedMac[6] = {0};
     bool hasTargetMac = false;
@@ -1571,10 +1698,10 @@ inline bool startHubNodeOta(uint8_t targetNode, const String& cmdId, const uint8
   }
 
   hubNodeOtaLastSource = "mesh";
-  return startHubNodeOtaMesh(targetNode, cmdId, explicitMac);
+  return startHubNodeOtaMesh(targetNode, cmdId, explicitMac, isRollback);
 }
 
-inline bool startHubNodeOtaMesh(uint8_t targetNode, const String& cmdId, const uint8_t* explicitMac) {
+inline bool startHubNodeOtaMesh(uint8_t targetNode, const String& cmdId, const uint8_t* explicitMac, bool isRollback) {
   auto failPrecheck = [&](const char* errCode) {
     hubNodeOtaTargetNode = targetNode;
     hubNodeOtaStateStr = "error";
@@ -1671,6 +1798,8 @@ inline bool startHubNodeOtaMesh(uint8_t targetNode, const String& cmdId, const u
   hubNodeOtaModeDirectWait = false;
   hubNodeOtaForceDirect = false;
   hubNodeOtaDirectAccepted = false;
+  hubNodeOtaRollback = isRollback;
+  otaStatusRollback = isRollback;
   hubNodeOtaLastSource = "mesh";
   otaTraceClear();
 
@@ -1727,19 +1856,32 @@ inline bool startHubNodeOtaMesh(uint8_t targetNode, const String& cmdId, const u
     manifestClient.stop();
   }
 
-  StaticJsonDocument<384> filter;
-  filter["images"][imgKey]["version"] = true;
-  filter["images"][imgKey]["appUrl"] = true;
-  filter["images"][imgKey]["appMd5"] = true;
-  filter["images"][imgKey]["appSize"] = true;
-  filter["images"][imgKey]["sizeApp"] = true;
-  filter[imgKey]["latest"]["version"] = true;
-  filter[imgKey]["latest"]["appUrl"] = true;
-  filter[imgKey]["latest"]["appMd5"] = true;
-  filter[imgKey]["latest"]["appSize"] = true;
-  filter[imgKey]["latest"]["sizeApp"] = true;
-  filter[imgKey]["latest"]["md5"] = true;
-  filter[imgKey]["latest"]["size"] = true;
+  StaticJsonDocument<640> filter;
+  if (isRollback) {
+    filter["images"][imgKey]["previousVersion"]["version"] = true;
+    filter["images"][imgKey]["previousVersion"]["appUrl"] = true;
+    filter["images"][imgKey]["previousVersion"]["appMd5"] = true;
+    filter["images"][imgKey]["previousVersion"]["appSize"] = true;
+    filter["images"][imgKey]["previousVersion"]["sizeApp"] = true;
+    filter[imgKey]["previousVersion"]["version"] = true;
+    filter[imgKey]["previousVersion"]["appUrl"] = true;
+    filter[imgKey]["previousVersion"]["appMd5"] = true;
+    filter[imgKey]["previousVersion"]["appSize"] = true;
+    filter[imgKey]["previousVersion"]["sizeApp"] = true;
+  } else {
+    filter["images"][imgKey]["version"] = true;
+    filter["images"][imgKey]["appUrl"] = true;
+    filter["images"][imgKey]["appMd5"] = true;
+    filter["images"][imgKey]["appSize"] = true;
+    filter["images"][imgKey]["sizeApp"] = true;
+    filter[imgKey]["latest"]["version"] = true;
+    filter[imgKey]["latest"]["appUrl"] = true;
+    filter[imgKey]["latest"]["appMd5"] = true;
+    filter[imgKey]["latest"]["appSize"] = true;
+    filter[imgKey]["latest"]["sizeApp"] = true;
+    filter[imgKey]["latest"]["md5"] = true;
+    filter[imgKey]["latest"]["size"] = true;
+  }
 
   PSRAM_JSON_DOC(manifestDoc, 3072);
   DeserializationError jErr = deserializeJson(manifestDoc, body, DeserializationOption::Filter(filter));
@@ -1754,31 +1896,58 @@ inline bool startHubNodeOtaMesh(uint8_t targetNode, const String& cmdId, const u
   String expectedMd5 = "";
   size_t expectedSize = 0;
 
-  if (manifestDoc.containsKey("images") && manifestDoc["images"].containsKey(imgKey)) {
-    JsonObjectConst imgObj = manifestDoc["images"][imgKey];
-    latestVer = imgObj["version"] | "";
-    appUrl = imgObj["appUrl"] | "";
-    expectedMd5 = imgObj["appMd5"] | (imgObj["md5"] | "");
-    expectedSize = imgObj["sizeApp"] | (imgObj["appSize"] | (imgObj["size"] | 0));
-  } else if (manifestDoc.containsKey(imgKey)) {
-    JsonObjectConst imgObj = manifestDoc[imgKey]["latest"];
-    latestVer = imgObj["version"] | "";
-    appUrl = imgObj["appUrl"] | "";
-    expectedMd5 = imgObj["appMd5"] | (imgObj["md5"] | "");
-    expectedSize = imgObj["sizeApp"] | (imgObj["appSize"] | (imgObj["size"] | 0));
+  if (isRollback) {
+    JsonObjectConst imgObj;
+    if (manifestDoc.containsKey(imgKey) && manifestDoc[imgKey].containsKey("previousVersion")) {
+      imgObj = manifestDoc[imgKey]["previousVersion"];
+    } else if (manifestDoc.containsKey("images") && manifestDoc["images"].containsKey(imgKey) &&
+               manifestDoc["images"][imgKey].containsKey("previousVersion")) {
+      imgObj = manifestDoc["images"][imgKey]["previousVersion"];
+    }
+    if (!imgObj.isNull()) {
+      latestVer = imgObj["version"] | "";
+      appUrl = imgObj["appUrl"] | "";
+      expectedMd5 = imgObj["appMd5"] | (imgObj["md5"] | "");
+      expectedSize = imgObj["sizeApp"] | (imgObj["appSize"] | (imgObj["size"] | 0));
+    }
+    appUrl.trim();
+    if (!otaIsValidHttpsUrl(appUrl)) {
+      otaResumeBleIfPaused(blePaused);
+      endHubNodeOta(false, "no_previous_version");
+      return false;
+    }
+  } else {
+    if (manifestDoc.containsKey("images") && manifestDoc["images"].containsKey(imgKey)) {
+      JsonObjectConst imgObj = manifestDoc["images"][imgKey];
+      latestVer = imgObj["version"] | "";
+      appUrl = imgObj["appUrl"] | "";
+      expectedMd5 = imgObj["appMd5"] | (imgObj["md5"] | "");
+      expectedSize = imgObj["sizeApp"] | (imgObj["appSize"] | (imgObj["size"] | 0));
+    } else if (manifestDoc.containsKey(imgKey)) {
+      JsonObjectConst imgObj = manifestDoc[imgKey]["latest"];
+      latestVer = imgObj["version"] | "";
+      appUrl = imgObj["appUrl"] | "";
+      expectedMd5 = imgObj["appMd5"] | (imgObj["md5"] | "");
+      expectedSize = imgObj["sizeApp"] | (imgObj["appSize"] | (imgObj["size"] | 0));
+    }
+
+    if (appUrl.length() == 0) {
+      appUrl = "https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/firmware-bin/" + imgKey + ".app.bin";
+    }
+    appUrl.trim();
   }
 
-  if (appUrl.length() == 0) {
-    appUrl = "https://raw.githubusercontent.com/Drovosek82/Jbd-gemini/firmware-bin/" + imgKey + ".app.bin";
-  }
-  appUrl.trim();
+  hubNodeOtaVersion = latestVer.length() > 0 ? latestVer : (isRollback ? "previous" : "latest");
 
-  hubNodeOtaVersion = latestVer.length() > 0 ? latestVer : "latest";
-
-  // Check if version is already latest
-  if (latestVer.length() > 0 && effVer == latestVer) {
+  // Check if version is already latest (skip downgrade check on rollback)
+  if (!isRollback && latestVer.length() > 0 && effVer == latestVer) {
     otaResumeBleIfPaused(blePaused);
     endHubNodeOta(false, "already_latest");
+    return false;
+  }
+  if (isRollback && latestVer.length() > 0 && effVer == latestVer) {
+    otaResumeBleIfPaused(blePaused);
+    endHubNodeOta(false, "already_on_previous");
     return false;
   }
 
@@ -2425,15 +2594,19 @@ inline void processPendingMqttCommand() {
     return true;
   };
 
-  if (doc.containsKey("ota") && String(doc["ota"].as<const char*>()) == "update") {
+  if (doc.containsKey("ota") && (String(doc["ota"].as<const char*>()) == "update" || String(doc["ota"].as<const char*>()) == "rollback")) {
+    bool isRollback = (String(doc["ota"].as<const char*>()) == "rollback");
     if (!checkControlEnvelope("ota", 0)) return;
     rememberMqttCmdId(cmdId);
     if (!mqttAllowOta) {
-      mqttPublishOtaStatus("error", "Remote OTA disabled in Hub settings");
+      otaStatusRollback = isRollback;
+      otaSetUnifiedState("hub", 1, "error", 0, 0, 0, "disabled", FW_VERSION);
+      mqttPublishOtaStatus("error", "disabled");
       mqttPublishCmdResult(cmdId, "ota", 0, false, false, "disabled");
       return;
     }
-    mqttPublishAudit(cmdId, "ota", 0, true, false, "started");
+    mqttPublishAudit(cmdId, isRollback ? "ota_rollback" : "ota", 0, true, false, "started");
+    mqttOtaIsRollback = isRollback;
     mqttOtaRequested = true;
     return;
   }
@@ -2441,9 +2614,20 @@ inline void processPendingMqttCommand() {
   int n = doc["node"] | 0;
 
   if (doc.containsKey("ota") && (String(doc["ota"].as<const char*>()) == "node" || String(doc["ota"].as<const char*>()) == "node_direct")) {
+    bool isRollback = (doc["rollback"] | false);
     if (!checkControlEnvelope("ota_node", n)) return;
     rememberMqttCmdId(cmdId);
     if (!mqttAllowOta) {
+      hubNodeOtaTargetNode = (uint8_t)n;
+      hubNodeOtaStateStr = "error";
+      hubNodeOtaError = "disabled";
+      hubNodeOtaRollback = isRollback;
+      otaStatusRollback = isRollback;
+      hubNodeOtaErrorAtMs = millis();
+      otaSetUnifiedState("node", (uint8_t)n, "error", 0, 0, 0, "disabled");
+      mqttOtaState = "error";
+      mqttOtaMessage = "disabled";
+      mqttPublishUnifiedOtaStatus(true);
       mqttPublishCmdResult(cmdId, "ota_node", n, false, false, "disabled");
       return;
     }
@@ -2454,11 +2638,11 @@ inline void processPendingMqttCommand() {
       macRaw.trim();
       hasMac = parseMacAddress(macRaw.c_str(), targetMac);
     }
-    bool forceDirect = (String(doc["ota"].as<const char*>()) == "node_direct") ||
+    bool forceDirect = !isRollback && ((String(doc["ota"].as<const char*>()) == "node_direct") ||
                        (doc["forceDirect"] | false) ||
-                       (doc["force_direct"] | false);
-    bool forceMesh = (doc.containsKey("source") && String(doc["source"].as<const char*>()) == "mesh");
-    startHubNodeOta((uint8_t)n, cmdId, hasMac ? targetMac : nullptr, forceDirect, forceMesh);
+                       (doc["force_direct"] | false));
+    bool forceMesh = isRollback || (doc.containsKey("source") && String(doc["source"].as<const char*>()) == "mesh");
+    startHubNodeOta((uint8_t)n, cmdId, hasMac ? targetMac : nullptr, forceDirect, forceMesh, isRollback);
     return;
   }
 
@@ -3254,8 +3438,10 @@ inline void handleMqttCloud() {
   }
 
   if (mqttOtaRequested) {
+    bool isRollback = mqttOtaIsRollback;
     mqttOtaRequested = false;
-    performRemoteHubOta();
+    mqttOtaIsRollback = false;
+    performRemoteHubOta(isRollback);
     return;
   }
 
@@ -3307,11 +3493,14 @@ inline void handleMqttCloud() {
     }
     if (hubNodeOtaErrorAtMs > 0 && (now - hubNodeOtaErrorAtMs >= 60000UL)) {
       hubNodeOtaErrorAtMs = 0;
+      hubNodeOtaRollback = false;
+      otaStatusRollback = false;
       uint8_t errNode = hubNodeOtaTargetNode;
       mqttPublishNodeOtaStatus(errNode, "idle", 0, hubNodeOtaVersion.c_str(), "", "idle", 0, 0, true, "");
     }
     if (mqttHubOtaErrorAtMs > 0 && (now - mqttHubOtaErrorAtMs >= 60000UL)) {
       mqttHubOtaErrorAtMs = 0;
+      otaStatusRollback = false;
       otaSetUnifiedState("hub", 1, "idle", 0, 0, 0, "");
       mqttOtaPercent = 0;
       mqttPublishOtaStatus("idle", "");

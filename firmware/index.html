@@ -1326,6 +1326,23 @@ function gNav(id, el) {
   <div class="sg" id="hubNodeOtaPathsCard">
     <h3>📡 {{Шляхи оновлення вузлів (OTA)||Node OTA update paths}}</h3>
     <p class="hint" style="margin-top:0">{{Direct Wi-Fi швидший, ESP-NOW (через хаб) — резервний шлях. Вузли старіші за v1.0.89 оновлюються лише через USB.||Direct Wi-Fi is faster; ESP-NOW (via Hub) is the fallback. Nodes older than v1.0.89 can only be updated via USB.}}</p>
+    <div id="hubOtaLastStatusBox" style="display:none;margin-top:8px;padding:8px 10px;border-radius:10px;border:1px solid var(--brd);font-size:11px;line-height:1.35"></div>
+    <div id="hubRollbackBox" style="margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid rgba(251,191,36,.35);background:rgba(251,191,36,.06);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
+      <div style="font-size:11px;line-height:1.35">
+        <div style="font-weight:700">↺ {{Відкат прошивки хаба||Hub firmware rollback}}</div>
+        <div id="hubRollbackHint" class="hint" style="margin:2px 0 0">{{Використовує попередню версію (previousVersion) з manifest.json. Дозволено лише коли увімкнено віддалене OTA.||Uses previousVersion from manifest.json. Available only when remote OTA is enabled.}}</div>
+      </div>
+      <div id="hubRollbackBtns" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="bwn" id="hubRollbackOpenBtn" onclick="openHubRollbackConfirm(1)">↺ {{Відкотити на попередню версію||Rollback to previous version}}</button>
+      </div>
+    </div>
+    <div id="hubRollbackConfirmBox" style="display:none;margin-top:8px;padding:10px 12px;border-radius:10px;border:1px solid rgba(245,158,11,.5);background:rgba(245,158,11,.10);font-size:12px">
+      <div id="hubRollbackConfirmText" style="margin-bottom:8px;line-height:1.35">{{Це замінить поточну прошивку на попередню. Продовжити?||This will replace the current firmware with the previous version. Continue?}}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="bwn" onclick="execHubRollback()">{{Відкотити||Rollback}}</button>
+        <button type="button" onclick="closeHubRollbackConfirm()">{{Скасувати||Cancel}}</button>
+      </div>
+    </div>
     <div id="hubNodeOtaPathsBody" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"></div>
   </div>
 <!--/ROLE:hub-->
@@ -3039,12 +3056,54 @@ function renderHubNodeOtaPaths(nodes) {
     const mRsn = fmtOtaPathReason(n.otaMeshReason || (mOk ? 'ok' : (n.nodeHubBound ? 'ok' : 'known_hub_missing')));
     return `<div style="background:var(--sur2);border:1px solid var(--brd);border-radius:10px;padding:10px 12px">
       <div style="font-size:12px;font-weight:700;margin-bottom:6px">${title}</div>
-      <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11px">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11px;align-items:center">
         <span class="chip ${dOk ? 'ok' : ''}" style="${dOk ? '' : 'color:var(--warn);border-color:rgba(251,191,36,.45)'}">📶 {{Wi-Fi напряму||Direct Wi-Fi}}: ${dRsn}</span>
         <span class="chip ${mOk ? 'ok' : ''}" style="${mOk ? '' : 'color:var(--warn);border-color:rgba(251,191,36,.45)'}">📡 {{Хаб (ESP-NOW)||Hub (ESP-NOW)}}: ${mRsn}</span>
+        ${mOk ? `<button type="button" class="bwn" style="padding:3px 8px;font-size:11px" onclick="openHubRollbackConfirm(${Number(n.id)})">↺ {{Відкотити на попередню версію||Rollback to previous version}}</button>` : ''}
       </div>
     </div>`;
   }).join('');
+}
+
+let _pendingRollbackNode = 1;
+function openHubRollbackConfirm(nodeId) {
+  _pendingRollbackNode = Number(nodeId || 1);
+  const box = document.getElementById('hubRollbackConfirmBox');
+  const txt = document.getElementById('hubRollbackConfirmText');
+  if (txt) {
+    const tgt = _pendingRollbackNode >= 2 ? ('{{Вузол||Node}} #' + _pendingRollbackNode) : '{{Хаб||Hub}} #1';
+    txt.textContent = tgt + ' — {{Це замінить поточну прошивку на попередню. Продовжити?||This will replace the current firmware with the previous version. Continue?}}';
+  }
+  if (box) box.style.display = 'block';
+}
+function closeHubRollbackConfirm() {
+  const box = document.getElementById('hubRollbackConfirmBox');
+  if (box) box.style.display = 'none';
+}
+function execHubRollback() {
+  const hint = document.getElementById('hubRollbackHint');
+  const node = _pendingRollbackNode >= 2 ? _pendingRollbackNode : 1;
+  closeHubRollbackConfirm();
+  fetch('/api/ota/rollback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ node })
+  })
+    .then(r => r.json().then(j => ({ ok: r.ok, j })))
+    .then(({ ok, j }) => {
+      if (hint) {
+        hint.style.color = ok ? 'var(--ac2)' : 'var(--err)';
+        hint.textContent = ok
+          ? '{{Команду відкату прошивки запущено||Firmware rollback started}}'
+          : fmtOtaErrCode(j && j.error ? j.error : 'rollback_failed');
+      }
+    })
+    .catch(() => {
+      if (hint) {
+        hint.style.color = 'var(--err)';
+        hint.textContent = '{{Помилка зв’язку з хабом||Connection error with Hub}}';
+      }
+    });
 }
 
 function fmtHubNodeOwnerLabel(n) {
@@ -3233,6 +3292,46 @@ function dismissOtaBanner() {
   if (b) b.style.display = 'none';
 }
 
+function fmtOtaErrCode(raw) {
+  const s = String(raw || '').trim();
+  const c = s.toLowerCase();
+  if (!s) return 'unknown_error';
+  if (c === 'disabled' || c.includes('disabled') || c.includes('allowota')) {
+    return '{{Віддалене OTA вимкнено в налаштуваннях хаба||Remote OTA disabled in Hub settings}} (' + s + ')';
+  }
+  if (c.includes('hub_offline')) {
+    return '{{Хаб офлайн (немає Wi-Fi/MQTT)||Hub offline (no Wi-Fi/MQTT)}} (' + s + ')';
+  }
+  if (c.includes('node_offline') || c.includes('node_unreachable')) {
+    return '{{Вузол офлайн або не відповів||Node offline or unreachable}} (' + s + ')';
+  }
+  if (c.includes('unknown_image_key')) {
+    return '{{Невідомий imageKey вузла — потрібне USB-оновлення||Unknown node imageKey — USB update required}} (' + s + ')';
+  }
+  if (c.includes('already_latest')) {
+    return '{{Вже встановлено останню версію||Already on latest firmware}} (' + s + ')';
+  }
+  if (c.includes('no_previous_version')) {
+    return '{{Попередня версія відсутня в manifest.json||No previous version in manifest.json}} (' + s + ')';
+  }
+  if (c.includes('already_on_previous')) {
+    return '{{Вже встановлено попередню версію||Already on previous version}} (' + s + ')';
+  }
+  if (c.includes('tls') || c.includes('ssl') || c.includes('cert')) {
+    return '{{Помилка TLS/HTTPS-з’єднання||TLS/HTTPS connection error}} (' + s + ')';
+  }
+  if (c.includes('heap') || c.includes('psram') || c.includes('memory')) {
+    return '{{Недостатньо пам’яті (heap/PSRAM)||Low memory (heap/PSRAM)}} (' + s + ')';
+  }
+  if (c.includes('ota_in_progress')) {
+    return '{{Інше оновлення вже триває||Another update is already in progress}} (' + s + ')';
+  }
+  if (c.includes('invalid_node')) {
+    return '{{Некоректний номер вузла||Invalid node number}} (' + s + ')';
+  }
+  return s;
+}
+
 function fmtNodeOtaStage(no) {
   const st = no.state || 'idle';
   const p = Number(no.percent || 0);
@@ -3243,7 +3342,7 @@ function fmtNodeOtaStage(no) {
   if (st === 'verifying') return '{{Перевірка MD5 та флеш-пам’яті||Verifying MD5 & flash integrity}}...';
   if (st === 'rebooting') return '{{Перезавантаження нода з новою прошивкою||Node rebooting with new firmware}}...';
   if (st === 'ok') return '{{Оновлення нода успішно завершено||Node update completed successfully}}';
-  if (st === 'error') return '{{Помилка||Error}}: ' + (no.error || 'unknown_error');
+  if (st === 'error') return '{{Помилка||Error}}: ' + fmtOtaErrCode(no.error || 'unknown_error');
   return st;
 }
 
@@ -3255,11 +3354,12 @@ function renderOtaBanner(d) {
   const barWrap = document.getElementById('otaBannerBarWrap');
   const bar = document.getElementById('otaBannerBar');
   const closeBtn = document.getElementById('otaBannerClose');
-  if (!box || !title || !desc || !pctEl || !barWrap || !bar || !closeBtn) return;
+  const tabBox = document.getElementById('hubOtaLastStatusBox');
 
   const no = d.nodeOta;
   const hubSt = d.otaState || 'idle';
   let mode = '', sig = '', col = 'var(--ac)', bg = 'rgba(34,211,238,.10)', brd = 'rgba(34,211,238,.45)', pct = 0, finished = false;
+  let lastTxt = '';
   if (no && no.node && no.state && no.state !== 'idle' && (no.active || no.state === 'ok' || no.state === 'error')) {
     mode = 'node';
     sig = 'node:' + no.node + ':' + no.state + ':' + (no.error || '') + ':' + (no.version || '');
@@ -3267,9 +3367,11 @@ function renderOtaBanner(d) {
     pct = (no.state === 'verifying' || no.state === 'rebooting' || no.state === 'ok') ? 100 : Math.max(0, Math.min(100, Number(no.percent || 0)));
     if (no.state === 'error') { col = 'var(--err)'; bg = 'rgba(244,63,94,.12)'; brd = 'rgba(244,63,94,.45)'; }
     else if (no.state === 'ok') { col = 'var(--ac2)'; bg = 'rgba(52,211,153,.12)'; brd = 'rgba(52,211,153,.45)'; }
-    title.style.color = col;
-    title.textContent = '{{OTA нода||Node OTA}} #' + no.node + (no.version ? ' · v' + no.version : '') + (no.elapsedSec ? ' · ' + no.elapsedSec + ' {{с||s}}' : '');
-    desc.textContent = fmtNodeOtaStage(no);
+    const nTitle = (no.rollback ? '{{Відкат нода||Node Rollback}} #' : '{{OTA нода||Node OTA}} #') + no.node + (no.version ? ' · v' + no.version : '') + (no.elapsedSec ? ' · ' + no.elapsedSec + ' {{с||s}}' : '');
+    const nDesc = fmtNodeOtaStage(no);
+    lastTxt = nTitle + ' — ' + nDesc;
+    if (title) { title.style.color = col; title.textContent = nTitle; }
+    if (desc) desc.textContent = nDesc;
   } else if (hubSt === 'downloading' || hubSt === 'error' || hubSt === 'success') {
     mode = 'hub';
     sig = 'hub:' + hubSt + ':' + (d.otaMessage || '');
@@ -3277,10 +3379,24 @@ function renderOtaBanner(d) {
     pct = hubSt === 'success' ? 100 : Math.max(0, Math.min(100, Number(d.otaPercent || 0)));
     if (hubSt === 'error') { col = 'var(--err)'; bg = 'rgba(244,63,94,.12)'; brd = 'rgba(244,63,94,.45)'; }
     else if (hubSt === 'success') { col = 'var(--ac2)'; bg = 'rgba(52,211,153,.12)'; brd = 'rgba(52,211,153,.45)'; }
-    title.style.color = col;
-    title.textContent = '{{OTA самого Хаба||Hub Firmware OTA}}';
-    desc.textContent = d.otaMessage || hubSt;
+    const hTitle = '{{OTA самого Хаба||Hub Firmware OTA}}';
+    const hDesc = hubSt === 'error' ? fmtOtaErrCode(d.otaMessage || 'unknown_error') : (d.otaMessage || hubSt);
+    lastTxt = hTitle + ' — ' + hDesc;
+    if (title) { title.style.color = col; title.textContent = hTitle; }
+    if (desc) desc.textContent = hDesc;
   }
+  if (tabBox) {
+    if (mode && lastTxt) {
+      tabBox.style.display = 'block';
+      tabBox.style.borderColor = brd;
+      tabBox.style.background = bg;
+      tabBox.style.color = col;
+      tabBox.textContent = lastTxt;
+    } else {
+      tabBox.style.display = 'none';
+    }
+  }
+  if (!box || !title || !desc || !pctEl || !barWrap || !bar || !closeBtn) return;
   if (!mode || (finished && sig === dismissedOtaSig)) { box.style.display = 'none'; return; }
   box.dataset.sig = sig; box.style.borderColor = brd; box.style.background = bg; box.style.display = '';
   closeBtn.style.display = finished ? '' : 'none';

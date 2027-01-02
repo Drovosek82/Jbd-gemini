@@ -455,6 +455,7 @@ inline String otaStatusVersion = "";
 inline unsigned long otaStatusLastPubMs = 0;
 inline int otaStatusLastPubPct = -1;
 inline String otaStatusLastPubPhase = "";
+inline bool otaStatusRollback = false;
 inline volatile uint32_t hubNodeOtaBytesSent = 0;
 
 #if defined(FW_ROLE_HUB)

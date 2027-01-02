@@ -52,6 +52,18 @@ export interface FirmwareTargetConfig {
   chipLabel: string;
 }
 
+export interface ManifestRollbackEntry {
+  version: string;
+  date?: string;
+  appUrl: string;
+  mergedUrl?: string;
+  sizeApp?: number;
+  sizeMerged?: number;
+  sha256App?: string;
+  sha256Merged?: string;
+  appMd5?: string;
+}
+
 export interface ManifestImageEntry {
   version: string;
   date?: string;
@@ -73,11 +85,14 @@ export interface ManifestImageEntry {
   notesUk?: string;
   notesEn?: string;
   notesLang?: 'uk' | 'en';
+  previousVersion?: ManifestRollbackEntry;
+  history?: ManifestRollbackEntry[];
 }
 
 export interface FirmwareManifest {
   version: string;
   generatedAt?: string;
+  knownBadVersions?: string[];
   images: Record<string, ManifestImageEntry>;
 }
 

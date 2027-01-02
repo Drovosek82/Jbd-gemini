@@ -71,6 +71,21 @@ export interface MqttNodeOtaStatus {
   updatedAt: number;
 }
 
+export interface MqttLastTargetOtaStatus {
+  target: 'hub' | 'node';
+  nodeId: number;
+  phase: string;
+  state: string;
+  percent: number;
+  error?: string;
+  message?: string;
+  version?: string;
+  source?: 'direct' | 'mesh';
+  rollback?: boolean;
+  ts?: number;
+  updatedAt: number;
+}
+
 export interface HubEntry {
   hubId: string;
   lastSeenMs: number;
@@ -108,6 +123,7 @@ interface HubCachedData {
   lastResult: MqttCommandResult | null;
   nodeOtaStatus: MqttNodeOtaStatus | null;
   unifiedOtaStatus: UnifiedOtaStatus | null;
+  lastOtaStatusByTarget: Record<string, MqttLastTargetOtaStatus>;
   otaTrace: string[];
 }
 
@@ -348,6 +364,7 @@ class MqttCloudService {
   public lastResult: MqttCommandResult | null = null;
   public nodeOtaStatus: MqttNodeOtaStatus | null = null;
   public unifiedOtaStatus: UnifiedOtaStatus | null = null;
+  public lastOtaStatusByTarget: Record<string, MqttLastTargetOtaStatus> = {};
   public otaTrace: string[] = [];
   public dismissedUnifiedOtaSig: string = '';
   public dismissedNodeOtaSig: string = '';
@@ -358,6 +375,7 @@ class MqttCloudService {
   public lastStatusRaw: string = '';
   public lastStateRxMs: number = 0;
   public lastParseError: string = '';
+  public lastParseErrorDetail: string = '';
   public subscribedFilter: string = '';
   private warnedDropTopics: Set<string> = new Set();
   private warnedDeletedHubs: Set<string> = new Set();
@@ -1309,6 +1327,9 @@ class MqttCloudService {
         `${prefix}/status`,
         `${prefix}/state`,
       ];
+      if (this.selectedHubId) {
+        filters.push(`${prefix}/hubs/${this.selectedHubId}/ota/status`);
+      }
       this.subscribedFilter = `${prefix}/hubs/+/{presence,state,ota/status,ota/node,ota/available,ota,audit,result} + ${prefix}/nodes/+/ota/status + ${prefix}/{status,state}`;
       this.warnedDropTopics.clear();
       this.warnedDeletedHubs.clear();
@@ -1444,6 +1465,7 @@ class MqttCloudService {
     this.lastStatusRaw = '';
     this.lastStateRxMs = 0;
     this.lastParseError = '';
+    this.lastParseErrorDetail = '';
     this.subscribedFilter = '';
     this.clearHubsRegistry();
     esp32WifiService.hasHubSnapshot = false;
@@ -1547,6 +1569,16 @@ class MqttCloudService {
     this.selectedHubId = clean;
     safeSetItem(LS_SELECTED_HUB, clean);
     this.applySelectedFromCache(clean);
+    if (this.client?.connected) {
+      const prefix = sanitizeMqttPrefix(this.config.prefix);
+      if (prefix) {
+        try {
+          this.client.subscribe(`${prefix}/hubs/${clean}/ota/status`, { qos: 0 });
+        } catch {
+          // ignore
+        }
+      }
+    }
     this.notify();
   }
 
@@ -1591,6 +1623,7 @@ class MqttCloudService {
         this.lastResult = null;
         this.nodeOtaStatus = null;
         this.unifiedOtaStatus = null;
+        this.lastOtaStatusByTarget = {};
         this.otaTrace = [];
         this.resetHubTelemetryTargets('');
         esp32WifiService.notifyExternal();
@@ -1689,6 +1722,7 @@ class MqttCloudService {
     this.lastResult = null;
     this.nodeOtaStatus = null;
     this.unifiedOtaStatus = null;
+    this.lastOtaStatusByTarget = {};
     this.otaTrace = [];
     this.fwVersion = '';
     this.hubImageKey = '';
@@ -1729,11 +1763,35 @@ class MqttCloudService {
         lastResult: null,
         nodeOtaStatus: null,
         unifiedOtaStatus: null,
+        lastOtaStatusByTarget: {},
         otaTrace: [],
       };
       this.hubCaches.set(hubId, c);
     }
     return c;
+  }
+
+  public getLastTargetOtaStatus(target: 'hub' | 'node', nodeId: number): MqttLastTargetOtaStatus | null {
+    const key = this.otaTargetKey(target, nodeId);
+    return this.lastOtaStatusByTarget[key] || null;
+  }
+
+  private recordLastTargetOtaStatus(
+    cache: HubCachedData,
+    isSelected: boolean,
+    entry: MqttLastTargetOtaStatus
+  ) {
+    const key = this.otaTargetKey(entry.target, entry.nodeId);
+    cache.lastOtaStatusByTarget = {
+      ...cache.lastOtaStatusByTarget,
+      [key]: entry,
+    };
+    if (isSelected) {
+      this.lastOtaStatusByTarget = {
+        ...this.lastOtaStatusByTarget,
+        [key]: entry,
+      };
+    }
   }
 
   private syncSelectedToCache(hubId: string) {
@@ -1761,6 +1819,7 @@ class MqttCloudService {
     c.lastResult = this.lastResult;
     c.nodeOtaStatus = this.nodeOtaStatus;
     c.unifiedOtaStatus = this.unifiedOtaStatus;
+    c.lastOtaStatusByTarget = this.lastOtaStatusByTarget;
     c.otaTrace = this.otaTrace;
   }
 
@@ -1858,6 +1917,7 @@ class MqttCloudService {
     this.lastResult = c.lastResult;
     this.nodeOtaStatus = c.nodeOtaStatus;
     this.unifiedOtaStatus = c.unifiedOtaStatus;
+    this.lastOtaStatusByTarget = c.lastOtaStatusByTarget || {};
     this.otaTrace = c.otaTrace;
 
     if (c.lastState) {
@@ -2199,6 +2259,24 @@ class MqttCloudService {
               updatedAt: Date.now(),
             };
           }
+          if (rawState !== 'idle' || nextErr) {
+            const selCache = this.selectedHubId ? this.getOrCreateHubCache(this.selectedHubId) : null;
+            if (selCache) {
+              this.recordLastTargetOtaStatus(selCache, true, {
+                target: 'node',
+                nodeId: nodeNum,
+                phase: nextErr ? 'error' : normalizeUnifiedOtaPhase(d.phase, rawState),
+                state: rawState,
+                percent: pct,
+                error: nextErr,
+                message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : undefined,
+                version: verStr,
+                source: src,
+                ts: typeof d.ts === 'number' && d.ts > 1700000000 ? d.ts : undefined,
+                updatedAt: Date.now(),
+              });
+            }
+          }
         } catch {
           // ignore malformed json
         }
@@ -2392,11 +2470,27 @@ class MqttCloudService {
         const nowSec = Math.floor(now / 1000);
         const rawTs = typeof d.ts === 'number' && d.ts > 1700000000 ? d.ts : 0;
         const hasValidTs = rawTs > 0;
+        if (phase !== 'idle' || errStr) {
+          this.recordLastTargetOtaStatus(cache, isSelected, {
+            target,
+            nodeId,
+            phase,
+            state: typeof d.state === 'string' ? d.state : phase,
+            percent: Math.max(0, Math.min(100, Number(d.progress ?? d.percent ?? 0))),
+            error: errStr,
+            message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : undefined,
+            version: typeof d.version === 'string' && d.version ? d.version : undefined,
+            source: d.source === 'direct' || d.source === 'mesh' ? d.source : undefined,
+            rollback: d.rollback === true ? true : undefined,
+            ts: hasValidTs ? rawTs : undefined,
+            updatedAt: now,
+          });
+        }
         const prev = this.unifiedOtaStatus;
         const sameTarget = prev && prev.target === target && prev.nodeId === nodeId;
         const ver = typeof d.version === 'string' && d.version ? d.version : (sameTarget ? prev.version : undefined);
 
-        // Retained messages without UTC ts on subscribe are stale: ignore error/status
+        // Retained messages without UTC ts on subscribe are stale: ignore error/status for banner
         if (isRetained && !hasValidTs) {
           this.notify();
           return;
@@ -2577,8 +2671,23 @@ class MqttCloudService {
         const nowSec = Math.floor(now / 1000);
         const rawTs = typeof d.ts === 'number' && d.ts > 1700000000 ? d.ts : 0;
         const hasValidTs = rawTs > 0;
+        if (nodeNum > 0 && (rawState !== 'idle' || nextErr)) {
+          this.recordLastTargetOtaStatus(cache, true, {
+            target: 'node',
+            nodeId: nodeNum,
+            phase: nextErr ? 'error' : normalizeUnifiedOtaPhase(d.phase, rawState),
+            state: rawState,
+            percent: Math.max(0, Math.min(100, Number(d.percent || 0))),
+            error: nextErr,
+            message: typeof d.message === 'string' && d.message.trim() ? d.message.trim() : undefined,
+            version: verStr,
+            source: nodeSrc,
+            ts: hasValidTs ? rawTs : undefined,
+            updatedAt: now,
+          });
+        }
 
-        // Retained messages without UTC ts are stale: ignore
+        // Retained messages without UTC ts are stale: ignore for banner
         if (isRetained && !hasValidTs) {
           this.notify();
           return;
@@ -2831,6 +2940,7 @@ class MqttCloudService {
         }
 
         this.lastParseError = '';
+        this.lastParseErrorDetail = '';
 
         const isUptimeAdvancing =
           pktUptime !== null &&
@@ -2968,8 +3078,22 @@ class MqttCloudService {
         esp32WifiService.notifyExternal();
         this.syncSelectedToCache(hubId);
       } catch (err: any) {
-        this.lastParseError = err?.message || 'Invalid JSON in /state';
-        console.warn('[MQTT] Invalid JSON in /state:', this.lastParseError);
+        const rawMsg = err?.message || 'Invalid JSON in /state';
+        const posMatch = /position\s+(\d+)/i.exec(rawMsg);
+        if (posMatch) {
+          const pos = Number(posMatch[1]);
+          const start = Math.max(0, pos - 40);
+          const end = Math.min(text.length, pos + 40);
+          const snippet = text
+            .slice(start, end)
+            .replace(/[\x00-\x1F\x7F]/g, (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`);
+          console.warn(`[MQTT] Invalid JSON in /state (len=${text.length}, pos=${pos}):`, rawMsg, 'near:', snippet);
+        } else {
+          console.warn('[MQTT] Invalid JSON in /state:', rawMsg);
+        }
+        // Keep MQTT subscription alive and wait for the next valid /state message
+        this.lastParseErrorDetail = rawMsg;
+        this.lastParseError = translations[langManager.lang].cloudData.hubDataError;
       }
       this.notify();
     }
@@ -3633,6 +3757,50 @@ class MqttCloudService {
       JSON.stringify({ id, ts: Math.floor(Date.now() / 1000), ota: 'update' })
     );
     return true;
+  }
+
+  public sendRollbackCommand(targetNode?: number, cmdId?: string): Promise<MqttCommandResult> {
+    if (targetNode !== undefined && targetNode >= 2 && targetNode <= 10) {
+      const id = cmdId || this.nextCmdId('nrbk');
+      if (
+        this.unifiedOtaStatus &&
+        this.unifiedOtaStatus.source === 'optimistic' &&
+        this.unifiedOtaStatus.target === 'node' &&
+        this.unifiedOtaStatus.nodeId === targetNode
+      ) {
+        this.unifiedOtaStatus = { ...this.unifiedOtaStatus, cmdId: id };
+      }
+      return this.sendCommandAndWait(
+        {
+          id,
+          node: targetNode,
+          ota: 'node',
+          rollback: true,
+          source: 'mesh',
+        },
+        60000
+      ).finally(() => {
+        this.disconnectControl({ manual: false });
+      });
+    }
+
+    const id = cmdId || this.nextCmdId('hrbk');
+    if (
+      this.unifiedOtaStatus &&
+      this.unifiedOtaStatus.source === 'optimistic' &&
+      this.unifiedOtaStatus.target === 'hub'
+    ) {
+      this.unifiedOtaStatus = { ...this.unifiedOtaStatus, cmdId: id };
+    }
+    return this.sendCommandAndWait(
+      {
+        id,
+        ota: 'rollback',
+      },
+      60000
+    ).finally(() => {
+      this.disconnectControl({ manual: false });
+    });
   }
 
   public testConnection(cfg: MqttCloudConfig): Promise<{ ok: boolean; status: string; error?: string }> {

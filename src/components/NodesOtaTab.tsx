@@ -39,6 +39,84 @@ import { FirmwareManifest } from '../lib/espWebFlasher';
 import { HubOtaStatusBanner } from './HubOtaStatusBanner';
 import { LegacyMqttBanner } from './LegacyMqttBanner';
 import { otaAttemptHistory, OtaAttemptRecord } from '../lib/otaAttemptHistory';
+import { formatOtaErrorWithCode } from '../lib/friendlyErrors';
+import type { MqttLastTargetOtaStatus } from '../lib/mqttCloudService';
+
+function formatLastOtaStatusTime(st: MqttLastTargetOtaStatus, lang: 'uk' | 'en'): string {
+  const ms = st.ts && st.ts > 1700000000 ? st.ts * 1000 : st.updatedAt;
+  if (!ms) return '';
+  return new Date(ms).toLocaleTimeString(lang === 'uk' ? 'uk-UA' : 'en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function renderLastOtaStatusChip(
+  st: MqttLastTargetOtaStatus | null,
+  lang: 'uk' | 'en',
+  isDark: boolean
+): React.ReactNode {
+  if (!st) return null;
+  if (st.phase === 'idle' && !st.error) return null;
+  const uk = lang === 'uk';
+  const timeStr = formatLastOtaStatusTime(st, lang);
+  const timeSuffix = timeStr ? ` · ${timeStr}` : '';
+  if (st.phase === 'error' || st.error) {
+    const label = formatOtaErrorWithCode(st.error || st.message || 'error', uk);
+    return (
+      <div
+        className={`mt-1 inline-flex items-start gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold leading-snug max-w-full ${
+          isDark
+            ? 'bg-rose-950/35 border-rose-700/50 text-rose-200'
+            : 'bg-rose-50 border-rose-200 text-rose-800'
+        }`}
+      >
+        <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" aria-hidden="true" />
+        <span className="break-words">
+          {uk ? 'OTA статус' : 'OTA status'}: {label}
+          {timeSuffix}
+        </span>
+      </div>
+    );
+  }
+  if (st.phase === 'done' || st.state === 'ok') {
+    return (
+      <div
+        className={`mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[11px] font-semibold leading-snug ${
+          isDark
+            ? 'bg-emerald-950/35 border-emerald-700/45 text-emerald-200'
+            : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+        }`}
+      >
+        <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" aria-hidden="true" />
+        <span>
+          {st.rollback
+            ? uk ? 'Відкат завершено' : 'Rollback completed'
+            : uk ? 'OTA завершено' : 'OTA completed'}
+          {st.version ? ` (v${st.version.replace(/^v/i, '')})` : ''}
+          {timeSuffix}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div
+      className={`mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[11px] font-semibold leading-snug ${
+        isDark
+          ? 'bg-cyan-950/35 border-cyan-700/45 text-cyan-200'
+          : 'bg-cyan-50 border-cyan-200 text-cyan-800'
+      }`}
+    >
+      <Loader2 className="w-3 h-3 animate-spin text-cyan-500 shrink-0" aria-hidden="true" />
+      <span>
+        OTA: {st.state || st.phase}
+        {st.percent > 0 ? ` (${Math.round(st.percent)}%)` : ''}
+        {timeSuffix}
+      </span>
+    </div>
+  );
+}
 
 function formatLastAttempt(attempt: OtaAttemptRecord | null, lang: 'uk' | 'en'): string | null {
   if (!attempt) return null;
@@ -142,6 +220,9 @@ interface NodeDisplayItem {
   hasUpdate: boolean;
   isUpToDate: boolean;
   isUnknownVersion: boolean;
+  previousVersion?: string;
+  isLatestKnownBad?: boolean;
+  isCurrentKnownBad?: boolean;
 }
 
 export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
@@ -166,6 +247,75 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
   const [rebootingNodeId, setRebootingNodeId] = useState<number | null>(null);
   const [rebootNodeMsg, setRebootNodeMsg] = useState<Record<number, { ok: boolean; text: string }>>({});
   const [forcingDirectNodeId, setForcingDirectNodeId] = useState<number | null>(null);
+  const [rollbackTarget, setRollbackTarget] = useState<{
+    isHub: boolean;
+    nodeId?: number;
+    name: string;
+    currentVersion: string;
+    previousVersion: string;
+  } | null>(null);
+  const [isRollingBack, setIsRollingBack] = useState(false);
+
+  const executeRollback = (target: {
+    isHub: boolean;
+    nodeId?: number;
+    name: string;
+    currentVersion: string;
+    previousVersion: string;
+  }) => {
+    const uk = lang === 'uk';
+    setLocalError(null);
+    const targetBlock = mqttCloudService.getCommandTargetBlockError(uk);
+    if (targetBlock) {
+      mqttCloudService.setUnifiedOtaError(
+        target.isHub ? 'hub' : 'node',
+        target.isHub ? 1 : (target.nodeId || 0),
+        targetBlock.code,
+        target.name
+      );
+      setLocalError(targetBlock.message);
+      return;
+    }
+    const doSend = async () => {
+      setIsRollingBack(true);
+      const tgtType = target.isHub ? 'hub' : 'node';
+      const tgtId = target.isHub ? 1 : (target.nodeId || 0);
+      mqttCloudService.startOptimisticOta(tgtType, tgtId, target.previousVersion, target.name);
+      try {
+        const res = await mqttCloudService.sendRollbackCommand(
+          target.isHub ? undefined : target.nodeId
+        );
+        if (!res.ok) {
+          if (res.error === 'control_not_connected') {
+            mqttCloudService.openControlAuthModal(
+              doSend,
+              uk ? `Відкат прошивки (${target.name})` : `Rollback firmware (${target.name})`
+            );
+            return;
+          }
+          const code = res.error || 'rollback_failed';
+          mqttCloudService.setUnifiedOtaError(tgtType, tgtId, code, target.name);
+          setLocalError(formatOtaErrorWithCode(code, uk));
+        } else {
+          setHubOtaNotice(t.rollbackSentNotice);
+        }
+      } catch (err: any) {
+        const code = err?.message || String(err);
+        mqttCloudService.setUnifiedOtaError(tgtType, tgtId, code, target.name);
+        setLocalError(formatOtaErrorWithCode(code, uk));
+      } finally {
+        setIsRollingBack(false);
+      }
+    };
+    if (mqttCloudService.ctrlState !== 'connected') {
+      mqttCloudService.openControlAuthModal(
+        doSend,
+        uk ? `Відкат прошивки (${target.name})` : `Rollback firmware (${target.name})`
+      );
+      return;
+    }
+    void doSend();
+  };
 
   const handleForceDirectWifiOta = (nodeItem: NodeDisplayItem) => {
     setLocalError(null);
@@ -174,20 +324,39 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
       mqttCloudService.setUnifiedOtaError('node', nodeItem.id, targetBlock.code, nodeItem.name);
       return;
     }
-    mqttCloudService.runWithControlAuth(async () => {
+    const doForce = async () => {
       setForcingDirectNodeId(nodeItem.id);
       mqttCloudService.startOptimisticOta('node', nodeItem.id, nodeItem.latestVer, nodeItem.name);
       try {
         const res = await mqttCloudService.sendNodeDirectOtaCommand(nodeItem.id);
         if (!res.ok) {
-          mqttCloudService.setUnifiedOtaError('node', nodeItem.id, res.error || 'direct_ota_failed', nodeItem.name);
+          if (res.error === 'control_not_connected') {
+            mqttCloudService.openControlAuthModal(
+              doForce,
+              lang === 'uk' ? `Пряме Wi-Fi OTA вузла #${nodeItem.id}` : `Direct Wi-Fi OTA for node #${nodeItem.id}`
+            );
+            return;
+          }
+          const code = res.error || 'direct_ota_failed';
+          mqttCloudService.setUnifiedOtaError('node', nodeItem.id, code, nodeItem.name);
+          setLocalError(formatOtaErrorWithCode(code, lang === 'uk'));
         }
       } catch (err: any) {
-        mqttCloudService.setUnifiedOtaError('node', nodeItem.id, err?.message || String(err), nodeItem.name);
+        const code = err?.message || String(err);
+        mqttCloudService.setUnifiedOtaError('node', nodeItem.id, code, nodeItem.name);
+        setLocalError(formatOtaErrorWithCode(code, lang === 'uk'));
       } finally {
         setForcingDirectNodeId(null);
       }
-    }, lang === 'uk' ? `Пряме Wi-Fi OTA вузла #${nodeItem.id}` : `Direct Wi-Fi OTA for node #${nodeItem.id}`);
+    };
+    if (mqttCloudService.ctrlState !== 'connected') {
+      mqttCloudService.openControlAuthModal(
+        doForce,
+        lang === 'uk' ? `Пряме Wi-Fi OTA вузла #${nodeItem.id}` : `Direct Wi-Fi OTA for node #${nodeItem.id}`
+      );
+      return;
+    }
+    void doForce();
   };
 
   const handleRebootNode = async (nodeId: number) => {
@@ -329,6 +498,9 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
       hasUpdate: ev.status === 'update',
       isUpToDate: ev.status === 'uptodate',
       isUnknownVersion: ev.status === 'unknown',
+      previousVersion: ev.previousVersion?.version,
+      isLatestKnownBad: ev.isLatestKnownBad,
+      isCurrentKnownBad: ev.isCurrentKnownBad,
     };
   }, [manifest, mqttCloudService.lastState, mqttCloudService.fwVersion, mqttCloudService.hubImageKey, mqttCloudService.hubStatus, mqttCloudService.lastUpdateMs, esp32WifiService.nodesList, esp32WifiService.hubVersion, esp32WifiService.hubImageKey, esp32WifiService.isDemoMode, esp32WifiService.status.state, esp32WifiService.lastNodesFetchMs, bleManager.isSimulationMode, lang, tick]);
 
@@ -434,6 +606,9 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
         hasUpdate,
         isUpToDate,
         isUnknownVersion,
+        previousVersion: ev.previousVersion?.version,
+        isLatestKnownBad: ev.isLatestKnownBad,
+        isCurrentKnownBad: ev.isCurrentKnownBad,
       });
     }
 
@@ -481,26 +656,50 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     const targetBlock = mqttCloudService.getCommandTargetBlockError(lang === 'uk');
     if (targetBlock) {
       mqttCloudService.setUnifiedOtaError('node', nodeItem.id, targetBlock.code, nodeItem.name);
+      setLocalError(targetBlock.message);
       return;
     }
     const chosenPath = path || getEffectivePath(nodeItem);
-    setIsSubmitting(true);
-    mqttCloudService.startOptimisticOta('node', nodeItem.id, nodeItem.latestVer, nodeItem.name);
-    try {
-      const res =
-        chosenPath === 'direct'
-          ? await mqttCloudService.sendNodeDirectOtaCommand(nodeItem.id)
-          : await mqttCloudService.sendNodeMeshOtaCommand(nodeItem.id);
-      if (!res.ok) {
-        const err = res.error || (chosenPath === 'direct' ? 'direct_ota_failed' : 'node_ota_failed');
-        mqttCloudService.setUnifiedOtaError('node', nodeItem.id, err, nodeItem.name);
+    const runSend = async () => {
+      setIsSubmitting(true);
+      mqttCloudService.startOptimisticOta('node', nodeItem.id, nodeItem.latestVer, nodeItem.name);
+      try {
+        const res =
+          chosenPath === 'direct'
+            ? await mqttCloudService.sendNodeDirectOtaCommand(nodeItem.id)
+            : await mqttCloudService.sendNodeMeshOtaCommand(nodeItem.id);
+        if (!res.ok) {
+          if (res.error === 'control_not_connected') {
+            mqttCloudService.openControlAuthModal(
+              runSend,
+              lang === 'uk'
+                ? `Оновлення вузла #${nodeItem.id} (${nodeItem.name})`
+                : `Update node #${nodeItem.id} (${nodeItem.name})`
+            );
+            return;
+          }
+          const err = res.error || (chosenPath === 'direct' ? 'direct_ota_failed' : 'node_ota_failed');
+          mqttCloudService.setUnifiedOtaError('node', nodeItem.id, err, nodeItem.name);
+          setLocalError(formatOtaErrorWithCode(err, lang === 'uk'));
+        }
+      } catch (err: any) {
+        const errMsg = err?.message || String(err);
+        mqttCloudService.setUnifiedOtaError('node', nodeItem.id, errMsg, nodeItem.name);
+        setLocalError(formatOtaErrorWithCode(errMsg, lang === 'uk'));
+      } finally {
+        setIsSubmitting(false);
       }
-    } catch (err: any) {
-      const errMsg = err?.message || String(err);
-      mqttCloudService.setUnifiedOtaError('node', nodeItem.id, errMsg, nodeItem.name);
-    } finally {
-      setIsSubmitting(false);
+    };
+    if (mqttCloudService.ctrlState !== 'connected') {
+      mqttCloudService.openControlAuthModal(
+        runSend,
+        lang === 'uk'
+          ? `Оновлення вузла #${nodeItem.id} (${nodeItem.name})`
+          : `Update node #${nodeItem.id} (${nodeItem.name})`
+      );
+      return;
     }
+    await runSend();
   };
 
   // Queue runner for "Update All"
@@ -530,7 +729,9 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     if (finishedErr) {
       // Failed on current node, stop update all queue
       setIsUpdatingAll(false);
-      setLocalError(`Update All halted: Node ${queueNodeIds[0]} failed with ${finishedErr}`);
+      setLocalError(
+        `#${queueNodeIds[0]}: ${formatOtaErrorWithCode(finishedErr, lang === 'uk')}`
+      );
       return;
     }
 
@@ -545,18 +746,40 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
         setIsUpdatingAll(false);
         return;
       }
+      if (mqttCloudService.ctrlState !== 'connected') {
+        setIsUpdatingAll(false);
+        mqttCloudService.openControlAuthModal(
+          () => {
+            setLocalError(null);
+            setIsUpdatingAll(true);
+          },
+          lang === 'uk' ? `Продовжити оновлення вузла #${nextNodeId}` : `Resume updating node #${nextNodeId}`
+        );
+        return;
+      }
       mqttCloudService.startOptimisticOta('node', nextNodeId, nodeMeta?.latestVer, nodeMeta?.name);
       mqttCloudService.sendNodeOtaCommand(nextNodeId).then((res) => {
         if (!res.ok) {
+          if (res.error === 'control_not_connected') {
+            setIsUpdatingAll(false);
+            mqttCloudService.openControlAuthModal(
+              () => {
+                setLocalError(null);
+                setIsUpdatingAll(true);
+              },
+              lang === 'uk' ? `Продовжити оновлення вузла #${nextNodeId}` : `Resume updating node #${nextNodeId}`
+            );
+            return;
+          }
           const err = res.error || 'node_ota_failed';
           mqttCloudService.setUnifiedOtaError('node', nextNodeId, err, nodeMeta?.name);
-          setLocalError(`Node ${nextNodeId} start error: ${err}`);
+          setLocalError(`#${nextNodeId}: ${formatOtaErrorWithCode(err, lang === 'uk')}`);
           setIsUpdatingAll(false);
         }
       }).catch((err) => {
         const msg = err?.message || String(err);
         mqttCloudService.setUnifiedOtaError('node', nextNodeId, msg, nodeMeta?.name);
-        setLocalError(`Node ${nextNodeId} start error: ${msg}`);
+        setLocalError(`#${nextNodeId}: ${formatOtaErrorWithCode(msg, lang === 'uk')}`);
         setIsUpdatingAll(false);
       });
     }
@@ -566,11 +789,19 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
     const updatable = nodes.filter((n) => n.hasUpdate && !n.isLegacyNoOta).map((n) => n.id);
     if (updatable.length === 0) return;
     setConfirmUpdateAllOpen(false);
-    mqttCloudService.runWithControlAuth(() => {
+    const startQueue = () => {
       setLocalError(null);
       setQueueNodeIds(updatable);
       setIsUpdatingAll(true);
-    }, lang === 'uk' ? 'Оновити всі вузли' : 'Update all nodes');
+    };
+    if (mqttCloudService.ctrlState !== 'connected') {
+      mqttCloudService.openControlAuthModal(
+        startQueue,
+        lang === 'uk' ? 'Оновити всі вузли' : 'Update all nodes'
+      );
+      return;
+    }
+    startQueue();
   };
 
   const cancelUpdateAll = () => {
@@ -741,6 +972,32 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
         onStopQueue={cancelUpdateAll}
       />
 
+      {/* Last Hub/Node OTA Status from <prefix>/hubs/<hubId>/ota/status */}
+      {(() => {
+        const latestHub = mqttCloudService.getLastTargetOtaStatus('hub', 1);
+        const latestEntries = Object.values(mqttCloudService.lastOtaStatusByTarget || {});
+        const latestAny = latestEntries
+          .filter((x) => x && (x.phase !== 'idle' || x.error))
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || latestHub;
+        if (!latestAny || (latestAny.phase === 'idle' && !latestAny.error)) return null;
+        const targetLabel =
+          latestAny.target === 'hub'
+            ? lang === 'uk' ? 'Хаб #1' : 'Hub #1'
+            : lang === 'uk' ? `Вузол #${latestAny.nodeId}` : `Node #${latestAny.nodeId}`;
+        return (
+          <div
+            className={`rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+              isDark ? 'bg-slate-900/60 border-slate-800 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-800'
+            }`}
+          >
+            <span className="font-semibold opacity-80">
+              {lang === 'uk' ? 'Останній статус ota/status' : 'Last ota/status'} · {targetLabel}
+            </span>
+            {renderLastOtaStatusChip(latestAny, lang, isDark)}
+          </div>
+        );
+      })()}
+
       {/* Compact dismissible queue notice (auto-clears after 2 min) */}
       {localError && (
         <div
@@ -892,6 +1149,15 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                                   : `Offline, last known version v${hubRow.version}`
                                 : t.nodeOffline}
                             </span>
+                          ) : hubRow.isCurrentKnownBad ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 flex items-center gap-1 font-bold">
+                              <ShieldAlert className="w-3 h-3 text-rose-400" />
+                              <span>{t.knownBadCurrentBadge}</span>
+                            </span>
+                          ) : hubRow.isLatestKnownBad ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold">
+                              {t.knownBadLatestBadge}
+                            </span>
                           ) : hubRow.isUpToDate ? (
                             <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-semibold">
                               <CheckCircle2 className="w-3 h-3" />
@@ -908,6 +1174,11 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                             </span>
                           ) : null}
                         </div>
+                        {hubRow.previousVersion && (
+                          <div className="text-[10px] font-mono text-amber-400/90">
+                            {t.rollbackCurrentLabel}: v{hubRow.version.replace(/^v/i, '')} → {t.rollbackPreviousLabel}: v{hubRow.previousVersion.replace(/^v/i, '')}
+                          </div>
+                        )}
                         {hubRow.buildDate && (
                           <div className="text-[10px] opacity-65 font-mono">
                             {t.buildDateLabel} {hubRow.buildDate}
@@ -949,6 +1220,11 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                             </div>
                           );
                         })()}
+                        {renderLastOtaStatusChip(
+                          mqttCloudService.getLastTargetOtaStatus('hub', 1),
+                          lang,
+                          isDark
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">
@@ -962,10 +1238,14 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                               mqttCloudService.isConfigComplete() &&
                               (mqttCloudService.connectionState !== 'connected' || mqttCloudService.allowOta)
                             ) {
-                              mqttCloudService.runWithControlAuth(
-                                () => setConfirmHubOtaOpen(true),
-                                lang === 'uk' ? 'Оновлення прошивки хаба' : 'Hub firmware update'
-                              );
+                              if (mqttCloudService.ctrlState !== 'connected') {
+                                mqttCloudService.openControlAuthModal(
+                                  () => setConfirmHubOtaOpen(true),
+                                  lang === 'uk' ? 'Оновлення прошивки хаба' : 'Hub firmware update'
+                                );
+                              } else {
+                                setConfirmHubOtaOpen(true);
+                              }
                             } else if (onTriggerHubOta) {
                               onTriggerHubOta();
                             }
@@ -979,6 +1259,35 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                           <ArrowUpCircle className="w-3.5 h-3.5" />
                           <span>{t.nodeUpdateBtn}</span>
                         </button>
+                        {hubRow.previousVersion && hubRow.previousVersion !== hubRow.version.replace(/^v/i, '') && (
+                          <button
+                            type="button"
+                            disabled={
+                              isCmdBlocked ||
+                              !hubRow.online ||
+                              isOtaInProgress ||
+                              isRollingBack ||
+                              !mqttCloudService.isConfigComplete() ||
+                              (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
+                            }
+                            onClick={() =>
+                              setRollbackTarget({
+                                isHub: true,
+                                name: hubRow.name,
+                                currentVersion: hubRow.version,
+                                previousVersion: hubRow.previousVersion!,
+                              })
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                              hubRow.isCurrentKnownBad
+                                ? 'border-rose-500/60 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300'
+                                : 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400'
+                            }`}
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{t.rollbackBtn}</span>
+                          </button>
+                        )}
                         {isCmdBlocked ? (
                           <span className={`text-[11px] max-w-[260px] text-right leading-snug ${isCmdSubBlocked ? 'text-rose-400' : 'text-amber-400'}`}>
                             {cmdBlockMessage}
@@ -1076,6 +1385,11 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                                 </div>
                               );
                             })()}
+                            {renderLastOtaStatusChip(
+                              mqttCloudService.getLastTargetOtaStatus('node', node.id),
+                              lang,
+                              isDark
+                            )}
                             {(() => {
                               const lastAttemptText = formatLastAttempt(
                                 otaAttemptHistory.getAttempt(`node_${node.id}`),
@@ -1137,6 +1451,15 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                                     : `Offline, last known version v${node.version}`
                                   : t.nodeOffline}
                               </span>
+                            ) : node.isCurrentKnownBad ? (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 flex items-center gap-1 font-bold">
+                                <ShieldAlert className="w-3 h-3 text-rose-400" />
+                                <span>{t.knownBadCurrentBadge}</span>
+                              </span>
+                            ) : node.isLatestKnownBad ? (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold">
+                                {t.knownBadLatestBadge}
+                              </span>
                             ) : node.isUpToDate ? (
                               <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-semibold">
                                 <CheckCircle2 className="w-3 h-3" />
@@ -1153,6 +1476,11 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                               </span>
                             ) : null}
                           </div>
+                          {node.previousVersion && !node.isLegacyNoOta && (
+                            <div className="text-[10px] font-mono text-amber-400/90">
+                              {t.rollbackCurrentLabel}: v{node.version.replace(/^v/i, '')} → {t.rollbackPreviousLabel}: v{node.previousVersion.replace(/^v/i, '')}
+                            </div>
+                          )}
                           {node.buildDate && (
                             <div className="text-[10px] opacity-65 font-mono">
                               {t.buildDateLabel} {node.buildDate}
@@ -1273,6 +1601,38 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                                 )}
                                 <span>{lang === 'uk' ? 'Примусово оновити через Wi-Fi' : 'Force update via Wi-Fi'}</span>
                               </button>
+                              {node.previousVersion && node.previousVersion !== node.version.replace(/^v/i, '') && (
+                                <button
+                                  type="button"
+                                  disabled={
+                                    isCmdBlocked ||
+                                    !paths.mesh ||
+                                    !node.imageKey ||
+                                    isOtaInProgress ||
+                                    isSubmitting ||
+                                    isRollingBack ||
+                                    !mqttCloudService.isConfigComplete() ||
+                                    (mqttCloudService.connectionState === 'connected' && !mqttCloudService.allowOta)
+                                  }
+                                  onClick={() =>
+                                    setRollbackTarget({
+                                      isHub: false,
+                                      nodeId: node.id,
+                                      name: node.name,
+                                      currentVersion: node.version,
+                                      previousVersion: node.previousVersion!,
+                                    })
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                    node.isCurrentKnownBad
+                                      ? 'border-rose-500/60 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300'
+                                      : 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400'
+                                  }`}
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>{t.rollbackBtn}</span>
+                                </button>
+                              )}
                             </>
                           )}
                           {isCmdBlocked ? (
@@ -1540,12 +1900,16 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                   const target = selectedNodeForOta;
                   const chosenPath = getEffectivePath(target);
                   setSelectedNodeForOta(null);
-                  mqttCloudService.runWithControlAuth(
-                    () => executeSingleNodeUpdate(target, chosenPath),
-                    lang === 'uk'
-                      ? `Оновлення вузла #${target.id} (${target.name})`
-                      : `Update node #${target.id} (${target.name})`
-                  );
+                  if (mqttCloudService.ctrlState !== 'connected') {
+                    mqttCloudService.openControlAuthModal(
+                      () => executeSingleNodeUpdate(target, chosenPath),
+                      lang === 'uk'
+                        ? `Оновлення вузла #${target.id} (${target.name})`
+                        : `Update node #${target.id} (${target.name})`
+                    );
+                  } else {
+                    void executeSingleNodeUpdate(target, chosenPath);
+                  }
                 }}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white transition-colors cursor-pointer shadow-md"
               >
@@ -1647,23 +2011,21 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                     setHubOtaNotice(targetBlock.message);
                     return;
                   }
-                  mqttCloudService.runWithControlAuth(() => {
+                  const doHubOta = () => {
                     mqttCloudService.startOptimisticOta('hub', 1, targetHub.latestVer, targetHub.name);
                     const sent = mqttCloudService.publishOtaUpdate();
                     if (!sent) {
+                      if (mqttCloudService.ctrlState !== 'connected') {
+                        mqttCloudService.openControlAuthModal(
+                          doHubOta,
+                          uk ? 'Оновлення прошивки хаба' : 'Hub firmware update'
+                        );
+                        return;
+                      }
                       const block = mqttCloudService.getCommandTargetBlockError(uk);
-                      mqttCloudService.setUnifiedOtaError(
-                        'hub',
-                        1,
-                        block?.code || (mqttCloudService.allowOta ? 'control_not_connected' : 'disabled'),
-                        targetHub.name
-                      );
-                      setHubOtaNotice(
-                        block?.message ||
-                          (uk
-                            ? 'Не вдалося надіслати команду OTA (перевірте allowOta та права керування).'
-                            : 'Could not send OTA command (check allowOta and control permissions).')
-                      );
+                      const errCode = block?.code || (mqttCloudService.allowOta ? 'hub_offline' : 'disabled');
+                      mqttCloudService.setUnifiedOtaError('hub', 1, errCode, targetHub.name);
+                      setHubOtaNotice(block?.message || formatOtaErrorWithCode(errCode, uk));
                       return;
                     }
                     setHubOtaNotice(
@@ -1671,11 +2033,66 @@ export const NodesOtaTab: React.FC<NodesOtaTabProps> = ({
                         ? 'Команду віддаленого OTA надіслано на Хаб по MQTT.'
                         : 'Remote OTA command sent to Hub via MQTT.'
                     );
-                  }, uk ? 'Оновлення прошивки хаба' : 'Hub firmware update');
+                  };
+                  if (mqttCloudService.ctrlState !== 'connected') {
+                    mqttCloudService.openControlAuthModal(
+                      doHubOta,
+                      uk ? 'Оновлення прошивки хаба' : 'Hub firmware update'
+                    );
+                  } else {
+                    doHubOta();
+                  }
                 }}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white transition-colors cursor-pointer shadow-md"
               >
                 {t.nodeOtaConfirmBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal for Firmware Rollback */}
+      {rollbackTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 shadow-2xl ${cardClass}`}>
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                <RotateCcw className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold">{t.rollbackConfirmTitle}</h3>
+                <p className="text-xs opacity-75">{rollbackTarget.name}</p>
+              </div>
+            </div>
+            <p className="text-xs leading-relaxed opacity-85">
+              {t.rollbackConfirmBody}
+            </p>
+            <div className="flex items-center justify-between text-xs font-mono p-2.5 rounded-lg bg-slate-950/40">
+              <span className="opacity-75">{t.rollbackCurrentLabel}: v{rollbackTarget.currentVersion.replace(/^v/i, '')}</span>
+              <span className="font-bold text-amber-400">
+                → {t.rollbackPreviousLabel}: v{rollbackTarget.previousVersion.replace(/^v/i, '')}
+              </span>
+            </div>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setRollbackTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {t.nodeOtaCancelBtn}
+              </button>
+              <button
+                type="button"
+                disabled={isRollingBack}
+                onClick={() => {
+                  const target = rollbackTarget;
+                  setRollbackTarget(null);
+                  executeRollback(target);
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white transition-colors cursor-pointer shadow-md disabled:opacity-60"
+              >
+                {t.rollbackConfirmBtn}
               </button>
             </div>
           </div>

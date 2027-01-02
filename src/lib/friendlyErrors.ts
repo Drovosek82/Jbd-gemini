@@ -283,6 +283,18 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       techDetail,
     };
   }
+  if (low.includes('hub_offline')) {
+    return {
+      title: uk ? 'Хаб офлайн' : 'Hub is offline',
+      whatHappened: uk
+        ? 'Хаб втратив підключення до Wi-Fi або MQTT-брокера (код: hub_offline).'
+        : 'The Hub lost Wi-Fi or MQTT broker connectivity (code: hub_offline).',
+      whatToDo: uk
+        ? 'Перевірте живлення хаба, домашній Wi-Fi роутер і доступ до інтернету, потім повторіть спробу.'
+        : 'Check Hub power, Wi-Fi router, and internet access, then retry.',
+      techDetail,
+    };
+  }
   if (low.includes('clock_not_synced')) {
     return {
       title: uk ? 'Годинник хаба ще не синхронізований' : 'The Hub clock is not synced yet',
@@ -355,6 +367,30 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       techDetail,
     };
   }
+  if (low.includes('no_previous_version')) {
+    return {
+      title: uk ? 'Немає попередньої версії для відкату' : 'No previous version for rollback',
+      whatHappened: uk
+        ? 'У manifest.json відсутнє поле previousVersion або посилання на попередній бінарник.'
+        : 'manifest.json does not contain previousVersion or a valid binary URL.',
+      whatToDo: uk
+        ? 'Зачекайте наступної збірки прошивки в CI або прошийте потрібну версію через USB.'
+        : 'Wait for the next CI firmware build or flash the required version via USB.',
+      techDetail,
+    };
+  }
+  if (low.includes('already_on_previous')) {
+    return {
+      title: uk ? 'Вже встановлено попередню версію' : 'Already on previous version',
+      whatHappened: uk
+        ? 'Плата вже працює на тій версії, що вказана в previousVersion.'
+        : 'The board is already running the version listed in previousVersion.',
+      whatToDo: uk
+        ? 'Відкат не потрібен.'
+        : 'No rollback is required.',
+      techDetail,
+    };
+  }
   if (low.includes('unknown_image_key')) {
     return {
       title: uk ? 'Невідомий тип прошивки плати' : 'Unknown firmware imageKey',
@@ -388,6 +424,30 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       whatToDo: uk
         ? 'Переконайтеся, що на хабі ESP32-S3 увімкнено PSRAM (OPI), або перезавантажте хаб і спробуйте ще раз.'
         : 'Ensure OPI PSRAM is enabled on the ESP32-S3 Hub, or reboot the Hub and try again.',
+      techDetail,
+    };
+  }
+  if (low.includes('heap') || low.includes('out_of_memory') || low.includes('low_mem')) {
+    return {
+      title: uk ? 'Недостатньо оперативної пам’яті (heap)' : 'Insufficient RAM (heap)',
+      whatHappened: uk
+        ? 'На платі забракло суцільної вільної пам’яті для завантаження прошивки або TLS-сесії.'
+        : 'The board did not have enough contiguous free RAM for the firmware download or TLS session.',
+      whatToDo: uk
+        ? 'Перезавантажте плату, щоб звільнити пам’ять, і повторіть спробу або оновіть локально (Wi-Fi/USB).'
+        : 'Reboot the board to free RAM and retry, or update locally (Wi-Fi/USB).',
+      techDetail,
+    };
+  }
+  if (low.includes('tls') || low.includes('ssl') || low.includes('cert')) {
+    return {
+      title: uk ? 'Помилка TLS/HTTPS-з’єднання' : 'TLS/HTTPS connection error',
+      whatHappened: uk
+        ? 'Не вдалося встановити захищене HTTPS-з’єднання з сервером прошивок (TLS/сертифікат/час NTP).'
+        : 'Could not establish a secure HTTPS connection to the firmware server (TLS/certificate/NTP time).',
+      whatToDo: uk
+        ? 'Перевірте інтернет/DNS та синхронізацію часу (NTP) на платі, перезавантажте її і повторіть спробу.'
+        : 'Check internet/DNS and NTP time sync on the board, reboot it, and try again.',
       techDetail,
     };
   }
@@ -528,4 +588,44 @@ export function getFriendlyError(input: FriendlyErrorInput): FriendlyErrorInfo {
       : 'Check the Hub internet connection and device power, then try again.',
     techDetail,
   };
+}
+
+export function formatOtaErrorWithCode(rawError: string, uk: boolean): string {
+  const code = String(rawError || '').trim();
+  if (!code) return uk ? 'Невідома помилка' : 'Unknown error';
+  const low = code.toLowerCase();
+  if (low === 'disabled' || low.includes('disabled') || low.includes('allowota')) {
+    return uk ? `Віддалене OTA вимкнено (${code})` : `Remote OTA disabled (${code})`;
+  }
+  if (low.includes('hub_offline')) {
+    return uk ? `Хаб офлайн (${code})` : `Hub offline (${code})`;
+  }
+  if (low.includes('node_offline') || low.includes('node_unreachable')) {
+    return uk ? `Вузол офлайн (${code})` : `Node offline (${code})`;
+  }
+  if (low.includes('unknown_image_key')) {
+    return uk ? `Невідомий тип прошивки (${code})` : `Unknown imageKey (${code})`;
+  }
+  if (low.includes('already_latest')) {
+    return uk ? `Вже остання версія (${code})` : `Already latest (${code})`;
+  }
+  if (low.includes('no_previous_version')) {
+    return uk ? `Немає попередньої версії (${code})` : `No previous version (${code})`;
+  }
+  if (low.includes('already_on_previous')) {
+    return uk ? `Вже на попередній версії (${code})` : `Already on previous (${code})`;
+  }
+  if (low.includes('tls') || low.includes('ssl') || low.includes('cert')) {
+    return uk ? `Помилка TLS/HTTPS (${code})` : `TLS/HTTPS error (${code})`;
+  }
+  if (low.includes('heap') || low.includes('psram') || low.includes('out_of_memory')) {
+    return uk ? `Недостатньо пам’яті (${code})` : `Low memory (${code})`;
+  }
+  if (low.includes('ota_in_progress')) {
+    return uk ? `Оновлення вже триває (${code})` : `Update in progress (${code})`;
+  }
+  if (low.includes('invalid_node')) {
+    return uk ? `Некоректний номер вузла (${code})` : `Invalid node (${code})`;
+  }
+  return code;
 }

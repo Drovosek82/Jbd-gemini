@@ -3,6 +3,7 @@ import {
   FirmwareManifest,
   FirmwareRole,
   ManifestImageEntry,
+  ManifestRollbackEntry,
 } from './espWebFlasher';
 import {
   esp32WifiService,
@@ -51,6 +52,10 @@ export interface DeviceFirmwareStatus {
   notesLang?: 'uk' | 'en';
   appUrl?: string;
   appMd5?: string;
+  previousVersion?: ManifestRollbackEntry;
+  history?: ManifestRollbackEntry[];
+  isLatestKnownBad?: boolean;
+  isCurrentKnownBad?: boolean;
   status: DeviceUpdateStatusKind;
   online: boolean;
   source: 'wifi' | 'mqtt' | 'saved';
@@ -195,6 +200,24 @@ export function resolveLocalizedNotes(
   return { text: '', isFallbackLang: false, originalLang: null };
 }
 
+function normalizeRollbackEntry(raw: any): ManifestRollbackEntry | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const version = String(raw.version || '').trim();
+  const appUrl = String(raw.appUrl || '').trim();
+  if (!version || !appUrl) return undefined;
+  return {
+    version,
+    date: raw.date ? String(raw.date) : undefined,
+    appUrl,
+    mergedUrl: raw.mergedUrl ? String(raw.mergedUrl) : undefined,
+    sizeApp: typeof raw.sizeApp === 'number' ? raw.sizeApp : undefined,
+    sizeMerged: typeof raw.sizeMerged === 'number' ? raw.sizeMerged : undefined,
+    sha256App: raw.sha256App ? String(raw.sha256App) : undefined,
+    sha256Merged: raw.sha256Merged ? String(raw.sha256Merged) : undefined,
+    appMd5: raw.appMd5 ? String(raw.appMd5) : undefined,
+  };
+}
+
 function parseManifestResponse(data: any): FirmwareManifest | null {
   if (!data || typeof data !== 'object') return null;
   const images: Record<string, ManifestImageEntry> = {};
@@ -202,20 +225,42 @@ function parseManifestResponse(data: any): FirmwareManifest | null {
   if (data.images && typeof data.images === 'object') {
     for (const [k, v] of Object.entries<any>(data.images)) {
       if (v && (v.mergedUrl || v.appUrl || v.version)) {
-        images[k] = v as ManifestImageEntry;
+        images[k] = { ...(v as ManifestImageEntry) };
       }
     }
   }
   for (const [k, v] of Object.entries<any>(data)) {
-    if (k.startsWith('jbd_') && v?.latest && !images[k]) {
-      images[k] = v.latest as ManifestImageEntry;
+    if (!k.startsWith('jbd_') || !v || typeof v !== 'object') continue;
+    if (v.latest && !images[k]) {
+      images[k] = { ...(v.latest as ManifestImageEntry) };
+    }
+    if (images[k]) {
+      const prev = normalizeRollbackEntry(v.previousVersion ?? images[k].previousVersion);
+      if (prev) images[k].previousVersion = prev;
+      const rawHist = Array.isArray(v.history)
+        ? v.history
+        : Array.isArray(images[k].history)
+        ? images[k].history
+        : [];
+      const hist = rawHist
+        .map(normalizeRollbackEntry)
+        .filter((x: ManifestRollbackEntry | undefined): x is ManifestRollbackEntry => Boolean(x))
+        .slice(0, 3);
+      if (hist.length > 0) images[k].history = hist;
     }
   }
   if (Object.keys(images).length === 0) return null;
 
+  const knownBadVersions = Array.isArray(data.knownBadVersions)
+    ? data.knownBadVersions
+        .map((v: unknown) => String(v || '').trim().replace(/^v/i, ''))
+        .filter((v: string) => v.length > 0)
+    : [];
+
   return {
     version: String(data.version || Object.values(images)[0]?.version || ''),
     generatedAt: data.generatedAt ? String(data.generatedAt) : undefined,
+    knownBadVersions,
     images,
   };
 }
@@ -563,6 +608,14 @@ class FirmwareUpdatesService {
   /**
    * Evaluate status for a single (imageKey, currentVersion) against manifest
    */
+  public isKnownBadVersion(version?: string | null): boolean {
+    const clean = String(version || '').trim().replace(/^v/i, '');
+    if (!clean || !this.manifest?.knownBadVersions?.length) return false;
+    return this.manifest.knownBadVersions.some(
+      (b) => String(b).trim().replace(/^v/i, '') === clean
+    );
+  }
+
   public evaluateVersion(
     imageKey?: string | null,
     currentVersion?: string | null
@@ -576,6 +629,10 @@ class FirmwareUpdatesService {
     notesLang?: 'uk' | 'en';
     appUrl?: string;
     appMd5?: string;
+    previousVersion?: ManifestRollbackEntry;
+    history?: ManifestRollbackEntry[];
+    isLatestKnownBad: boolean;
+    isCurrentKnownBad: boolean;
   } {
     const key = (imageKey || '').trim();
     const curVer = (currentVersion || '').trim();
@@ -591,6 +648,14 @@ class FirmwareUpdatesService {
       notesEn: entry?.notesEn,
       notesLang: entry?.notesLang,
     };
+    const isLatestKnownBad = this.isKnownBadVersion(latestVer);
+    const isCurrentKnownBad = this.isKnownBadVersion(curVer);
+    const rollbackMeta = {
+      previousVersion: entry?.previousVersion,
+      history: entry?.history,
+      isLatestKnownBad,
+      isCurrentKnownBad,
+    };
 
     // Unknown if imageKey is missing or current version isn't a valid numeric version
     if (!key || !parseNumericVersion(curVer)) {
@@ -601,6 +666,7 @@ class FirmwareUpdatesService {
         ...notesMeta,
         appUrl: entry?.appUrl,
         appMd5: entry?.appMd5,
+        ...rollbackMeta,
       };
     }
 
@@ -613,6 +679,7 @@ class FirmwareUpdatesService {
         ...notesMeta,
         appUrl: entry?.appUrl,
         appMd5: entry?.appMd5,
+        ...rollbackMeta,
       };
     }
 
@@ -625,16 +692,22 @@ class FirmwareUpdatesService {
         ...notesMeta,
         appUrl: entry.appUrl,
         appMd5: entry.appMd5,
+        ...rollbackMeta,
       };
     }
 
+    // Never offer updating to a known-bad version listed in manifest.knownBadVersions
+    const status: DeviceUpdateStatusKind =
+      cmp > 0 && !isLatestKnownBad ? 'update' : 'uptodate';
+
     return {
-      status: cmp > 0 ? 'update' : 'uptodate',
+      status,
       latestVersion: latestVer,
       buildDate,
       ...notesMeta,
       appUrl: entry.appUrl,
       appMd5: entry.appMd5,
+      ...rollbackMeta,
     };
   }
 
@@ -695,6 +768,10 @@ class FirmwareUpdatesService {
       notesLang: hubEv.notesLang,
       appUrl: hubEv.appUrl,
       appMd5: hubEv.appMd5,
+      previousVersion: hubEv.previousVersion,
+      history: hubEv.history,
+      isLatestKnownBad: hubEv.isLatestKnownBad,
+      isCurrentKnownBad: hubEv.isCurrentKnownBad,
       status: hubEv.status,
       online: true,
       source: activeSource,
@@ -730,6 +807,10 @@ class FirmwareUpdatesService {
         notesLang: ev.notesLang,
         appUrl: ev.appUrl,
         appMd5: ev.appMd5,
+        previousVersion: ev.previousVersion,
+        history: ev.history,
+        isLatestKnownBad: ev.isLatestKnownBad,
+        isCurrentKnownBad: ev.isCurrentKnownBad,
         status: ev.status,
         online: true,
         source: activeSource,

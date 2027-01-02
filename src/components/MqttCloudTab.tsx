@@ -29,7 +29,7 @@ import {
   validateMqttPrefixInput,
   validateMqttWsPort,
 } from '../lib/mqttCloudService';
-import { langManager } from '../lib/i18n';
+import { langManager, translations } from '../lib/i18n';
 import { HubOtaStatusBanner, formatHubOtaStateLabel } from './HubOtaStatusBanner';
 import { LegacyMqttBanner } from './LegacyMqttBanner';
 import { MqttCloudControlPanel } from './MqttCloudControlPanel';
@@ -331,10 +331,20 @@ export const MqttCloudTab: React.FC<MqttCloudTabProps> = ({ boardIp, isDark }) =
             <p className="text-xs text-rose-400 font-medium">{mqttCloudService.lastError}</p>
           )}
           {mqttCloudService.lastParseError && (
-            <p className="text-xs text-amber-400 font-medium">
-              {uk ? 'Помилка JSON /state: ' : 'JSON /state error: '}
-              {mqttCloudService.lastParseError}
-            </p>
+            <div className="text-xs text-amber-400 font-medium space-y-0.5">
+              <div>
+                {translations[lang].cloudData.hubDataError}
+                {' — '}
+                <span className="opacity-85 font-normal">
+                  {translations[lang].cloudData.hubDataErrorHint}
+                </span>
+              </div>
+              {mqttCloudService.lastParseErrorDetail && (
+                <div className="text-[11px] font-mono opacity-75 break-all">
+                  {mqttCloudService.lastParseErrorDetail}
+                </div>
+              )}
+            </div>
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">

@@ -642,7 +642,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
   const [wifiPass, setWifiPass] = useState('');
   const [showWifiPass, setShowWifiPass] = useState(false);
   const [boardIp, setBoardIp] = useState<string>(() => loadSavedBoardAddress());
-  const [wifiTestState, setWifiTestState] = useState<'idle' | 'checking' | 'ok' | 'fail'>('idle');
+  const [wifiTestState, setWifiTestState] = useState<'idle' | 'checking' | 'ok' | 'fail' | 'mixed_content'>('idle');
   const [wifiTestDetail, setWifiTestDetail] = useState('');
 
   // MQTT settings (default port 8084)
@@ -1178,6 +1178,11 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
     }
   };
 
+  const isHttpsPage =
+    typeof window !== 'undefined' && window.location.protocol === 'https:';
+  const isLocalBoardHost = (ip: string) =>
+    /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(ip.trim());
+
   const handleTestWifiBoard = async () => {
     const cleanIp = boardIp.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
     if (!cleanIp) {
@@ -1186,6 +1191,15 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
         uk
           ? 'Вкажіть IP-адресу плати (наприклад 192.168.1.100 або 192.168.4.1).'
           : 'Enter the board IP address (for example 192.168.1.100 or 192.168.4.1).'
+      );
+      return;
+    }
+    if (isHttpsPage && !isLocalBoardHost(cleanIp)) {
+      setWifiTestState('mixed_content');
+      setWifiTestDetail(
+        uk
+          ? 'Браузер блокує прямий HTTP-запит з HTTPS-сторінки. Відкрийте веб-інтерфейс окремо або використовуйте хмару.'
+          : 'Browser blocks direct HTTP requests from an HTTPS page. Open the web UI separately or use the cloud.'
       );
       return;
     }
@@ -1203,8 +1217,8 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
       setWifiTestState('fail');
       setWifiTestDetail(
         uk
-          ? 'Перевірте, чи плата під живленням і чи правильний пароль Wi-Fi.'
-          : 'Check that the board is powered on and the Wi-Fi password is correct.'
+          ? 'Плата не відповіла на локальний запит. Перевірте живлення та що телефон і плата в одній мережі, або скористайтеся хмарою.'
+          : 'Board did not respond to the local request. Check power and that your device is on the same network, or use the cloud.'
       );
     }
   };
@@ -1682,7 +1696,7 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
       setHubOtaNotice(targetBlock.message);
       return;
     }
-    mqttCloudService.runWithControlAuth(() => {
+    const doPublish = () => {
       mqttCloudService.startOptimisticOta('hub', 1, expectedVer);
       const sent = mqttCloudService.publishOtaUpdate();
       if (sent) {
@@ -1691,16 +1705,31 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
             ? 'Команду оновлення (OTA) надіслано на Хаб по MQTT.'
             : 'OTA update command sent to Hub via MQTT.'
         );
+      } else if (mqttCloudService.ctrlState !== 'connected') {
+        mqttCloudService.openControlAuthModal(
+          doPublish,
+          uk ? 'Оновлення прошивки хаба' : 'Hub firmware update'
+        );
       } else {
         const block = mqttCloudService.getCommandTargetBlockError(uk);
+        const errCode = block?.code || (mqttCloudService.allowOta ? 'hub_offline' : 'disabled');
+        mqttCloudService.setUnifiedOtaError('hub', 1, errCode);
         setHubOtaNotice(
           block?.message ||
             (uk
-              ? 'Не вдалося надіслати OTA (перевірте дозвіл allowOta та вхід керування).'
-              : 'Could not send OTA (check allowOta and control sign-in).')
+              ? `Не вдалося надіслати OTA (код: ${errCode}).`
+              : `Could not send OTA (code: ${errCode}).`)
         );
       }
-    }, uk ? 'Оновлення прошивки хаба' : 'Hub firmware update');
+    };
+    if (mqttCloudService.ctrlState !== 'connected') {
+      mqttCloudService.openControlAuthModal(
+        doPublish,
+        uk ? 'Оновлення прошивки хаба' : 'Hub firmware update'
+      );
+      return;
+    }
+    doPublish();
   };
 
   const handleLocalFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -3507,9 +3536,13 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                     uk={uk}
                   />
                   <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    {uk
-                      ? 'Плата має бути в тій самій мережі, що й телефон або комп’ютер. Натисніть «Перевірити зв’язок».'
-                      : 'The board must be on the same network as your phone or computer. Click "Test connection".'}
+                    {isHttpsPage && !isLocalBoardHost(boardIp)
+                      ? uk
+                        ? 'Браузер блокує прямий HTTP-запит з HTTPS-сторінки. Відкрийте веб-інтерфейс окремо або використовуйте хмару. Цей крок не блокує перехід далі.'
+                        : 'Browser blocks direct HTTP requests from an HTTPS page. Open the web UI separately or use the cloud. This step does not block continuing.'
+                      : uk
+                        ? 'Плата має бути в тій самій мережі, що й телефон або комп’ютер. Натисніть «Перевірити зв’язок» або відкрийте веб-інтерфейс.'
+                        : 'The board must be on the same network as your phone or computer. Click "Test connection" or open the web UI.'}
                   </p>
                   <div className="flex flex-col sm:flex-row sm:items-end gap-3">
                     <div className="flex-1 space-y-1.5">
@@ -3528,29 +3561,63 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                         className={`${inputClass} font-mono tabular-nums`}
                       />
                     </div>
-                    <button
-                      type="button"
-                      disabled={wifiTestState === 'checking'}
-                      onClick={handleTestWifiBoard}
-                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
-                    >
-                      {wifiTestState === 'checking' ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Wifi className="w-4 h-4" />
-                      )}
-                      <span>{uk ? 'Перевірити зв’язок' : 'Test connection'}</span>
-                    </button>
-                    <a
-                      href={boardUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[44px] px-4 py-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
-                      style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
-                    >
-                      <ExternalLink className="w-4 h-4 text-cyan-500" aria-hidden="true" />
-                      <span>{uk ? 'Веб-інтерфейс' : 'Web UI'}</span>
-                    </a>
+                    {isHttpsPage && !isLocalBoardHost(boardIp) ? (
+                      <a
+                        href={boardUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => {
+                          const cleanIp = boardIp.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+                          if (!cleanIp) return;
+                          setWifiTestState('ok');
+                          setWifiTestDetail(
+                            uk
+                              ? `Веб-інтерфейс http://${cleanIp} відкрито у новій вкладці.`
+                              : `Web UI http://${cleanIp} opened in a new tab.`
+                          );
+                        }}
+                        className="min-h-[44px] px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0"
+                      >
+                        <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                        <span>{uk ? 'Веб-інтерфейс' : 'Web UI'}</span>
+                      </a>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={wifiTestState === 'checking'}
+                          onClick={handleTestWifiBoard}
+                          className="min-h-[44px] px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
+                        >
+                          {wifiTestState === 'checking' ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Wifi className="w-4 h-4" />
+                          )}
+                          <span>{uk ? 'Перевірити зв’язок' : 'Test connection'}</span>
+                        </button>
+                        <a
+                          href={boardUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            const cleanIp = boardIp.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+                            if (!cleanIp) return;
+                            setWifiTestState('ok');
+                            setWifiTestDetail(
+                              uk
+                                ? `Веб-інтерфейс http://${cleanIp} відкрито у новій вкладці.`
+                                : `Web UI http://${cleanIp} opened in a new tab.`
+                            );
+                          }}
+                          className="min-h-[44px] px-4 py-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
+                          style={{ borderColor: 'var(--border-card)', color: 'var(--text-primary)' }}
+                        >
+                          <ExternalLink className="w-4 h-4 text-cyan-500" aria-hidden="true" />
+                          <span>{uk ? 'Веб-інтерфейс' : 'Web UI'}</span>
+                        </a>
+                      </>
+                    )}
                   </div>
 
                   {wifiTestState === 'ok' && (
@@ -3565,6 +3632,23 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                       <span>{wifiTestDetail}</span>
                     </div>
                   )}
+                  {(wifiTestState === 'mixed_content' || (isHttpsPage && !isLocalBoardHost(boardIp) && wifiTestState === 'idle')) && (
+                    <div
+                      className={`rounded-xl border p-3.5 text-xs font-semibold flex items-start gap-2 ${
+                        isDark
+                          ? 'bg-amber-950/35 border-amber-700/50 text-amber-200'
+                          : 'bg-amber-50 border-amber-200 text-amber-900'
+                      }`}
+                    >
+                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        {wifiTestDetail ||
+                          (uk
+                            ? 'Браузер блокує прямий HTTP-запит з HTTPS-сторінки. Відкрийте веб-інтерфейс окремо або використовуйте хмару.'
+                            : 'Browser blocks direct HTTP requests from an HTTPS page. Open the web UI separately or use the cloud.')}
+                      </span>
+                    </div>
+                  )}
                   {wifiTestState === 'fail' && (
                     <div
                       className={`rounded-xl border p-3.5 text-xs font-semibold flex items-start gap-2 ${
@@ -3577,8 +3661,8 @@ export const BoardsPage: React.FC<BoardsPageProps> = ({ requestedState }) => {
                       <span>
                         {wifiTestDetail ||
                           (uk
-                            ? 'Перевірте, чи плата під живленням і чи правильний пароль.'
-                            : 'Check that the board is powered on and the password is correct.')}
+                            ? 'Плата не відповіла на локальний запит. Перевірте живлення та мережу або використовуйте хмару.'
+                            : 'Board did not respond to the local request. Check power and network or use the cloud.')}
                       </span>
                     </div>
                   )}

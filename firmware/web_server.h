@@ -3625,6 +3625,46 @@ inline void initWebServer() {
 #endif
   });
   server.on("/api/ota/clear",   HTTP_OPTIONS, handleOptions);
+  server.on("/api/ota/rollback", HTTP_POST, []() {
+    markWebActivity();
+    sendCorsHeaders();
+#if defined(FW_ROLE_HUB) && !defined(BOARD_C3)
+    if (!mqttAllowOta) {
+      server.send(403, "application/json", "{\"ok\":false,\"error\":\"disabled\"}");
+      return;
+    }
+    if (hubNodeOtaActive || mqttOtaRequested) {
+      server.send(409, "application/json", "{\"ok\":false,\"error\":\"ota_in_progress\"}");
+      return;
+    }
+    int targetNode = 0;
+    if (server.hasArg("plain") && server.arg("plain").length() > 0) {
+      StaticJsonDocument<128> reqDoc;
+      if (!deserializeJson(reqDoc, server.arg("plain"))) {
+        targetNode = reqDoc["node"] | 0;
+      }
+    } else if (server.hasArg("node")) {
+      targetNode = server.arg("node").toInt();
+    }
+    if (targetNode >= 2 && targetNode <= MESH_MAX_NODES) {
+      String cmdId = "web_rbk_" + String(millis());
+      bool started = startHubNodeOta((uint8_t)targetNode, cmdId, nullptr, false, true, true);
+      server.send(started ? 200 : 400, "application/json", started ? "{\"ok\":true,\"target\":\"node\",\"rollback\":true}" : "{\"ok\":false,\"error\":\"rollback_start_failed\"}");
+      return;
+    }
+    if (targetNode == 0 || targetNode == 1) {
+      otaStatusRollback = true;
+      mqttOtaIsRollback = true;
+      mqttOtaRequested = true;
+      server.send(200, "application/json", "{\"ok\":true,\"target\":\"hub\",\"rollback\":true}");
+      return;
+    }
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid_node\"}");
+#else
+    server.send(403, "application/json", "{\"ok\":false,\"error\":\"hub_only\"}");
+#endif
+  });
+  server.on("/api/ota/rollback", HTTP_OPTIONS, handleOptions);
   server.on("/api/diag",        HTTP_GET,     handleApiDiag);
   server.on("/api/diag",        HTTP_OPTIONS, handleOptions);
   server.on("/api/diag/events", HTTP_GET,     handleApiDiagEvents);
