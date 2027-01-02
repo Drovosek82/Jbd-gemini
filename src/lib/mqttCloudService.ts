@@ -3129,7 +3129,10 @@ class MqttCloudService {
       return { ok: false, error: wsPortErr };
     }
 
-    if (opts?.ensureReader !== false && this.connectionState !== 'connected') {
+    if (
+      opts?.ensureReader !== false &&
+      (this.connectionState !== 'connected' || !this.client?.connected)
+    ) {
       this.ctrlState = 'connecting';
       this.ctrlError = null;
       this.notify();

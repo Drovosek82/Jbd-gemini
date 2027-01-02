@@ -12,6 +12,7 @@ import {
   BatteryCharging,
   Link2,
   Unlink2,
+  Lock,
 } from 'lucide-react';
 import {
   esp32WifiService,
@@ -40,7 +41,13 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
   const [confirmUnbindNodeId, setConfirmUnbindNodeId] = useState<number | null>(null);
   const [bindBusyNodeId, setBindBusyNodeId] = useState<number | null>(null);
   const [selectedBindSlots, setSelectedBindSlots] = useState<Record<string, number>>({});
-  const [bindFeedback, setBindFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [bindFeedback, setBindFeedback] = useState<{
+    ok: boolean;
+    text: string;
+    errorCode?: string;
+    retryAction?: () => Promise<void>;
+    retryLabel?: string;
+  } | null>(null);
 
   useEffect(() => {
     const u1 = esp32WifiService.subscribe(() => setTick((v) => v + 1));
@@ -62,6 +69,7 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
 
   const uk = langManager.lang === 'uk';
   const ds = translations[langManager.lang].fleetHome.deviceStatus;
+  const tAuth = translations[langManager.lang].controlAuth;
   const isWifi = esp32WifiService.isConnected() && !esp32WifiService.isDemoMode;
   const isMqtt = mqttCloudService.connectionState === 'connected' && !esp32WifiService.isDemoMode;
   const isMqttControlMode = isMqtt && !isWifi;
@@ -175,13 +183,28 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
     return err || (uk ? 'Помилка команди' : 'Command failed');
   };
 
+  const openControlAuthForRetry = (
+    retryAction?: () => Promise<void>,
+    retryLabel?: string
+  ) => {
+    if (retryAction) {
+      mqttCloudService.runWithControlAuth(() => {
+        void retryAction();
+      }, retryLabel);
+    } else {
+      mqttCloudService.openControlAuthModal();
+    }
+  };
+
   const handleBindNode = async (nodeId: number, mac: string) => {
     if (!mac) return;
     setBindBusyNodeId(nodeId);
     setBindFeedback(null);
     setForgetError(null);
     try {
-      if (isMqttControlMode) {
+      const liveWifi = esp32WifiService.isConnected() && !esp32WifiService.isDemoMode;
+      const liveMqtt = mqttCloudService.connectionState === 'connected' && !esp32WifiService.isDemoMode;
+      if (liveMqtt && !liveWifi) {
         const res = await mqttCloudService.sendBindNodeCommand(nodeId, mac);
         if (res.ok) {
           setBindFeedback({
@@ -190,8 +213,17 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
               ? (uk ? `Вузол #${nodeId} прив’язано до вибраного хаба` : `Node #${nodeId} bound to selected Hub`)
               : (uk ? `Збережено локально на хабі (очікує ACK від вузла #${nodeId})` : `Saved locally on Hub (awaiting node #${nodeId} ACK)`),
           });
+        } else if (res.error === 'control_not_connected') {
+          const retryLabel = uk ? `Прив’язати до #${nodeId}` : `Bind to #${nodeId}`;
+          setBindFeedback({
+            ok: false,
+            text: formatBindError(res.error),
+            errorCode: res.error,
+            retryLabel,
+            retryAction: () => handleBindNode(nodeId, mac),
+          });
         } else {
-          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+          setBindFeedback({ ok: false, text: formatBindError(res.error), errorCode: res.error });
         }
       } else {
         const res = await esp32WifiService.bindNode(nodeId, mac);
@@ -202,9 +234,9 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
               ? (uk ? `Вузол #${nodeId} прив’язано до вибраного хаба` : `Node #${nodeId} bound to selected Hub`)
               : (uk ? `Збережено локально на хабі (очікує ACK від вузла #${nodeId})` : `Saved locally on Hub (awaiting node #${nodeId} ACK)`),
           });
-          if (isWifi) await esp32WifiService.fetchDevices();
+          if (liveWifi) await esp32WifiService.fetchDevices();
         } else {
-          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+          setBindFeedback({ ok: false, text: formatBindError(res.error), errorCode: res.error });
         }
       }
     } finally {
@@ -217,7 +249,9 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
     setBindFeedback(null);
     setForgetError(null);
     try {
-      if (isMqttControlMode) {
+      const liveWifi = esp32WifiService.isConnected() && !esp32WifiService.isDemoMode;
+      const liveMqtt = mqttCloudService.connectionState === 'connected' && !esp32WifiService.isDemoMode;
+      if (liveMqtt && !liveWifi) {
         const res = await mqttCloudService.sendUnbindNodeCommand(nodeId);
         setConfirmUnbindNodeId(null);
         if (res.ok) {
@@ -225,8 +259,17 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
             ok: true,
             text: uk ? `Вузол #${nodeId} відв’язано від вибраного хаба` : `Node #${nodeId} unbound from selected Hub`,
           });
+        } else if (res.error === 'control_not_connected') {
+          const retryLabel = uk ? `Відв’язати #${nodeId}` : `Unbind #${nodeId}`;
+          setBindFeedback({
+            ok: false,
+            text: formatBindError(res.error),
+            errorCode: res.error,
+            retryLabel,
+            retryAction: () => handleConfirmUnbind(nodeId),
+          });
         } else {
-          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+          setBindFeedback({ ok: false, text: formatBindError(res.error), errorCode: res.error });
         }
       } else {
         const res = await esp32WifiService.unbindNode(nodeId);
@@ -236,9 +279,9 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
             ok: true,
             text: uk ? `Вузол #${nodeId} відв’язано від вибраного хаба` : `Node #${nodeId} unbound from selected Hub`,
           });
-          if (isWifi) await esp32WifiService.fetchDevices();
+          if (liveWifi) await esp32WifiService.fetchDevices();
         } else {
-          setBindFeedback({ ok: false, text: formatBindError(res.error) });
+          setBindFeedback({ ok: false, text: formatBindError(res.error), errorCode: res.error });
         }
       }
     } finally {
@@ -379,16 +422,52 @@ export const DevicesPage: React.FC<DevicesPageProps> = ({ onBack }) => {
       {bindFeedback && (
         <div
           role={bindFeedback.ok ? 'status' : 'alert'}
-          className={`rounded-xl border px-4 py-2.5 text-xs flex items-center justify-between gap-2 ${
+          className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
             bindFeedback.ok
               ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200'
               : 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-200'
           }`}
         >
-          <span>{bindFeedback.text}</span>
-          <button type="button" onClick={() => setBindFeedback(null)} className="font-bold cursor-pointer">
-            ×
-          </button>
+          {!bindFeedback.ok && bindFeedback.errorCode === 'control_not_connected' ? (
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => openControlAuthForRetry(bindFeedback.retryAction, bindFeedback.retryLabel)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  openControlAuthForRetry(bindFeedback.retryAction, bindFeedback.retryLabel);
+                }
+              }}
+              className="flex-1 min-w-0 cursor-pointer underline underline-offset-2 decoration-rose-400/70 hover:decoration-rose-400 focus:outline-none focus:ring-2 focus:ring-amber-400/60 rounded"
+            >
+              <span className="font-semibold">{bindFeedback.text}</span>
+              <span className="ml-1.5 opacity-90">— {tAuth.tapToSignIn}</span>
+            </div>
+          ) : (
+            <span className="flex-1 min-w-0">{bindFeedback.text}</span>
+          )}
+
+          <div className="flex items-center gap-2 shrink-0">
+            {!bindFeedback.ok && bindFeedback.errorCode === 'control_not_connected' && (
+              <button
+                type="button"
+                onClick={() => openControlAuthForRetry(bindFeedback.retryAction, bindFeedback.retryLabel)}
+                className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>{tAuth.signInToControl}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setBindFeedback(null)}
+              className="font-bold cursor-pointer px-1"
+              aria-label={uk ? 'Закрити' : 'Close'}
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
 

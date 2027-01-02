@@ -999,6 +999,8 @@ export const translations = {
         'Окремий обліковий запис для надсилання команд керування. Пароль не зберігається в браузері й запитується щоразу перед перемиканням ключів, записом параметрів або оновленням прошивки.',
       passwordRequired: 'Введіть пароль керування.',
       forgetUser: 'Забути логін керування',
+      tapToSignIn: 'Натисніть, щоб увійти',
+      signInToControl: 'Увійти для керування',
     },
 
     pwa: {
@@ -1959,6 +1961,8 @@ export const translations = {
         'Separate account for sending control commands. The password is never stored in the browser and is requested before every switch toggle, settings write, or firmware update.',
       passwordRequired: 'Enter the control password.',
       forgetUser: 'Forget control username',
+      tapToSignIn: 'Tap to sign in',
+      signInToControl: 'Sign in to control',
     },
 
     pwa: {
